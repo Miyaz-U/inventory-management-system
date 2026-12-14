@@ -1,10 +1,9 @@
 import { existsSync } from 'node:fs'
 import { defineConfig, devices } from '@playwright/test'
 
-// Integration tests: real FastAPI backend (fresh seeded SQLite DB) + Vite dev server.
+// Integration tests: real FastAPI backend (fresh seeded SQLite DB, see e2e/start-backend.mjs) + Vite dev server.
 const API_PORT = 8001
 const WEB_PORT = 5174
-const db = 'sqlite:///./e2e.db'
 // Use a pre-installed Chromium when available (cloud dev environment); otherwise Playwright's own.
 const chromium = process.env.PW_CHROMIUM_PATH || (existsSync('/opt/pw-browsers/chromium') ? '/opt/pw-browsers/chromium' : undefined)
 
@@ -21,10 +20,8 @@ export default defineConfig({
   ],
   webServer: [
     {
-      command:
-        `cd ../backend && rm -f e2e.db e2e.db-shm e2e.db-wal && ` +
-        `DATABASE_URL=${db} SEED_ADMIN_PASSWORD=admin12345 .venv/bin/python -m app.seed --demo && ` +
-        `DATABASE_URL=${db} .venv/bin/uvicorn app.main:app --port ${API_PORT}`,
+      command: 'node e2e/start-backend.mjs',
+      env: { API_PORT: String(API_PORT) },
       url: `http://127.0.0.1:${API_PORT}/api/v1/health`,
       reuseExistingServer: false,
       timeout: 60_000,

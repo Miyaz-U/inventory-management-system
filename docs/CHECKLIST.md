@@ -4,13 +4,13 @@ Legend: `[x]` done and tested · `[~]` in progress · `[ ]` not started
 
 ## Handoff (update at the end of every session)
 
-- **State:** P1–P4 complete. Next: P5 testing & delivery (awaiting go-ahead).
-- **Next task:** P5 — full suites + coverage, GitHub Actions CI, README setup/usage (link `docs/OLLAMA_WINDOWS.md` for the optional local model), final report.
+- **State:** P1–P5 complete (basic scope delivered). No open tasks; future work only on request.
+- **Setup:** see `README.md` (Windows) and `docs/OLLAMA_WINDOWS.md` (optional local AI). CI: `.github/workflows/ci.yml`.
 - **P4 entry points:** `backend/app/ai/` (`tools.py` read-only tools, `graph.py` LangGraph workflow, `llm.py` provider + budget, `service.py` limits + `ai_runs`), `api/ai.py`; frontend `pages/Assistant.jsx`.
 - **P3 entry points:** `services/pos.py` (quote/checkout/returns/exchange), `api/pos.py`, `api/reports.py`; frontend `lib/pos.js`, `pages/POS.jsx`, `Sales.jsx`, `Invoice.jsx`, `Customers.jsx`, `Reports.jsx`.
 - **Frontend:** `cd frontend && npm install && npm run dev` (proxies `/api` to :8000); tests `npm test`, `npm run e2e`.
 - **Run:** `cd backend && uv run python -m app.seed --demo && uv run uvicorn app.main:app` (docs at `/api/docs`).
-- **Tests:** `cd backend && uv run pytest`.
+- **Tests:** `cd backend && uv run pytest --cov=app`; CI runs everything on push.
 - **Key paths:** `CLAUDE.md`, `docs/`, `backend/`, `frontend/`.
 
 ## Progress log
@@ -25,7 +25,8 @@ Legend: `[x]` done and tested · `[~]` in progress · `[ ]` not started
 | 2026-12-14 | P2 | Brands, categories, products, variants (SKU + EAN-13), search/barcode lookup, stock in/out/adjust, ledger, WAC, low stock, suppliers, purchases; 9 new pages | pytest 77 passed (97% cov); Vitest 40 passed; Playwright 10 passed | `fb06432` |
 | 2026-12-14 | P3 | Server-side quote (GST slabs, line + bill discounts, cashier limit, rounding), idempotent atomic checkout, split cash/UPI/card, invoice numbering, customers, sales history, printable invoice, returns + exchanges, daily/inventory/low-stock reports + CSV; migration `b64eed23dfca` (UPI ID, exchange credit) | pytest 99 passed, 0 failed, 0 skipped (97% cov), ruff clean; Vitest 54 passed; Playwright 12 passed; build OK | `1a327ae` |
 | 2026-12-14 | P4 | LangGraph supervisor → inventory/sales agents (parallel) → finalize; 12 read-only tools; Pydantic outputs; deterministic mode (default, no LLM, no cost) + per-step fallback; provider factory (none/anthropic/openai/ollama, optional packages); limits: daily requests/tokens, per-question tokens/LLM calls/tool calls/timeout; `ai_runs` records; AI Assistant page | pytest 122 passed, 0 failed, 0 skipped (97% cov), ruff clean; Vitest 59 passed; Playwright 14 passed; build OK | `4711eae` |
-| 2026-12-14 | P4 update | Zero-cost AI: Anthropic/OpenAI removed, `LLM_API_KEY` dropped, Ollama (localhost only, JSON mode, never pulls models) as the only optional provider; `langchain-ollama` added; Windows setup guide | pytest 123 passed (AI 24), ruff clean; Playwright AI spec 2 passed; frontend code unchanged | see git log |
+| 2026-12-14 | P4 update | Zero-cost AI: Anthropic/OpenAI removed, `LLM_API_KEY` dropped, Ollama (localhost only, JSON mode, never pulls models) as the only optional provider; `langchain-ollama` added; Windows setup guide | pytest 123 passed (AI 24), ruff clean; Playwright AI spec 2 passed; frontend code unchanged | `f588195` |
+| 2026-12-14 | P5 | Final verification, CI workflow, Windows README, full `.env.example`, cross-platform e2e launcher, clearer Ollama-unavailable notes | pytest 124 passed (97.2% cov), ruff clean; Vitest 59 passed; Playwright 14 passed; build OK; clean migrate + seed OK | see git log |
 
 ## P1 — Foundation & dashboard
 - [x] Backend project (uv, Python 3.13.5), config, DB session, error handling, security headers
@@ -66,8 +67,13 @@ Legend: `[x]` done and tested · `[~]` in progress · `[ ]` not started
 - [x] Tests with a scripted fake LLM: routing, outputs, LLM mode, denied/invalid tools, write blocked, fallback, timeout, daily/per-question limits
 
 ## P5 — Testing & delivery
-- [ ] Full pytest + coverage
-- [ ] Playwright end-to-end suite
-- [ ] GitHub Actions workflow
-- [ ] README setup and usage
-- [ ] Final report
+- [x] Full pytest + coverage — 124 passed, 0 failed, 0 skipped; coverage 97.2% (CI gate 90%); ruff clean
+- [x] Vitest — 59 passed (5 files); production build OK
+- [x] Playwright end-to-end suite against the real backend — 14 passed, 0 failed (13 desktop + 1 mobile), fresh seeded DB, `LLM_PROVIDER=none`
+- [x] Clean database: `alembic upgrade head` (2 migrations) + `alembic check` (no drift) + `app.seed --demo` (8 products, 73 variants, 202 sales, 6 customers)
+- [x] Real server, `LLM_PROVIDER=none`: SPA, `/api/docs`, dashboard, AI (both agents, 0 tokens) OK
+- [x] Real server, `LLM_PROVIDER=ollama` with Ollama not running: AI falls back to built-in analysis with a clear note; `openai` refused
+- [x] Playwright backend launcher made cross-platform (`frontend/e2e/start-backend.mjs`, works on Windows)
+- [x] GitHub Actions workflow `.github/workflows/ci.yml` (backend lint + migrations + seed + pytest/coverage; frontend Vitest + build; Playwright e2e)
+- [x] README: features, Windows install/config/run, demo logins, tests, troubleshooting, limitations; links `docs/OLLAMA_WINDOWS.md`
+- [x] Final report

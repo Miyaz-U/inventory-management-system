@@ -85,6 +85,16 @@ class Budget:
 _pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="llm")
 
 
+def _explain(e: Exception, llm: BaseChatModel) -> str:
+    """Turn provider errors into a short, actionable note (no secrets, no stack traces)."""
+    name, text = type(e).__name__, str(e).lower()
+    if "connect" in name.lower() or "connection refused" in text:
+        return "Ollama is not running or not reachable at LLM_BASE_URL (start the Ollama app)"
+    if "not found" in text and "model" in text:
+        return f"Model '{getattr(llm, 'model', '?')}' is not in Ollama (download it with: ollama pull <model>)"
+    return f"The AI provider failed: {name}"
+
+
 def _json_block(text: str) -> str:
     text = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
     start, end = text.find("{"), text.rfind("}")
@@ -107,7 +117,7 @@ def structured[T: BaseModel](llm: BaseChatModel, budget: Budget, system: str, us
         future.cancel()
         raise LLMError("The AI provider timed out") from None
     except Exception as e:  # provider/network errors
-        raise LLMError(f"The AI provider failed: {type(e).__name__}") from None
+        raise LLMError(_explain(e, llm)) from None
     text = resp.content if isinstance(resp.content, str) else "".join(
         p.get("text", "") if isinstance(p, dict) else str(p) for p in resp.content)
     usage = getattr(resp, "usage_metadata", None) or {}

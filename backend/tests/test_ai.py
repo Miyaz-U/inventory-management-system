@@ -299,7 +299,7 @@ def test_works_when_ollama_is_not_running(client, manager_h, store, limits):
     d = r.json()
     assert r.status_code == 200 and d["mode"] == "fallback" and d["agents"] == ["inventory"]
     assert d["answer"]["answer"].startswith("Stock is worth") and d["input_tokens"] == 0
-    assert any("built-in analysis" in x for x in d["answer"]["limitations"])
+    assert any("built-in analysis" in x and "Ollama is not running" in x for x in d["answer"]["limitations"])
 
 
 def test_every_tool_runs_read_only(client, manager_h, store, db, limits):
@@ -315,3 +315,11 @@ def test_every_tool_runs_read_only(client, manager_h, store, db, limits):
     assert "CASH" in f and "Best day" in f
     assert T.run_tool(db, "inventory", "variant_stock", {"query": "TEE"})["variants"][0]["sku"].startswith("TEE1")
     assert snapshot(db) == before
+
+
+def test_provider_error_notes_are_actionable():
+    from app.ai.llm import _explain
+    llm, _ = make_llm(Settings(llm_provider="ollama", llm_model="qwen2.5:3b"))
+    assert "not running" in _explain(ConnectionError("connection refused"), llm)
+    assert "ollama pull" in _explain(RuntimeError('model "qwen2.5:3b" not found, try pulling it first'), llm)
+    assert _explain(KeyError("x"), llm) == "The AI provider failed: KeyError"
