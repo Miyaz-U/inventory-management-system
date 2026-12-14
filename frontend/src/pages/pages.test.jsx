@@ -57,6 +57,29 @@ describe('authentication and routing', () => {
     expect(await screen.findByText('Invalid username or password')).toBeInTheDocument()
   })
 
+  it('shows and hides the password without changing it', async () => {
+    const calls = mockApi({ 'POST /auth/login': [200, { access_token: 't1', user: USERS.manager }], 'GET /dashboard': [200, DASH] })
+    renderApp('/login')
+    const password = screen.getByLabelText('Password')
+    expect(password).toHaveAttribute('type', 'password')
+    await userEvent.type(screen.getByLabelText('Username'), 'manager')
+    await userEvent.type(password, 'secret123')
+    await userEvent.click(screen.getByRole('button', { name: 'Show password' }))
+    expect(password).toHaveAttribute('type', 'text')
+    expect(password).toHaveValue('secret123')
+    const hide = screen.getByRole('button', { name: 'Hide password' })
+    expect(hide).toHaveAttribute('aria-pressed', 'true')
+    await userEvent.click(hide)
+    expect(password).toHaveAttribute('type', 'password')
+    expect(password).toHaveValue('secret123')
+    expect(screen.getByRole('button', { name: 'Show password' })).toHaveAttribute('aria-pressed', 'false')
+    // toggling is not a submit; signing in still sends the unchanged password
+    expect(calls).toHaveLength(0)
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+    expect(await screen.findByRole('heading', { name: 'Dashboard' })).toBeInTheDocument()
+    expect(calls[0].body).toEqual({ username: 'manager', password: 'secret123' })
+  })
+
   it('restores the session from a stored token and signs out', async () => {
     mockApi({ 'GET /auth/me': [200, USERS.admin], 'GET /dashboard': [200, DASH] })
     renderApp('/', { as: 'admin' })

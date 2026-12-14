@@ -49,11 +49,22 @@ const inputCls =
   'block w-full rounded-lg border-0 bg-white px-3 py-2 text-sm text-slate-900 ring-1 ring-slate-300 ' +
   'placeholder:text-slate-400 focus:ring-2 focus:ring-brand-500 focus:outline-none disabled:bg-slate-100'
 
-export function Input({ label, error, hint, className, ...props }) {
+/** Text input with label. `trailing` renders a control (e.g. an icon button) inside the field, on the right. */
+export function Input({ label, error, hint, className, trailing, ...props }) {
   const id = useId()
+  const input = (
+    <input id={id} className={cx(inputCls, error && 'ring-red-400', trailing && 'pr-10', className)} aria-invalid={!!error} {...props} />
+  )
   return (
     <Field label={label} error={error} hint={hint} id={id}>
-      <input id={id} className={cx(inputCls, error && 'ring-red-400', className)} aria-invalid={!!error} {...props} />
+      {trailing ? (
+        <div className="relative">
+          {input}
+          <div className="absolute inset-y-0 right-0 flex items-center pr-2">{trailing}</div>
+        </div>
+      ) : (
+        input
+      )}
     </Field>
   )
 }

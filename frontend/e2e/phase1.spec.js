@@ -5,7 +5,7 @@ const inr = (v) => new Intl.NumberFormat('en-IN', { style: 'currency', currency:
 async function login(page, username, password = 'password123') {
   await page.goto('/login')
   await page.getByLabel('Username').fill(username)
-  await page.getByLabel('Password').fill(password)
+  await page.getByLabel('Password', { exact: true }).fill(password)
   await page.getByRole('button', { name: 'Sign in' }).click()
 }
 
@@ -60,7 +60,7 @@ test('admin creates a user who can then sign in', async ({ page }) => {
   await dialog.getByLabel('Username').fill('priya')
   await dialog.getByLabel('Full name').fill('Priya Nair')
   await dialog.getByLabel('Role').selectOption('manager')
-  await dialog.getByLabel('Password').fill('priyapass1')
+  await dialog.getByLabel('Password', { exact: true }).fill('priyapass1')
   await dialog.getByRole('button', { name: 'Create user' }).click()
   await expect(page.getByText('User created.')).toBeVisible()
   await expect(page.getByRole('cell', { name: 'Priya Nair' })).toBeVisible()
@@ -68,7 +68,7 @@ test('admin creates a user who can then sign in', async ({ page }) => {
   await page.getByRole('button', { name: 'Add user' }).click()
   await dialog.getByLabel('Username').fill('priya')
   await dialog.getByLabel('Full name').fill('Duplicate')
-  await dialog.getByLabel('Password').fill('priyapass1')
+  await dialog.getByLabel('Password', { exact: true }).fill('priyapass1')
   await dialog.getByRole('button', { name: 'Create user' }).click()
   await expect(dialog.getByRole('alert')).toHaveText('Username already exists')
   await dialog.getByRole('button', { name: 'Cancel' }).click()
