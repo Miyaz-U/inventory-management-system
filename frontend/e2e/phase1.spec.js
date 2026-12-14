@@ -25,7 +25,7 @@ test('admin sees dashboard figures from the real API', async ({ page, request })
   await expect(page.getByText(dash.top_products[0].name)).toBeVisible()
   await expect(page.getByLabel('Sales trend chart').locator('svg').first()).toBeVisible()
   const nav = page.getByRole('navigation', { name: 'Main' })
-  await expect(nav.getByRole('link')).toHaveText(['Dashboard', 'Users', 'Store settings', 'My profile'])
+  await expect(nav.getByRole('link')).toHaveText(['Dashboard', 'Products', 'Brands & categories', 'Stock', 'Stock movements', 'Purchases', 'Suppliers', 'Users', 'Store settings', 'My profile'])
 })
 
 test('wrong password shows an error', async ({ page }) => {
@@ -35,17 +35,18 @@ test('wrong password shows an error', async ({ page }) => {
 
 test('cashier only sees permitted pages', async ({ page }) => {
   await login(page, 'cashier')
-  await expect(page.getByRole('heading', { name: 'My profile' })).toBeVisible()
-  await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link')).toHaveText(['My profile'])
+  await expect(page.getByRole('heading', { name: 'Products' })).toBeVisible()
+  await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link')).toHaveText(['Products', 'My profile'])
   await page.goto('/dashboard')
-  await expect(page.getByRole('heading', { name: 'My profile' })).toBeVisible()
-  await expect(page).toHaveURL(/\/profile$/)
+  await expect(page).toHaveURL(/\/products$/)
+  await page.goto('/inventory')
+  await expect(page).toHaveURL(/\/products$/)
 })
 
 test('manager sees dashboard but not admin pages', async ({ page }) => {
   await login(page, 'manager')
   await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible()
-  await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link')).toHaveText(['Dashboard', 'My profile'])
+  await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Users' })).toHaveCount(0)
   await page.goto('/settings')
   await expect(page).toHaveURL(/\/dashboard$/)
   await expect(page.getByRole('link', { name: 'Users' })).toHaveCount(0)

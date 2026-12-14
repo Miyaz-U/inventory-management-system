@@ -4,8 +4,9 @@ from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy.orm.exc import StaleDataError
 
-from app.api import admin, auth, dashboard
+from app.api import admin, auth, catalog, dashboard, inventory, purchasing
 from app.core.config import get_settings
 from app.core.errors import DomainError, domain_error_handler
 
@@ -15,6 +16,12 @@ def create_app() -> FastAPI:
     app = FastAPI(title="Fashion Retail IMS & POS", version="0.1.0",
                   docs_url="/api/docs", redoc_url=None, openapi_url="/api/openapi.json")
     app.add_exception_handler(DomainError, domain_error_handler)
+
+    @app.exception_handler(StaleDataError)
+    async def stale(_, __):
+        from fastapi.responses import JSONResponse
+        return JSONResponse(status_code=409, content={"detail": {"code": "conflict",
+                            "message": "This record was changed by someone else. Please retry."}})
     if s.cors_origins:
         app.add_middleware(CORSMiddleware, allow_origins=s.cors_origins, allow_credentials=False,
                            allow_methods=["*"], allow_headers=["*"])
@@ -33,7 +40,7 @@ def create_app() -> FastAPI:
     def health():
         return {"status": "ok"}
 
-    for r in (auth.router, admin.router, dashboard.router):
+    for r in (auth.router, admin.router, dashboard.router, catalog.router, inventory.router, purchasing.router):
         api.include_router(r)
     app.include_router(api)
 

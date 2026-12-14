@@ -73,11 +73,12 @@ describe('authentication and routing', () => {
   })
 
   it('shows role-based navigation and blocks restricted routes', async () => {
-    mockApi({ 'GET /auth/me': [200, USERS.cashier] })
+    mockApi({ 'GET /auth/me': [200, USERS.cashier], 'GET /products': [200, { items: [], total: 0, page: 1, page_size: 20 }], 'GET /brands': [200, []], 'GET /categories': [200, []] })
     renderApp('/users', { as: 'cashier' })
-    expect(await screen.findByRole('heading', { name: 'My profile' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Products' })).toBeInTheDocument()
     const nav = screen.getByRole('navigation', { name: 'Main' })
-    expect(within(nav).getAllByRole('link').map((a) => a.textContent)).toEqual(['My profile'])
+    expect(within(nav).getAllByRole('link').map((a) => a.textContent)).toEqual(['Products', 'My profile'])
+    expect(screen.queryByRole('button', { name: /new product/i })).not.toBeInTheDocument()
   })
 
   it('shows 404 for unknown pages', async () => {

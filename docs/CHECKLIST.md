@@ -4,8 +4,9 @@ Legend: `[x]` done and tested · `[~]` in progress · `[ ]` not started
 
 ## Handoff (update at the end of every session)
 
-- **State:** P1 complete (backend + frontend + integration tests). Next: P2 Products & inventory (awaiting go-ahead).
-- **Next task:** P2 backend — brands, categories, products, variant generator.
+- **State:** P1 and P2 complete. Next: P3 POS & sales (awaiting go-ahead).
+- **Next task:** P3 backend — pricing/discount/GST quote (`services/tax.py` helpers exist), checkout, returns.
+- **Reuse in P3:** `services/inventory.apply_movement` (only stock write path), `GET /variants/barcode/{code}`, `VariantPicker` widget.
 - **Frontend:** `cd frontend && npm install && npm run dev` (proxies `/api` to :8000); tests `npm test`, `npm run e2e`.
 - **Run:** `cd backend && uv run python -m app.seed --demo && uv run uvicorn app.main:app` (docs at `/api/docs`).
 - **Tests:** `cd backend && uv run pytest`.
@@ -19,7 +20,8 @@ Legend: `[x]` done and tested · `[~]` in progress · `[ ]` not started
 | 2026-12-14 | Planning | Revisions 1–2 (superseded) | n/a | `ce2cf0d`, `7a01e10` |
 | 2026-12-14 | Planning | Revision 3: basic single-store scope, 3 agents, 5 phases | n/a | `8979a12` |
 | 2026-12-14 | P1 backend | Core, models, migration, auth, users, settings, audit, dashboard, seed | 53 passed, 0 failed, 0 skipped; coverage 96%; ruff clean | `0d3e331` |
-| 2026-12-14 | P1 frontend | React/Vite/Tailwind shell, login, protected + role routes, dashboard (Recharts), users, settings, profile | Vitest 26 passed; Playwright 8 passed (real API, desktop + mobile); build OK | see git log |
+| 2026-12-14 | P1 frontend | React/Vite/Tailwind shell, login, protected + role routes, dashboard (Recharts), users, settings, profile | Vitest 26 passed; Playwright 8 passed (real API, desktop + mobile); build OK | `71d7156` |
+| 2026-12-14 | P2 | Brands, categories, products, variants (SKU + EAN-13), search/barcode lookup, stock in/out/adjust, ledger, WAC, low stock, suppliers, purchases; 9 new pages | pytest 77 passed (97% cov); Vitest 40 passed; Playwright 10 passed | see git log |
 
 ## P1 — Foundation & dashboard
 - [x] Backend project (uv, Python 3.13.5), config, DB session, error handling, security headers
@@ -32,12 +34,13 @@ Legend: `[x]` done and tested · `[~]` in progress · `[ ]` not started
 - [x] Tests: auth, role matrix, users, settings, audit, dashboard, migration/seed, helpers (53 passed)
 
 ## P2 — Products & inventory
-- [ ] Brands, categories, products, variant generator, SKU + EAN-13 barcode
-- [ ] Variant search and barcode lookup
-- [ ] Inventory service: stock-in/out/adjust, movements, avg cost, low stock
-- [ ] Suppliers, purchases (add stock)
-- [ ] Frontend: products, variants, barcode labels, inventory, suppliers, purchases
-- [ ] Tests: validation, invariant, avg cost, negative stock, purchases
+- [x] Brands, categories, products (price ≤ MRP), variant generator, unique SKU + internal EAN-13 (skips used codes)
+- [x] Variant search (name/style/SKU/barcode) and barcode/SKU lookup
+- [x] Inventory service (single write path): stock-in/out/adjust, ledger, weighted-average cost, whole-unit rule, low stock
+- [x] Negative stock blocked by service (409) and DB CHECK; optimistic-lock conflicts return 409
+- [x] Suppliers, purchases (atomic: all items or nothing; PUR/FY numbering; updates stock + avg cost)
+- [x] Frontend: products list/form/detail, size×colour generator, variant edit, barcode labels (own EAN-13 SVG), brands & categories, stock (in/out/adjust dialogs, low-stock filter), movements, suppliers, purchases (scan to add)
+- [x] Tests: backend 24 new (validation, roles, WAC, negative stock, ledger invariant on 60 random ops, atomic purchases); Vitest 14 new; Playwright 2 new flows
 
 ## P3 — POS & sales
 - [ ] Pricing/discount/GST engine, `/pos/quote`

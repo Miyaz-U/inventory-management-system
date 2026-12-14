@@ -19,11 +19,15 @@ function Sidebar({ onNavigate }) {
           <p className="text-xs text-slate-400">Inventory &amp; POS</p>
         </div>
       </div>
-      <nav aria-label="Main" className="flex-1 space-y-1 px-3">
-        {navFor(user.role).map(({ to, label, icon: Icon }) => (
+      <nav aria-label="Main" className="flex-1 space-y-1 overflow-y-auto px-3 pb-4">
+        {navFor(user.role).map(({ to, label, icon: Icon, section }, i, arr) => (
+          <div key={to}>
+          {section && section !== arr[i - 1]?.section && (
+            <p className="px-3 pb-1 pt-4 text-[11px] font-semibold uppercase tracking-wider text-slate-500">{section}</p>
+          )}
           <NavLink
-            key={to}
             to={to}
+            end={to === '/products' ? false : undefined}
             onClick={onNavigate}
             className={({ isActive }) =>
               `flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition ${
@@ -34,6 +38,7 @@ function Sidebar({ onNavigate }) {
             <Icon className="size-4" aria-hidden />
             {label}
           </NavLink>
+          </div>
         ))}
       </nav>
       <div className="border-t border-white/10 p-4">

@@ -6,7 +6,16 @@ import { useAuth } from './lib/auth.jsx'
 import { canAccess, homeFor } from './lib/nav.js'
 import Login from './pages/Login.jsx'
 import NotFound from './pages/NotFound.jsx'
+import Catalog from './pages/Catalog.jsx'
+import Inventory from './pages/Inventory.jsx'
+import Labels from './pages/Labels.jsx'
+import Movements from './pages/Movements.jsx'
+import ProductDetail from './pages/ProductDetail.jsx'
+import ProductForm from './pages/ProductForm.jsx'
+import Products from './pages/Products.jsx'
 import Profile from './pages/Profile.jsx'
+import { PurchaseDetail, PurchaseList, PurchaseNew } from './pages/Purchases.jsx'
+import Suppliers from './pages/Suppliers.jsx'
 import Settings from './pages/Settings.jsx'
 import Users from './pages/Users.jsx'
 
@@ -22,7 +31,8 @@ export function RequireAuth({ children }) {
 
 export function RequireRole({ path, children }) {
   const { user } = useAuth()
-  if (!canAccess(user.role, path)) return <Navigate to={homeFor(user.role)} replace state={{ denied: path }} />
+  const location = useLocation()
+  if (!canAccess(user.role, path ?? location.pathname)) return <Navigate to={homeFor(user.role)} replace state={{ denied: path }} />
   return children
 }
 
@@ -53,6 +63,18 @@ export default function App() {
         <Route path="/users" element={guarded('/users', <Users />)} />
         <Route path="/settings" element={guarded('/settings', <Settings />)} />
         <Route path="/profile" element={guarded('/profile', <Profile />)} />
+        <Route path="/products" element={guarded('/products', <Products />)} />
+        <Route path="/products/new" element={guarded('/products/new', <ProductForm />)} />
+        <Route path="/products/:id" element={guarded(null, <ProductDetail />)} />
+        <Route path="/products/:id/edit" element={guarded(null, <ProductForm />)} />
+        <Route path="/labels" element={guarded('/labels', <Labels />)} />
+        <Route path="/catalog" element={guarded('/catalog', <Catalog />)} />
+        <Route path="/inventory" element={guarded('/inventory', <Inventory />)} />
+        <Route path="/movements" element={guarded('/movements', <Movements />)} />
+        <Route path="/suppliers" element={guarded('/suppliers', <Suppliers />)} />
+        <Route path="/purchases" element={guarded('/purchases', <PurchaseList />)} />
+        <Route path="/purchases/new" element={guarded(null, <PurchaseNew />)} />
+        <Route path="/purchases/:id" element={guarded(null, <PurchaseDetail />)} />
         <Route path="*" element={<NotFound />} />
       </Route>
     </Routes>
