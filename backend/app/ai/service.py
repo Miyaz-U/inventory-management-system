@@ -1,0 +1,86 @@
+"""Run the assistant for one question: limits → read-only graph run → `ai_runs` record."""
+
+import time
+from datetime import datetime
+
+from langchain_core.language_models import BaseChatModel
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.ai.graph import GRAPH
+from app.ai.llm import Budget
+from app.ai.schemas import AIAnswer
+from app.ai.tools import read_only_session
+from app.core.config import Settings
+from app.core.errors import DomainError
+from app.models import AIRun, User
+from app.services.queries import day_start_utc, today_local
+
+
+class UsageLimit(DomainError):
+    status_code = 429
+    code = "ai_limit"
+
+
+class AIFailure(DomainError):
+    status_code = 503
+    code = "ai_error"
+
+
+def usage_today(db: Session, user: User) -> dict:
+    since: datetime = day_start_utc(today_local())
+    n, tin, tout = db.execute(
+        select(func.count(AIRun.id), func.coalesce(func.sum(AIRun.input_tokens), 0),
+               func.coalesce(func.sum(AIRun.output_tokens), 0))
+        .where(AIRun.user_id == user.id, AIRun.created_at >= since)).one()
+    return {"requests": n, "tokens": int(tin) + int(tout)}
+
+
+def ask(db: Session, user: User, question: str, llm: BaseChatModel | None, s: Settings,
+        provider_note: str = "") -> AIRun:
+    question = " ".join(question.split())
+    if not question:
+        raise DomainError("Please type a question", "invalid_question")
+    if len(question) > s.ai_max_question_chars:
+        raise DomainError(f"Questions are limited to {s.ai_max_question_chars} characters", "invalid_question")
+    used = usage_today(db, user)
+    if used["requests"] >= s.ai_daily_request_limit:
+        raise UsageLimit(f"Daily limit of {s.ai_daily_request_limit} AI questions reached; try again tomorrow")
+    limitations = [provider_note] if provider_note else []
+    token_room = s.ai_daily_token_limit - used["tokens"]
+    if llm is not None and token_room <= 0:
+        llm = None
+        limitations.append(f"Daily AI token budget ({s.ai_daily_token_limit}) used up; answered with built-in analysis")
+    budget = Budget(max_calls=s.ai_max_llm_calls, max_tokens=max(0, min(s.ai_max_run_tokens, token_room)),
+                    timeout_s=s.ai_timeout_seconds)
+
+    t0 = time.monotonic()
+    bind = db.get_bind()
+    run = AIRun(user_id=user.id, question=question[:500], mode="deterministic", agents=[], status="ok",
+                response={}, trace=[], error="")
+    try:
+        state = GRAPH.invoke(
+            {"question": question},
+            config={"configurable": {"make_db": lambda: read_only_session(Session(bind=bind)), "llm": llm,
+                                     "budget": budget, "settings": s},
+                    "recursion_limit": 10},
+        )
+        fallbacks = state.get("fallbacks", [])
+        mode = "deterministic" if llm is None else ("fallback" if fallbacks else "llm")
+        if fallbacks:
+            limitations.append("The AI provider could not complete every step (" + "; ".join(fallbacks)[:300]
+                               + "); those parts use built-in analysis of the same data.")
+        answer = AIAnswer(**state["answer"], mode=mode, limitations=limitations + state.get("limitations", []))
+        run.mode, run.agents = mode, answer.agents_used
+        run.response = answer.model_dump()
+        run.trace = state.get("trace", [])
+    except Exception as e:  # unexpected: keep a record, report a clean error
+        run.status, run.error = "error", f"{type(e).__name__}: {e}"[:500]
+    run.input_tokens, run.output_tokens = budget.input_tokens, budget.output_tokens
+    run.latency_ms = int((time.monotonic() - t0) * 1000)
+    db.add(run)
+    db.commit()
+    if run.status == "error":
+        raise AIFailure("The assistant could not answer this question. The error has been logged.")
+    db.refresh(run)
+    return run

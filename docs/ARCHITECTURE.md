@@ -188,6 +188,10 @@ question ─▶ supervisor ──(route: inventory | sales | both)──▶ inve
   Usage is recorded in `ai_runs` and shown on the AI page.
 * **Trace:** each run stores routed agents, tool calls (name, args, duration) and errors in `ai_runs.trace`;
   the UI shows which agents ran and the figures they used.
+* **Implemented as:** `app/ai/` — agents run in parallel, each with its own read-only session (flush raises);
+  tools outside an agent's list are denied and traced; overview questions route to both agents; extra limits
+  `AI_MAX_LLM_CALLS` (6) and `AI_MAX_RUN_TOKENS` (6,000) per question. Assistant is for managers/admins.
+  Provider packages (`langchain-anthropic`, `langchain-openai`, `langchain-ollama`) are optional installs.
 * **Tests** use a scripted fake chat model; no network or paid API in tests.
 
 ## 7. API (`/api/v1`)

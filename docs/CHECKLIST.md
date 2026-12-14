@@ -4,8 +4,9 @@ Legend: `[x]` done and tested · `[~]` in progress · `[ ]` not started
 
 ## Handoff (update at the end of every session)
 
-- **State:** P1, P2 and P3 complete. Next: P4 multi-agent AI (awaiting go-ahead).
-- **Next task:** P4 — LangGraph supervisor + inventory/sales agents with read-only tools over `services/queries.py` and `/reports/*` data; fake LLM in tests; provider `none` by default.
+- **State:** P1–P4 complete. Next: P5 testing & delivery (awaiting go-ahead).
+- **Next task:** P5 — full suites + coverage, GitHub Actions CI, README setup/usage (incl. optional LLM provider: `pip install langchain-anthropic|langchain-openai|langchain-ollama` + `LLM_PROVIDER/LLM_MODEL/LLM_API_KEY`), final report.
+- **P4 entry points:** `backend/app/ai/` (`tools.py` read-only tools, `graph.py` LangGraph workflow, `llm.py` provider + budget, `service.py` limits + `ai_runs`), `api/ai.py`; frontend `pages/Assistant.jsx`.
 - **P3 entry points:** `services/pos.py` (quote/checkout/returns/exchange), `api/pos.py`, `api/reports.py`; frontend `lib/pos.js`, `pages/POS.jsx`, `Sales.jsx`, `Invoice.jsx`, `Customers.jsx`, `Reports.jsx`.
 - **Frontend:** `cd frontend && npm install && npm run dev` (proxies `/api` to :8000); tests `npm test`, `npm run e2e`.
 - **Run:** `cd backend && uv run python -m app.seed --demo && uv run uvicorn app.main:app` (docs at `/api/docs`).
@@ -22,7 +23,8 @@ Legend: `[x]` done and tested · `[~]` in progress · `[ ]` not started
 | 2026-12-14 | P1 backend | Core, models, migration, auth, users, settings, audit, dashboard, seed | 53 passed, 0 failed, 0 skipped; coverage 96%; ruff clean | `0d3e331` |
 | 2026-12-14 | P1 frontend | React/Vite/Tailwind shell, login, protected + role routes, dashboard (Recharts), users, settings, profile | Vitest 26 passed; Playwright 8 passed (real API, desktop + mobile); build OK | `71d7156` |
 | 2026-12-14 | P2 | Brands, categories, products, variants (SKU + EAN-13), search/barcode lookup, stock in/out/adjust, ledger, WAC, low stock, suppliers, purchases; 9 new pages | pytest 77 passed (97% cov); Vitest 40 passed; Playwright 10 passed | `fb06432` |
-| 2026-12-14 | P3 | Server-side quote (GST slabs, line + bill discounts, cashier limit, rounding), idempotent atomic checkout, split cash/UPI/card, invoice numbering, customers, sales history, printable invoice, returns + exchanges, daily/inventory/low-stock reports + CSV; migration `b64eed23dfca` (UPI ID, exchange credit) | pytest 99 passed, 0 failed, 0 skipped (97% cov), ruff clean; Vitest 54 passed; Playwright 12 passed; build OK | see git log |
+| 2026-12-14 | P3 | Server-side quote (GST slabs, line + bill discounts, cashier limit, rounding), idempotent atomic checkout, split cash/UPI/card, invoice numbering, customers, sales history, printable invoice, returns + exchanges, daily/inventory/low-stock reports + CSV; migration `b64eed23dfca` (UPI ID, exchange credit) | pytest 99 passed, 0 failed, 0 skipped (97% cov), ruff clean; Vitest 54 passed; Playwright 12 passed; build OK | `1a327ae` |
+| 2026-12-14 | P4 | LangGraph supervisor → inventory/sales agents (parallel) → finalize; 12 read-only tools; Pydantic outputs; deterministic mode (default, no LLM, no cost) + per-step fallback; provider factory (none/anthropic/openai/ollama, optional packages); limits: daily requests/tokens, per-question tokens/LLM calls/tool calls/timeout; `ai_runs` records; AI Assistant page | pytest 122 passed, 0 failed, 0 skipped (97% cov), ruff clean; Vitest 59 passed; Playwright 14 passed; build OK | see git log |
 
 ## P1 — Foundation & dashboard
 - [x] Backend project (uv, Python 3.13.5), config, DB session, error handling, security headers
@@ -54,12 +56,12 @@ Legend: `[x]` done and tested · `[~]` in progress · `[ ]` not started
 - [x] Tests: tax/rounding, discount limits, checkout atomicity, idempotency, payment rules, returns/exchanges, reports, roles; E2E incl. lost-response retry
 
 ## P4 — Multi-agent AI
-- [ ] LLM provider factory + usage limits (paid providers off by default)
-- [ ] Read-only tools (inventory, sales)
-- [ ] LangGraph supervisor + Inventory + Sales agents, structured outputs
-- [ ] Deterministic fallback, `ai_runs` trace, `/ai` API
-- [ ] Frontend AI Assistant page
-- [ ] Tests with fake LLM: routing, outputs, fallback, limits, read-only
+- [x] LLM provider factory + usage limits (provider `none` by default; provider packages not installed, so no paid calls)
+- [x] Read-only tools (6 inventory, 6 sales), per-agent allow-lists, Pydantic-validated args, sessions that refuse any flush
+- [x] LangGraph supervisor + Inventory + Sales agents (parallel fan-out), structured outputs, supervisor cross-check (best sellers low on stock)
+- [x] Deterministic mode + per-step fallback (provider error, bad output, timeout, budget), `ai_runs` record + trace, `/ai/status|ask|runs`
+- [x] Frontend AI Assistant page: handling agents, mode, key figures, findings, advice-only recommendations, notes, trace + supporting data, usage, history (managers/admins only)
+- [x] Tests with a scripted fake LLM: routing, outputs, LLM mode, denied/invalid tools, write blocked, fallback, timeout, daily/per-question limits
 
 ## P5 — Testing & delivery
 - [ ] Full pytest + coverage

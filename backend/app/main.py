@@ -6,7 +6,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm.exc import StaleDataError
 
-from app.api import admin, auth, catalog, dashboard, inventory, pos, purchasing, reports
+from app.api import admin, ai, auth, catalog, dashboard, inventory, pos, purchasing, reports
 from app.core.config import get_settings
 from app.core.errors import DomainError, domain_error_handler
 
@@ -41,7 +41,7 @@ def create_app() -> FastAPI:
         return {"status": "ok"}
 
     for r in (auth.router, admin.router, dashboard.router, catalog.router, inventory.router, purchasing.router,
-              pos.router, reports.router):
+              pos.router, reports.router, ai.router):
         api.include_router(r)
     app.include_router(api)
 

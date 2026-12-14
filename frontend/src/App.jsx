@@ -25,6 +25,7 @@ import Customers from './pages/Customers.jsx'
 
 const Dashboard = lazy(() => import('./pages/Dashboard.jsx'))
 const Reports = lazy(() => import('./pages/Reports.jsx'))
+const Assistant = lazy(() => import('./pages/Assistant.jsx'))
 
 export function RequireAuth({ children }) {
   const { user, loading } = useAuth()
@@ -86,6 +87,7 @@ export default function App() {
         <Route path="/sales/:id/invoice" element={guarded(null, <Invoice />)} />
         <Route path="/customers" element={guarded('/customers', <Customers />)} />
         <Route path="/reports" element={guarded('/reports', <Reports />)} />
+        <Route path="/assistant" element={guarded('/assistant', <Assistant />)} />
         <Route path="*" element={<NotFound />} />
       </Route>
     </Routes>

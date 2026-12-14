@@ -1,0 +1,268 @@
+import { Bot, Boxes, ChevronDown, Lightbulb, Loader2, Send, ShieldCheck, TrendingUp, TriangleAlert } from 'lucide-react'
+import { useState } from 'react'
+import { Alert, Badge, Button, Card, PageHeader, Spinner } from '../components/ui.jsx'
+import { api } from '../lib/api.js'
+import { formatDateTime, formatNumber } from '../lib/format.js'
+import { useApi } from '../lib/useApi.js'
+
+export const AGENTS = {
+  supervisor: { label: 'Retail Supervisor Agent', icon: Bot, color: 'slate' },
+  inventory: { label: 'Inventory Intelligence Agent', icon: Boxes, color: 'blue' },
+  sales: { label: 'Sales Intelligence Agent', icon: TrendingUp, color: 'brand' },
+}
+export const MODE = {
+  deterministic: ['Built-in analysis', 'slate'],
+  llm: ['AI model', 'green'],
+  fallback: ['AI model + built-in fallback', 'amber'],
+}
+const SUGGESTIONS = [
+  'Which items are low on stock?',
+  'What were the best sellers this week?',
+  'How is the store doing this month?',
+  'Show dead stock with no sales in 60 days',
+  'Sales by size and colour over the last 30 days',
+  'What is the payment mix this week?',
+]
+
+export const humanize = (k) => k.replaceAll('_', ' ').replace(/^./, (c) => c.toUpperCase())
+
+/** Generic renderer for a tool's read-only output: scalars as a list, arrays of rows as small tables. */
+export function ToolData({ name, data }) {
+  const scalars = Object.entries(data).filter(([, v]) => v === null || typeof v !== 'object')
+  const tables = Object.entries(data).filter(([, v]) => Array.isArray(v) && v.length && typeof v[0] === 'object')
+  const maps = Object.entries(data).filter(([, v]) => v && typeof v === 'object' && !Array.isArray(v))
+  return (
+    <div className="space-y-2">
+      <p className="font-mono text-xs font-semibold text-slate-700">{name}</p>
+      {scalars.length > 0 && (
+        <dl className="grid grid-cols-2 gap-x-4 gap-y-0.5 text-xs sm:grid-cols-3">
+          {scalars.map(([k, v]) => (
+            <div key={k} className="flex justify-between gap-2"><dt className="text-slate-500">{humanize(k)}</dt><dd className="font-medium">{String(v)}</dd></div>
+          ))}
+        </dl>
+      )}
+      {maps.map(([k, v]) => (
+        <p key={k} className="text-xs text-slate-600">{humanize(k)}: {Object.entries(v).map(([a, b]) => `${a} ${typeof b === 'object' ? Object.values(b).join('/') : b}`).join(' · ')}</p>
+      ))}
+      {tables.map(([k, rows]) => (
+        <div key={k} className="overflow-x-auto">
+          <table className="min-w-full text-xs">
+            <caption className="text-left text-slate-500">{humanize(k)}</caption>
+            <thead><tr>{Object.keys(rows[0]).map((c) => <th key={c} className="pr-3 text-left font-medium text-slate-500">{humanize(c)}</th>)}</tr></thead>
+            <tbody>{rows.slice(0, 15).map((r, i) => <tr key={i} className="border-t border-slate-100">{Object.values(r).map((v, j) => <td key={j} className="pr-3 py-0.5">{String(v)}</td>)}</tr>)}</tbody>
+          </table>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function AgentBadges({ agents }) {
+  return (
+    <span className="flex flex-wrap gap-1">
+      {agents.map((a) => {
+        const A = AGENTS[a]
+        return <Badge key={a} color={A.color}><A.icon className="mr-1 size-3" aria-hidden />{A.label}</Badge>
+      })}
+    </span>
+  )
+}
+
+export function AnswerCard({ run }) {
+  const a = run.answer
+  const [open, setOpen] = useState(false)
+  const [mode, modeColor] = MODE[a.mode] ?? [a.mode, 'slate']
+  return (
+    <Card>
+      <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+        <p className="font-medium text-slate-900" data-testid="ai-question">“{run.question}”</p>
+        <span className="text-xs text-slate-500">{formatDateTime(run.created_at)}</span>
+      </div>
+      <div className="mb-3 flex flex-wrap items-center gap-2 text-xs text-slate-600" data-testid="ai-handled-by">
+        <span>Handled by</span>
+        <AgentBadges agents={['supervisor', ...a.agents_used]} />
+        <Badge color={modeColor}>{mode}</Badge>
+      </div>
+      <p className="whitespace-pre-line text-sm leading-relaxed text-slate-800" data-testid="ai-answer">{a.answer}</p>
+
+      {Object.keys(a.key_figures).length > 0 && (
+        <dl className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+          {Object.entries(a.key_figures).map(([k, v]) => (
+            <div key={k} className="rounded-lg bg-slate-50 px-3 py-2">
+              <dt className="text-xs text-slate-500">{k}</dt>
+              <dd className="text-base font-semibold text-slate-900" data-testid={`ai-figure-${k}`}>{v}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {a.findings.length > 0 && (
+        <div className="mt-4">
+          <h3 className="text-sm font-semibold text-slate-900">Findings</h3>
+          <ul className="mt-1 list-disc space-y-0.5 pl-5 text-sm text-slate-700">{a.findings.map((f, i) => <li key={i}>{f}</li>)}</ul>
+        </div>
+      )}
+      {a.recommendations.length > 0 && (
+        <div className="mt-4 rounded-lg bg-brand-50 p-3">
+          <h3 className="flex items-center gap-1 text-sm font-semibold text-brand-800"><Lightbulb className="size-4" aria-hidden /> Recommendations</h3>
+          <ul className="mt-1 list-disc space-y-0.5 pl-5 text-sm text-slate-800">{a.recommendations.map((r, i) => <li key={i}>{r}</li>)}</ul>
+          <p className="mt-2 flex items-center gap-1 text-xs text-slate-500"><ShieldCheck className="size-3.5" aria-hidden /> Advice only — the assistant has read-only access and cannot change stock, prices or sales.</p>
+        </div>
+      )}
+      {a.limitations.length > 0 && (
+        <div className="mt-4 rounded-lg bg-amber-50 p-3 text-xs text-amber-800" role="note">
+          <p className="flex items-center gap-1 font-semibold"><TriangleAlert className="size-3.5" aria-hidden /> Notes</p>
+          <ul className="mt-1 list-disc pl-5">{a.limitations.map((l, i) => <li key={i}>{l}</li>)}</ul>
+        </div>
+      )}
+      <button onClick={() => setOpen(!open)} className="mt-4 flex items-center gap-1 text-sm font-medium text-brand-700 hover:underline" aria-expanded={open}>
+        <ChevronDown className={`size-4 transition ${open ? 'rotate-180' : ''}`} aria-hidden /> How this answer was produced
+      </button>
+      {open && (
+        <div className="mt-3 space-y-4 border-t border-slate-100 pt-3 text-sm">
+          <p className="text-slate-700"><span className="font-medium">Reasoning:</span> {a.reasoning_summary}</p>
+          <p className="text-slate-700"><span className="font-medium">Supervisor routing:</span> {a.route_reason}</p>
+          <ol className="space-y-1 text-xs" aria-label="Execution trace">
+            {run.trace.map((t, i) => (
+              <li key={i} className="flex flex-wrap gap-2">
+                <span className="font-mono text-slate-500">{t.step}</span>
+                {t.tool && <span className="font-mono">{t.tool}({Object.entries(t.args || {}).map(([k, v]) => `${k}=${v}`).join(', ')})</span>}
+                {t.status && <Badge color={t.status === 'ok' ? 'green' : 'red'}>{t.status}</Badge>}
+                {t.mode && <span className="text-slate-500">{t.mode}</span>}
+                {t.agents && <span className="text-slate-500">→ {t.agents.join(', ')}</span>}
+                {t.ms !== undefined && <span className="text-slate-400">{t.ms} ms</span>}
+              </li>
+            ))}
+          </ol>
+          {a.agent_results.map((r) => (
+            <div key={r.agent} className="space-y-3 rounded-lg p-3 ring-1 ring-slate-200">
+              <p className="font-medium">{AGENTS[r.agent].label}</p>
+              <p className="text-slate-700">{r.summary}</p>
+              <p className="text-xs font-medium text-slate-500">Supporting data (read-only queries)</p>
+              {Object.entries(r.data).map(([name, d]) => <ToolData key={name} name={name} data={d} />)}
+            </div>
+          ))}
+          <p className="text-xs text-slate-400">Tokens: {formatNumber(run.input_tokens)} in / {formatNumber(run.output_tokens)} out · {run.latency_ms} ms</p>
+        </div>
+      )}
+    </Card>
+  )
+}
+
+export default function Assistant() {
+  const status = useApi('/ai/status')
+  const history = useApi('/ai/runs')
+  const [question, setQuestion] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [runs, setRuns] = useState([])
+  const max = status.data?.limits.max_question_chars ?? 500
+
+  async function ask(q) {
+    const text = (q ?? question).trim()
+    if (!text) return
+    setBusy(true)
+    setError('')
+    try {
+      const run = await api('/ai/ask', { method: 'POST', body: { question: text } })
+      setRuns((r) => [run, ...r])
+      setQuestion('')
+      status.reload()
+      history.reload()
+    } catch (e) {
+      setError(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  async function open(id) {
+    try {
+      const run = await api(`/ai/runs/${id}`)
+      setRuns((r) => [run, ...r.filter((x) => x.id !== id)])
+    } catch (e) {
+      setError(e.message)
+    }
+  }
+
+  const s = status.data
+  return (
+    <>
+      <PageHeader title="AI assistant" subtitle="Ask about stock and sales. Three agents answer from live store data (read-only)." />
+      <div className="grid gap-6 lg:grid-cols-3">
+        <div className="space-y-6 lg:col-span-2">
+          <Card>
+            <form onSubmit={(e) => { e.preventDefault(); ask() }} className="space-y-3">
+              <label htmlFor="ai-q" className="block text-sm font-medium text-slate-700">Your question</label>
+              <textarea
+                id="ai-q"
+                rows={3}
+                maxLength={max}
+                value={question}
+                onChange={(e) => setQuestion(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); ask() } }}
+                placeholder="e.g. Which best sellers are running low on stock?"
+                className="block w-full rounded-lg border-0 px-3 py-2 text-sm ring-1 ring-slate-300 focus:ring-2 focus:ring-brand-500"
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs text-slate-400">{question.length}/{max}</span>
+                <Button type="submit" loading={busy} disabled={!question.trim()}><Send className="size-4" aria-hidden /> Ask</Button>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {SUGGESTIONS.map((q) => (
+                  <button key={q} type="button" disabled={busy} onClick={() => ask(q)} className="rounded-full bg-slate-100 px-3 py-1 text-xs text-slate-700 hover:bg-slate-200 disabled:opacity-50">{q}</button>
+                ))}
+              </div>
+            </form>
+          </Card>
+          {busy && (
+            <Card>
+              <div role="status" className="flex flex-wrap items-center gap-3 text-sm text-slate-600">
+                <Loader2 className="size-5 animate-spin text-brand-600" aria-hidden />
+                <span>Retail Supervisor is routing your question to the Inventory and/or Sales agents…</span>
+              </div>
+            </Card>
+          )}
+          {error && <Alert onClose={() => setError('')}>{error}</Alert>}
+          {runs.map((r) => <AnswerCard key={`${r.id}-${r.created_at}`} run={r} />)}
+          {!runs.length && !busy && (
+            <p className="rounded-xl border border-dashed border-slate-300 p-8 text-center text-sm text-slate-500">
+              Answers appear here with the agents that handled them, key figures, findings and the data behind them.
+            </p>
+          )}
+        </div>
+        <div className="space-y-6">
+          <Card title="Assistant status">
+            {status.error ? <Alert>{status.error}</Alert> : !s ? <Spinner /> : (
+              <div className="space-y-3 text-sm">
+                <p className="flex items-center justify-between">
+                  <span>Mode</span>
+                  <Badge color={s.mode === 'llm' ? 'green' : 'slate'}>{s.mode === 'llm' ? `AI model (${s.provider})` : 'Built-in analysis (no AI model)'}</Badge>
+                </p>
+                {s.mode !== 'llm' && <p className="text-xs text-slate-500">{s.note || 'No AI provider is configured, so answers use built-in analysis — no paid API calls.'}</p>}
+                <ul className="space-y-1">
+                  {Object.entries(AGENTS).map(([k, A]) => <li key={k} className="flex items-center gap-2"><A.icon className="size-4 text-slate-500" aria-hidden />{A.label}</li>)}
+                </ul>
+                <div className="rounded-lg bg-slate-50 p-3 text-xs text-slate-600" data-testid="ai-usage">
+                  <p>Questions today: <strong>{s.usage_today.requests}</strong> / {s.limits.daily_requests}</p>
+                  <p>AI tokens today: <strong>{formatNumber(s.usage_today.tokens)}</strong> / {formatNumber(s.limits.daily_tokens)}</p>
+                  <p>Per question: ≤ {s.limits.llm_calls_per_question} model calls, ≤ {formatNumber(s.limits.tokens_per_question)} tokens, {s.limits.timeout_seconds}s</p>
+                </div>
+              </div>
+            )}
+          </Card>
+          <Card title="Recent questions">
+            {history.data?.length ? (
+              <ul className="space-y-2 text-sm">
+                {history.data.map((h) => (
+                  <li key={h.id}>
+                    <button onClick={() => open(h.id)} className="text-left text-brand-700 hover:underline">{h.question}</button>
+                    <p className="text-xs text-slate-500">{formatDateTime(h.created_at)} · {h.agents.map((a) => AGENTS[a]?.label.split(' ')[0]).join(' + ')} · {(MODE[h.mode] ?? [h.mode])[0]}</p>
+                  </li>
+                ))}
+              </ul>
+            ) : <p className="text-sm text-slate-500">No questions yet.</p>}
+          </Card>
+        </div>
+      </div>
+    </>
+  )
+}

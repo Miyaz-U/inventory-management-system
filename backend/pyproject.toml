@@ -39,4 +39,5 @@ ignore = ["B008", "UP046"]  # FastAPI Depends() defaults; pydantic Generic model
 
 [tool.ruff.lint.per-file-ignores]
 "app/seed.py" = ["E501"]
+"app/ai/graph.py" = ["E501"]
 "tests/*" = ["E501"]

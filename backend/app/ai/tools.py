@@ -1,0 +1,238 @@
+"""Read-only business tools for the agents.
+
+Each tool validates its arguments with Pydantic, bounds periods (≤ 365 days) and rows (≤ 50), and
+reuses the same query services as the dashboard and reports. Tools receive a session whose flushes
+are blocked (see `read_only_session`), so even a faulty tool cannot write business data.
+"""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import timedelta
+from decimal import Decimal
+
+from pydantic import BaseModel, Field, ValidationError
+from sqlalchemy import event, func, or_, select
+from sqlalchemy.orm import Session
+
+from app.core.money import ZERO, money
+from app.models import Category, Product, ProductVariant, Sale, SaleItem, StockMovement
+from app.services import queries
+from app.services.queries import day_start_utc, today_local
+
+
+class ReadOnlyViolation(RuntimeError):
+    pass
+
+
+def _block_writes(session, flush_context, instances):
+    if session.info.get("read_only"):
+        raise ReadOnlyViolation("AI tools have read-only access; writes are not allowed")
+
+
+def read_only_session(db: Session) -> Session:
+    """Mark a session read-only: any flush raises. Caller must roll back / close it."""
+    db.info["read_only"] = True
+    if not event.contains(db, "before_flush", _block_writes):
+        event.listen(db, "before_flush", _block_writes)
+    return db
+
+
+def s(v) -> str:
+    return f"{v:f}" if isinstance(v, Decimal) else str(v)
+
+
+class Period(BaseModel):
+    days: int = Field(30, ge=1, le=365)
+
+
+class Limit(BaseModel):
+    limit: int = Field(10, ge=1, le=50)
+
+
+class PeriodLimit(Period, Limit):
+    pass
+
+
+class Query(BaseModel):
+    query: str = Field(min_length=1, max_length=60)
+
+
+class NoArgs(BaseModel):
+    pass
+
+
+def _range(days: int):
+    end = today_local()
+    return end - timedelta(days=days - 1), end
+
+
+# ---------------------------------------------------------------- inventory tools
+
+
+def stock_summary(db: Session, _: NoArgs) -> dict:
+    units, variants = db.execute(
+        select(func.coalesce(func.sum(ProductVariant.stock_qty), 0), func.count(ProductVariant.id))
+        .where(ProductVariant.is_active.is_(True))).one()
+    out_of_stock = db.scalar(select(func.count()).select_from(ProductVariant).where(
+        ProductVariant.is_active.is_(True), ProductVariant.stock_qty <= 0))
+    return {"stock_value": s(queries.stock_value(db)), "units": s(Decimal(units)), "active_variants": variants,
+            "low_stock_variants": queries.low_stock_count(db), "out_of_stock_variants": out_of_stock}
+
+
+def _variant_row(v: ProductVariant) -> dict:
+    return {"sku": v.sku, "product": v.product.name, "size": v.size, "color": v.color,
+            "stock": s(Decimal(v.stock_qty).normalize()), "reorder_level": s(Decimal(v.reorder_level).normalize())}
+
+
+def low_stock_items(db: Session, a: Limit) -> dict:
+    rows = db.scalars(select(ProductVariant).join(Product).where(
+        ProductVariant.is_active.is_(True), Product.is_active.is_(True),
+        ProductVariant.stock_qty <= ProductVariant.reorder_level)
+        .order_by(ProductVariant.stock_qty, Product.name).limit(a.limit)).all()
+    return {"items": [_variant_row(v) for v in rows], "total_low": queries.low_stock_count(db)}
+
+
+def stock_by_category(db: Session, _: NoArgs) -> dict:
+    rows = db.execute(
+        select(func.coalesce(Category.name, "Uncategorised"), func.sum(ProductVariant.stock_qty),
+               func.sum(ProductVariant.stock_qty * ProductVariant.avg_cost))
+        .select_from(ProductVariant).join(Product).outerjoin(Category, Category.id == Product.category_id)
+        .where(ProductVariant.is_active.is_(True)).group_by(Category.name).order_by(Category.name)).all()
+    return {"categories": [{"category": c, "units": s(Decimal(u or 0).normalize()), "value": s(money(v or 0))}
+                           for c, u, v in rows]}
+
+
+def variant_stock(db: Session, a: Query) -> dict:
+    like = f"%{a.query}%"
+    rows = db.scalars(select(ProductVariant).join(Product).where(
+        or_(ProductVariant.sku.ilike(like), ProductVariant.barcode == a.query, Product.name.ilike(like),
+            Product.style_code.ilike(like))).order_by(Product.name, ProductVariant.sku).limit(30)).all()
+    return {"query": a.query, "variants": [_variant_row(v) for v in rows]}
+
+
+def recent_movements(db: Session, a: Period) -> dict:
+    since = day_start_utc(_range(a.days)[0])
+    rows = db.execute(select(StockMovement.type, func.count(), func.sum(StockMovement.quantity))
+                      .where(StockMovement.created_at >= since).group_by(StockMovement.type)).all()
+    return {"days": a.days, "by_type": {t: {"count": n, "quantity": s(Decimal(q).normalize())} for t, n, q in rows}}
+
+
+def dead_stock(db: Session, a: PeriodLimit) -> dict:
+    since = day_start_utc(_range(a.days)[0])
+    sold = select(SaleItem.variant_id).join(Sale).where(Sale.created_at >= since)
+    rows = db.scalars(select(ProductVariant).join(Product).where(
+        ProductVariant.is_active.is_(True), ProductVariant.stock_qty > 0, ProductVariant.id.not_in(sold))
+        .order_by((ProductVariant.stock_qty * ProductVariant.avg_cost).desc()).limit(a.limit)).all()
+    value = sum((Decimal(v.stock_qty) * Decimal(v.avg_cost) for v in rows), ZERO)
+    return {"days": a.days, "items": [_variant_row(v) | {"value": s(money(Decimal(v.stock_qty) * Decimal(v.avg_cost)))}
+                                      for v in rows], "listed_value": s(money(value))}
+
+
+# ---------------------------------------------------------------- sales tools
+
+
+def sales_summary(db: Session, a: Period) -> dict:
+    days = queries.daily_sales(db, *_range(a.days))
+    net = sum((d["net_sales"] for d in days), ZERO)
+    bills = sum(d["bills"] for d in days)
+    half = len(days) // 2
+    first, second = (sum((d["net_sales"] for d in part), ZERO) for part in (days[:half], days[half:]))
+    return {"days": a.days, "net_sales": s(net), "gross_sales": s(sum((d["sales"] for d in days), ZERO)),
+            "refunds": s(sum((d["refunds"] for d in days), ZERO)), "bills": bills,
+            "items_sold": s(sum((d["items"] for d in days), ZERO).normalize()),
+            "avg_bill_value": s(money(net / bills) if bills else ZERO),
+            "first_half_net": s(first), "second_half_net": s(second)}
+
+
+def top_products(db: Session, a: PeriodLimit) -> dict:
+    rows = queries.top_products(db, *_range(a.days), limit=a.limit)
+    return {"days": a.days, "products": [{"name": r["name"], "quantity": s(r["quantity"].normalize()),
+                                          "revenue": s(r["revenue"])} for r in rows]}
+
+
+def _sold(db: Session, days: int, *cols):
+    start, _ = _range(days)
+    return db.execute(
+        select(*cols, func.sum(SaleItem.quantity - SaleItem.returned_qty), func.sum(SaleItem.net_amount))
+        .select_from(SaleItem).join(Sale).join(ProductVariant, ProductVariant.id == SaleItem.variant_id)
+        .join(Product, Product.id == ProductVariant.product_id).outerjoin(Category, Category.id == Product.category_id)
+        .where(Sale.created_at >= day_start_utc(start)).group_by(*cols)
+        .order_by(func.sum(SaleItem.net_amount).desc())).all()
+
+
+def sales_by_category(db: Session, a: Period) -> dict:
+    return {"days": a.days, "categories": [
+        {"category": c or "Uncategorised", "quantity": s(Decimal(q).normalize()), "revenue": s(money(r))}
+        for c, q, r in _sold(db, a.days, Category.name)]}
+
+
+def sales_by_size_color(db: Session, a: Period) -> dict:
+    return {"days": a.days,
+            "sizes": [{"size": k, "quantity": s(Decimal(q).normalize()), "revenue": s(money(r))}
+                      for k, q, r in _sold(db, a.days, SaleItem.size)][:20],
+            "colors": [{"color": k, "quantity": s(Decimal(q).normalize()), "revenue": s(money(r))}
+                       for k, q, r in _sold(db, a.days, SaleItem.color)][:20]}
+
+
+def payment_mix(db: Session, a: Period) -> dict:
+    return {"days": a.days, "methods": [{"method": m["method"], "amount": s(m["amount"])}
+                                        for m in queries.payment_mix(db, *_range(a.days))]}
+
+
+def daily_trend(db: Session, a: Period) -> dict:
+    days = queries.daily_sales(db, *_range(min(a.days, 60)))
+    return {"days": [{"date": d["date"], "net_sales": s(d["net_sales"]), "bills": d["bills"]} for d in days]}
+
+
+@dataclass(frozen=True)
+class Tool:
+    name: str
+    description: str
+    args: type[BaseModel]
+    fn: Callable[[Session, BaseModel], dict]
+
+
+def _t(fn, args, description):
+    return Tool(fn.__name__, description, args, fn)
+
+
+INVENTORY_TOOLS = {t.name: t for t in (
+    _t(stock_summary, NoArgs, "Stock value at cost, units, active/low/out-of-stock variant counts"),
+    _t(low_stock_items, Limit, "Variants at or below reorder level (limit ≤ 50)"),
+    _t(stock_by_category, NoArgs, "Units and stock value by category"),
+    _t(variant_stock, Query, "Stock for variants matching a product name, style code, SKU or barcode"),
+    _t(recent_movements, Period, "Stock movement counts and quantities by type over the last N days"),
+    _t(dead_stock, PeriodLimit, "In-stock variants with no sales in the last N days, highest value first"),
+)}
+
+SALES_TOOLS = {t.name: t for t in (
+    _t(sales_summary, Period, "Net/gross sales, refunds, bills, items, average bill over the last N days"),
+    _t(top_products, PeriodLimit, "Best-selling products by quantity over the last N days"),
+    _t(sales_by_category, Period, "Quantity and revenue by category over the last N days"),
+    _t(sales_by_size_color, Period, "Quantity and revenue by size and by colour over the last N days"),
+    _t(payment_mix, Period, "Cash/UPI/card collections net of refunds over the last N days"),
+    _t(daily_trend, Period, "Net sales and bills per day over the last N days (max 60)"),
+)}
+
+AGENT_TOOLS = {"inventory": INVENTORY_TOOLS, "sales": SALES_TOOLS}
+
+
+class ToolDenied(PermissionError):
+    pass
+
+
+def run_tool(db: Session, agent: str, name: str, args: dict) -> dict:
+    """Execute a tool if (and only if) it belongs to the agent; arguments are validated."""
+    tool = AGENT_TOOLS.get(agent, {}).get(name)
+    if tool is None:
+        raise ToolDenied(f"Tool '{name}' is not available to the {agent} agent")
+    try:
+        parsed = tool.args.model_validate(args or {})
+    except ValidationError as e:
+        raise ValueError(f"Invalid arguments for {name}: {e.errors()[0]['msg']}") from None
+    return tool.fn(db, parsed)
+
+
+def describe_tools(agent: str) -> str:
+    return "\n".join(f"- {t.name}({', '.join(t.args.model_fields)}): {t.description}"
+                     for t in AGENT_TOOLS[agent].values())

@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     ai_daily_token_limit: int = 20000
     ai_daily_request_limit: int = 30
     ai_max_question_chars: int = 500
+    ai_max_llm_calls: int = 6  # per question, across supervisor and agents
+    ai_max_run_tokens: int = 6000  # per question (input + output)
 
 
 @lru_cache
