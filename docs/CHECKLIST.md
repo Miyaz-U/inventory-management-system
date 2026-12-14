@@ -3,6 +3,13 @@
 Legend: `[x]` done and tested · `[~]` in progress · `[ ]` not started
 Phase numbers match [ROADMAP.md](ROADMAP.md); requirement IDs refer to [ARCHITECTURE.md](ARCHITECTURE.md).
 
+## Handoff (keep short; update at the end of every session)
+
+- **State:** planning complete (revision 2); waiting for owner approval of ARCHITECTURE and defaults R1–R24.
+- **Next task:** P0 Foundation (first unchecked item below).
+- **Open questions:** R6 GST seed rates; R20 LLM provider (a paid API key is not used without permission — see CLAUDE.md).
+- **Key paths:** `CLAUDE.md`, `docs/`; `backend/` and `frontend/` not created yet.
+
 ## Progress report
 
 | Date | Phase | Summary | Tests |
