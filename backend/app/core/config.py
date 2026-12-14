@@ -1,0 +1,37 @@
+from functools import lru_cache
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+DEFAULT_SECRET = "dev-only-insecure-secret-key-change-in-production"
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    environment: str = "development"
+    database_url: str = "sqlite:///./retail.db"
+    secret_key: str = DEFAULT_SECRET
+    access_token_minutes: int = 480
+    cors_origins: list[str] = ["http://localhost:5173"]
+    frontend_dist: str = "../frontend/dist"
+    login_rate_limit_per_minute: int = 5
+
+    # AI / LLM (paid providers are off by default)
+    llm_provider: str = "none"  # none | anthropic | openai | ollama
+    llm_model: str = ""
+    llm_api_key: str = ""
+    llm_base_url: str = ""
+    llm_max_output_tokens: int = 600
+    ai_max_tool_calls: int = 4
+    ai_timeout_seconds: int = 30
+    ai_daily_token_limit: int = 20000
+    ai_daily_request_limit: int = 30
+    ai_max_question_chars: int = 500
+
+
+@lru_cache
+def get_settings() -> Settings:
+    s = Settings()
+    if s.environment == "production" and s.secret_key == DEFAULT_SECRET:
+        raise RuntimeError("SECRET_KEY must be set in production")
+    return s

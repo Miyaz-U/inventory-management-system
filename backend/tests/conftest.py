@@ -1,0 +1,75 @@
+import os
+
+os.environ.setdefault("DATABASE_URL", "sqlite://")
+os.environ["LLM_PROVIDER"] = "none"
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import sessionmaker
+
+from app.api import auth as auth_api
+from app.core import db as dbmod
+from app.core.db import Base
+from app.core.security import hash_password
+from app.main import create_app
+from app.models import StoreSettings, User
+
+
+@pytest.fixture
+def engine(tmp_path):
+    eng = dbmod.make_engine(f"sqlite:///{tmp_path / 'test.db'}")
+    Base.metadata.create_all(eng)
+    yield eng
+    eng.dispose()
+
+
+@pytest.fixture
+def db(engine):
+    Session = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    with Session() as s:
+        s.add(StoreSettings(id=1))
+        for name, role in (("admin", "admin"), ("manager", "manager"), ("cashier", "cashier")):
+            s.add(User(username=name, full_name=name.title(), role=role, password_hash=hash_password("password123")))
+        s.commit()
+        yield s
+
+
+@pytest.fixture
+def client(engine, db):
+    Session = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+
+    def override():
+        with Session() as s:
+            yield s
+
+    auth_api._attempts.clear()
+    app = create_app()
+    app.dependency_overrides[dbmod.get_db] = override
+    with TestClient(app) as c:
+        yield c
+
+
+def _token(client, username, password="password123"):
+    r = client.post("/api/v1/auth/login", json={"username": username, "password": password})
+    assert r.status_code == 200, r.text
+    return {"Authorization": f"Bearer {r.json()['access_token']}"}
+
+
+@pytest.fixture
+def admin_h(client):
+    return _token(client, "admin")
+
+
+@pytest.fixture
+def manager_h(client):
+    return _token(client, "manager")
+
+
+@pytest.fixture
+def cashier_h(client):
+    return _token(client, "cashier")
+
+
+@pytest.fixture
+def login(client):
+    return lambda u, p="password123": _token(client, u, p)

@@ -4,8 +4,10 @@ Legend: `[x]` done and tested · `[~]` in progress · `[ ]` not started
 
 ## Handoff (update at the end of every session)
 
-- **State:** planning revision 3 complete; starting P1.
-- **Next task:** first unchecked item below.
+- **State:** P1 backend complete and tested (53 tests). P1 frontend not started — waiting for owner review.
+- **Next task:** P1 frontend (Vite + React + Tailwind shell, login, dashboard, users, settings).
+- **Run:** `cd backend && uv run python -m app.seed --demo && uv run uvicorn app.main:app` (docs at `/api/docs`).
+- **Tests:** `cd backend && uv run pytest`.
 - **Key paths:** `CLAUDE.md`, `docs/`, `backend/`, `frontend/`.
 
 ## Progress log
@@ -14,15 +16,17 @@ Legend: `[x]` done and tested · `[~]` in progress · `[ ]` not started
 |---|---|---|---|---|
 | 2026-12-14 | Setup | Repo access verified, README | n/a | `c6dab54` |
 | 2026-12-14 | Planning | Revisions 1–2 (superseded) | n/a | `ce2cf0d`, `7a01e10` |
-| 2026-12-14 | Planning | Revision 3: basic single-store scope, 3 agents, 5 phases | n/a | (this commit) |
+| 2026-12-14 | Planning | Revision 3: basic single-store scope, 3 agents, 5 phases | n/a | `8979a12` |
+| 2026-12-14 | P1 backend | Core, models, migration, auth, users, settings, audit, dashboard, seed | 53 passed, 0 failed, 0 skipped; coverage 96%; ruff clean | see git log |
 
 ## P1 — Foundation & dashboard
-- [ ] Backend project (uv, Python 3.13.5), config, DB session, error handling
-- [ ] All models + Alembic initial migration
-- [ ] Auth (login, JWT, Argon2), role dependencies, users API, settings API, audit service
-- [ ] Dashboard endpoint; seed script (admin + demo data)
+- [x] Backend project (uv, Python 3.13.5), config, DB session, error handling, security headers
+- [x] All models + Alembic initial migration (verified: models = migration, clean upgrade, re-run no-op)
+- [x] Auth (login, JWT, Argon2, login rate limit), role dependencies, users API, settings API, audit log API
+- [x] Dashboard endpoint; seed script (`python -m app.seed [--demo]`, idempotent)
+- [x] Shared helpers: GST-inclusive tax split, slab rate, rupee rounding, EAN-13/SKU, FY invoice numbering
 - [ ] Frontend: Vite + React + Tailwind, router, auth context, layout, login, dashboard, users, settings
-- [ ] Tests: auth, roles, dashboard
+- [x] Tests: auth, role matrix, users, settings, audit, dashboard, migration/seed, helpers (53 passed)
 
 ## P2 — Products & inventory
 - [ ] Brands, categories, products, variant generator, SKU + EAN-13 barcode

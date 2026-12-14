@@ -1,0 +1,72 @@
+from datetime import datetime
+from decimal import Decimal
+from typing import Literal
+
+from pydantic import Field
+
+from app.schemas.common import ORM, In
+
+Role = Literal["admin", "manager", "cashier"]
+
+
+class LoginIn(In):
+    username: str = Field(min_length=1, max_length=50)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class UserOut(ORM):
+    id: int
+    username: str
+    full_name: str
+    role: Role
+    is_active: bool
+    created_at: datetime
+
+
+class TokenOut(ORM):
+    access_token: str
+    token_type: str = "bearer"
+    user: UserOut
+
+
+class ChangePasswordIn(In):
+    current_password: str = Field(max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
+
+
+class UserCreate(In):
+    username: str = Field(min_length=3, max_length=50, pattern=r"^[A-Za-z0-9_.-]+$")
+    full_name: str = Field(min_length=1, max_length=120)
+    password: str = Field(min_length=8, max_length=128)
+    role: Role
+
+
+class UserUpdate(In):
+    full_name: str | None = Field(None, min_length=1, max_length=120)
+    role: Role | None = None
+    is_active: bool | None = None
+    password: str | None = Field(None, min_length=8, max_length=128)
+
+
+class SettingsIO(ORM):
+    store_name: str = Field(min_length=1, max_length=120)
+    address: str = Field("", max_length=300)
+    phone: str = Field("", max_length=20)
+    gstin: str = Field("", max_length=15, pattern=r"^$|^[0-9]{2}[A-Z0-9]{13}$")
+    invoice_prefix: str = Field("INV", min_length=1, max_length=6, pattern=r"^[A-Z0-9]+$")
+    gst_slab_threshold: Decimal = Field(ge=0)
+    gst_rate_low: Decimal = Field(ge=0, le=28)
+    gst_rate_high: Decimal = Field(ge=0, le=28)
+    cashier_max_discount_pct: Decimal = Field(ge=0, le=100)
+    return_window_days: int = Field(ge=0, le=365)
+    default_reorder_level: int = Field(ge=0, le=10000)
+
+
+class AuditOut(ORM):
+    id: int
+    created_at: datetime
+    user_id: int | None
+    action: str
+    entity: str
+    entity_id: int | None
+    details: dict
