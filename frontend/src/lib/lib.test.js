@@ -1,0 +1,69 @@
+import { describe, expect, it, vi } from 'vitest'
+import { api, ApiError, tokenStore } from './api.js'
+import { formatCompactINR, formatINR, formatNumber } from './format.js'
+import { canAccess, homeFor, navFor } from './nav.js'
+import { json } from '../test/utils.jsx'
+
+describe('format', () => {
+  it('formats INR with Indian grouping', () => {
+    expect(formatINR('123456.5')).toBe('₹1,23,456.50')
+    expect(formatINR(1999.4, { whole: true })).toBe('₹1,999')
+    expect(formatNumber('15.000')).toBe('15')
+  })
+  it('compacts large amounts', () => {
+    expect(formatCompactINR(476380)).toBe('₹4.76 L')
+    expect(formatCompactINR(25000000)).toBe('₹2.50 Cr')
+    expect(formatCompactINR(950)).toBe('₹950')
+  })
+})
+
+describe('nav permissions', () => {
+  it('filters navigation by role', () => {
+    expect(navFor('admin').map((n) => n.to)).toEqual(['/dashboard', '/users', '/settings', '/profile'])
+    expect(navFor('manager').map((n) => n.to)).toEqual(['/dashboard', '/profile'])
+    expect(navFor('cashier').map((n) => n.to)).toEqual(['/profile'])
+  })
+  it('decides access and home page', () => {
+    expect(canAccess('manager', '/users')).toBe(false)
+    expect(canAccess('admin', '/settings')).toBe(true)
+    expect(homeFor('cashier')).toBe('/profile')
+    expect(homeFor('manager')).toBe('/dashboard')
+  })
+})
+
+describe('api client', () => {
+  it('sends bearer token and JSON body', async () => {
+    tokenStore.set('abc')
+    const spy = vi.spyOn(globalThis, 'fetch').mockReturnValue(json(200, { ok: true }))
+    await expect(api('/x', { method: 'POST', body: { a: 1 } })).resolves.toEqual({ ok: true })
+    const [url, init] = spy.mock.calls[0]
+    expect(url).toBe('/api/v1/x')
+    expect(init.headers.Authorization).toBe('Bearer abc')
+    expect(init.body).toBe('{"a":1}')
+  })
+  it('turns backend errors into readable messages', async () => {
+    vi.spyOn(globalThis, 'fetch').mockReturnValueOnce(json(409, { detail: 'Username already exists' }))
+    await expect(api('/users')).rejects.toMatchObject({ status: 409, message: 'Username already exists' })
+    vi.spyOn(globalThis, 'fetch').mockReturnValueOnce(
+      json(422, { detail: [{ loc: ['body', 'gstin'], msg: 'String should match pattern' }] }),
+    )
+    await expect(api('/settings')).rejects.toThrow('gstin: String should match pattern')
+    vi.spyOn(globalThis, 'fetch').mockReturnValueOnce(json(404, { detail: { code: 'not_found', message: 'Nope' } }))
+    await expect(api('/a')).rejects.toThrow('Nope')
+  })
+  it('reports network failures and expired sessions', async () => {
+    vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new TypeError('fail'))
+    await expect(api('/x')).rejects.toBeInstanceOf(ApiError)
+    tokenStore.set('old')
+    const expired = vi.fn()
+    window.addEventListener('auth:expired', expired)
+    vi.spyOn(globalThis, 'fetch').mockReturnValueOnce(json(401, { detail: 'Not authenticated' }))
+    await expect(api('/x')).rejects.toMatchObject({ status: 401 })
+    expect(expired).toHaveBeenCalledOnce()
+    window.removeEventListener('auth:expired', expired)
+  })
+  it('returns null for 204', async () => {
+    vi.spyOn(globalThis, 'fetch').mockReturnValue(Promise.resolve(new Response(null, { status: 204 })))
+    await expect(api('/x', { method: 'POST', body: {} })).resolves.toBeNull()
+  })
+})

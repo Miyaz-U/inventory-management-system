@@ -1,0 +1,114 @@
+import { expect, test } from '@playwright/test'
+
+const inr = (v) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).format(Number(v))
+
+async function login(page, username, password = 'password123') {
+  await page.goto('/login')
+  await page.getByLabel('Username').fill(username)
+  await page.getByLabel('Password').fill(password)
+  await page.getByRole('button', { name: 'Sign in' }).click()
+}
+
+async function apiToken(request, username, password) {
+  const r = await request.post('/api/v1/auth/login', { data: { username, password } })
+  expect(r.ok()).toBeTruthy()
+  return (await r.json()).access_token
+}
+
+test('admin sees dashboard figures from the real API', async ({ page, request }) => {
+  await login(page, 'admin', 'admin12345')
+  await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible()
+  const token = await apiToken(request, 'admin', 'admin12345')
+  const dash = await (await request.get('/api/v1/dashboard', { headers: { Authorization: `Bearer ${token}` } })).json()
+  await expect(page.getByTestId("stat-Today's sales")).toHaveText(inr(dash.today.sales))
+  await expect(page.getByTestId('stat-Low-stock variants')).toHaveText(String(dash.low_stock_count))
+  await expect(page.getByText(dash.top_products[0].name)).toBeVisible()
+  await expect(page.getByLabel('Sales trend chart').locator('svg').first()).toBeVisible()
+  const nav = page.getByRole('navigation', { name: 'Main' })
+  await expect(nav.getByRole('link')).toHaveText(['Dashboard', 'Users', 'Store settings', 'My profile'])
+})
+
+test('wrong password shows an error', async ({ page }) => {
+  await login(page, 'admin', 'wrong-password')
+  await expect(page.getByRole('alert')).toHaveText('Invalid username or password')
+})
+
+test('cashier only sees permitted pages', async ({ page }) => {
+  await login(page, 'cashier')
+  await expect(page.getByRole('heading', { name: 'My profile' })).toBeVisible()
+  await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link')).toHaveText(['My profile'])
+  await page.goto('/dashboard')
+  await expect(page.getByRole('heading', { name: 'My profile' })).toBeVisible()
+  await expect(page).toHaveURL(/\/profile$/)
+})
+
+test('manager sees dashboard but not admin pages', async ({ page }) => {
+  await login(page, 'manager')
+  await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible()
+  await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link')).toHaveText(['Dashboard', 'My profile'])
+  await page.goto('/settings')
+  await expect(page).toHaveURL(/\/dashboard$/)
+  await expect(page.getByRole('link', { name: 'Users' })).toHaveCount(0)
+})
+
+test('admin creates a user who can then sign in', async ({ page }) => {
+  await login(page, 'admin', 'admin12345')
+  await page.getByRole('link', { name: 'Users' }).click()
+  await page.getByRole('button', { name: 'Add user' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Add user' })
+  await dialog.getByLabel('Username').fill('priya')
+  await dialog.getByLabel('Full name').fill('Priya Nair')
+  await dialog.getByLabel('Role').selectOption('manager')
+  await dialog.getByLabel('Password').fill('priyapass1')
+  await dialog.getByRole('button', { name: 'Create user' }).click()
+  await expect(page.getByText('User created.')).toBeVisible()
+  await expect(page.getByRole('cell', { name: 'Priya Nair' })).toBeVisible()
+
+  await page.getByRole('button', { name: 'Add user' }).click()
+  await dialog.getByLabel('Username').fill('priya')
+  await dialog.getByLabel('Full name').fill('Duplicate')
+  await dialog.getByLabel('Password').fill('priyapass1')
+  await dialog.getByRole('button', { name: 'Create user' }).click()
+  await expect(dialog.getByRole('alert')).toHaveText('Username already exists')
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+
+  await page.getByRole('button', { name: 'Sign out' }).click()
+  await login(page, 'priya', 'priyapass1')
+  await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible()
+})
+
+test('admin updates store settings and they persist', async ({ page }) => {
+  await login(page, 'admin', 'admin12345')
+  await page.getByRole('link', { name: 'Store settings' }).click()
+  await page.getByLabel('Phone').fill('9876543210')
+  await page.getByLabel('GSTIN').fill('29abcde1234f1z5')
+  await page.getByRole('button', { name: 'Save settings' }).click()
+  await expect(page.getByText('Settings saved.')).toBeVisible()
+  await page.reload()
+  await expect(page.getByLabel('GSTIN')).toHaveValue('29ABCDE1234F1Z5')
+  await expect(page.getByLabel('Phone')).toHaveValue('9876543210')
+
+  await page.getByLabel('GSTIN').fill('BAD')
+  await page.getByRole('button', { name: 'Save settings' }).click()
+  await expect(page.getByText(/15 characters/)).toBeVisible()
+})
+
+test('sign out protects pages again', async ({ page }) => {
+  await login(page, 'admin', 'admin12345')
+  await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible()
+  await page.getByRole('button', { name: 'Sign out' }).click()
+  await page.goto('/users')
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+})
+
+test('mobile layout uses a menu drawer @mobile', async ({ page }) => {
+  await login(page, 'admin', 'admin12345')
+  await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible()
+  await expect(page.getByRole('navigation', { name: 'Main' })).toBeHidden()
+  await page.getByRole('button', { name: 'Open menu' }).click()
+  await page.getByRole('link', { name: 'Users' }).click()
+  await expect(page.getByRole('heading', { name: 'Users' })).toBeVisible()
+  await expect(page.getByRole('navigation', { name: 'Main' })).toBeHidden()
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)
+  expect(overflow).toBe(false)
+})

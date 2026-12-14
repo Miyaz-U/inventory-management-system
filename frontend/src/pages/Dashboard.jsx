@@ -1,0 +1,138 @@
+import { AlertTriangle, IndianRupee, Package, Receipt, RefreshCw, ShoppingBag } from 'lucide-react'
+import { Area, AreaChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import { Alert, Button, Card, EmptyState, PageHeader, Spinner, StatCard } from '../components/ui.jsx'
+import { formatCompactINR, formatDate, formatINR, formatNumber, toNumber } from '../lib/format.js'
+import { useApi } from '../lib/useApi.js'
+
+const METHOD = { cash: { label: 'Cash', color: '#10b981' }, upi: { label: 'UPI', color: '#e11d48' }, card: { label: 'Card', color: '#0ea5e9' } }
+
+export default function Dashboard() {
+  const { data, error, loading, reload } = useApi('/dashboard')
+
+  const header = (
+    <PageHeader
+      title="Dashboard"
+      subtitle="Today's performance and the last 30 days at a glance"
+      actions={
+        <Button variant="secondary" onClick={reload} disabled={loading} aria-label="Refresh dashboard">
+          <RefreshCw className="size-4" aria-hidden /> Refresh
+        </Button>
+      }
+    />
+  )
+  if (loading && !data) return <>{header}<Spinner /></>
+  if (error) return <>{header}<Alert>{error}</Alert></>
+
+  const trend = data.sales_trend.map((d) => ({ ...d, net: toNumber(d.net_sales) }))
+  const mix = data.payment_mix.map((m) => ({ ...m, value: toNumber(m.amount), ...METHOD[m.method] }))
+  const mixTotal = mix.reduce((s, m) => s + m.value, 0)
+  const avgBill = data.last_30_days.bills ? toNumber(data.last_30_days.net_sales) / data.last_30_days.bills : 0
+
+  return (
+    <>
+      {header}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <StatCard label="Today's sales" value={formatINR(data.today.sales)} sub={`${data.today.bills} bills`} icon={IndianRupee} />
+        <StatCard label="Items sold today" value={formatNumber(data.today.items_sold)} sub={`Avg bill (30d) ${formatINR(avgBill, { whole: true })}`} icon={ShoppingBag} tone="blue" />
+        <StatCard label="Stock value" value={formatCompactINR(data.stock_value)} sub={`${data.active_products} active products · at cost`} icon={Package} tone="green" />
+        <StatCard label="Low-stock variants" value={formatNumber(data.low_stock_count)} sub="At or below reorder level" icon={AlertTriangle} tone="amber" />
+      </div>
+
+      <div className="mt-6 grid grid-cols-1 gap-6 xl:grid-cols-3">
+        <Card
+          title="Net sales — last 30 days"
+          className="xl:col-span-2"
+          action={<span className="text-sm font-medium text-slate-600">{formatINR(data.last_30_days.net_sales, { whole: true })} · {data.last_30_days.bills} bills</span>}
+        >
+          <div className="h-72" aria-label="Sales trend chart">
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={trend} margin={{ left: 0, right: 8, top: 8 }}>
+                <defs>
+                  <linearGradient id="sales" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#e11d48" stopOpacity={0.25} />
+                    <stop offset="100%" stopColor="#e11d48" stopOpacity={0} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
+                <XAxis dataKey="date" tickFormatter={(d) => formatDate(d)} tick={{ fontSize: 12, fill: '#64748b' }} minTickGap={24} />
+                <YAxis tickFormatter={formatCompactINR} tick={{ fontSize: 12, fill: '#64748b' }} width={64} />
+                <Tooltip
+                  formatter={(v) => [formatINR(v), 'Net sales']}
+                  labelFormatter={(d) => formatDate(d, { weekday: 'short', day: 'numeric', month: 'short' })}
+                />
+                <Area isAnimationActive={false} type="monotone" dataKey="net" stroke="#e11d48" strokeWidth={2} fill="url(#sales)" />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+        </Card>
+
+        <Card title="Payment mix — 30 days">
+          {mixTotal <= 0 ? (
+            <EmptyState>No payments yet.</EmptyState>
+          ) : (
+            <>
+              <div className="h-48">
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie isAnimationActive={false} data={mix} dataKey="value" nameKey="label" innerRadius={50} outerRadius={80} paddingAngle={2}>
+                      {mix.map((m) => (
+                        <Cell key={m.method} fill={m.color} />
+                      ))}
+                    </Pie>
+                    <Tooltip formatter={(v) => formatINR(v)} />
+                  </PieChart>
+                </ResponsiveContainer>
+              </div>
+              <ul className="mt-4 space-y-2 text-sm">
+                {mix.map((m) => (
+                  <li key={m.method} className="flex items-center justify-between">
+                    <span className="flex items-center gap-2">
+                      <span className="size-2.5 rounded-full" style={{ background: m.color }} />
+                      {m.label}
+                    </span>
+                    <span className="font-medium">
+                      {formatINR(m.value, { whole: true })}{' '}
+                      <span className="text-slate-400">({Math.round((m.value / mixTotal) * 100)}%)</span>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </Card>
+      </div>
+
+      <Card title="Top products — 30 days" className="mt-6">
+        {data.top_products.length === 0 ? (
+          <EmptyState>No sales in the last 30 days.</EmptyState>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="min-w-full text-sm">
+              <thead>
+                <tr className="text-left text-xs uppercase tracking-wide text-slate-500">
+                  <th className="pb-2 font-medium">#</th>
+                  <th className="pb-2 font-medium">Product</th>
+                  <th className="pb-2 text-right font-medium">Units sold</th>
+                  <th className="pb-2 text-right font-medium">Revenue</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {data.top_products.map((p, i) => (
+                  <tr key={p.product_id}>
+                    <td className="py-2.5 text-slate-400">{i + 1}</td>
+                    <td className="py-2.5 font-medium text-slate-900">{p.name}</td>
+                    <td className="py-2.5 text-right">{formatNumber(p.quantity)}</td>
+                    <td className="py-2.5 text-right">{formatINR(p.revenue, { whole: true })}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+      <p className="mt-4 flex items-center gap-1 text-xs text-slate-400">
+        <Receipt className="size-3.5" aria-hidden /> Net sales are bill totals minus refunds, by store date (IST).
+      </p>
+    </>
+  )
+}
