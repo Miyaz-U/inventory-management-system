@@ -16,11 +16,11 @@ class Settings(BaseSettings):
     frontend_dist: str = "../frontend/dist"
     login_rate_limit_per_minute: int = 5
 
-    # AI / LLM (paid providers are off by default)
-    llm_provider: str = "none"  # none | anthropic | openai | ollama
-    llm_model: str = ""
-    llm_api_key: str = ""
-    llm_base_url: str = ""
+    # AI / LLM: zero cost. "none" (default) = built-in analysis; "ollama" = a local model you pulled yourself.
+    # Paid cloud providers are not supported.
+    llm_provider: str = "none"  # none | ollama
+    llm_model: str = ""  # e.g. qwen2.5:3b (must already be downloaded with `ollama pull`)
+    llm_base_url: str = "http://localhost:11434"  # local Ollama server only
     llm_max_output_tokens: int = 600
     ai_max_tool_calls: int = 4
     ai_timeout_seconds: int = 30

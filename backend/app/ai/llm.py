@@ -1,8 +1,10 @@
-"""Configurable LLM provider + budget-guarded structured calls.
+"""Zero-cost LLM provider + budget-guarded structured calls.
 
-`LLM_PROVIDER=none` (default) means no model and no cost. Provider packages are optional and imported
-lazily; a missing package, key or failure makes the run fall back to deterministic analysis.
-API keys come from the environment only and are never logged or stored.
+`LLM_PROVIDER=none` (default): no model, no network, no cost — built-in deterministic analysis.
+`LLM_PROVIDER=ollama`: a model running on this computer through Ollama. The app only connects to a
+loopback address and never downloads models; you pull a model yourself once (`ollama pull <model>`).
+If Ollama is not installed, not running or the model is missing, answers fall back to built-in analysis.
+Paid cloud providers are intentionally not supported.
 """
 
 import json
@@ -11,6 +13,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass, field
+from urllib.parse import urlparse
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -23,34 +26,33 @@ class LLMError(RuntimeError):
     """Provider unavailable, failed, timed out, returned bad output or a budget was exhausted."""
 
 
-PROVIDERS = ("none", "anthropic", "openai", "ollama")
+PROVIDERS = ("none", "ollama")
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+DEFAULT_OLLAMA_URL = "http://localhost:11434"
 
 
 def make_llm(s: Settings) -> tuple[BaseChatModel | None, str]:
-    """Return (model or None, note). Never raises: problems become a note and deterministic mode."""
+    """Return (model or None, note). Never raises and never contacts a server or downloads a model."""
     provider = s.llm_provider.strip().lower()
     if provider in ("", "none"):
         return None, ""
     if provider not in PROVIDERS:
-        return None, f"Unknown LLM provider '{provider}'"
-    if provider in ("anthropic", "openai") and not s.llm_api_key:
-        return None, f"LLM_API_KEY is not set for provider '{provider}'"
-    if not s.llm_model:
-        return None, "LLM_MODEL is not set"
+        return None, (f"LLM provider '{provider}' is not supported (only 'ollama' running locally); "
+                      "using built-in analysis")
+    if not s.llm_model.strip():
+        return None, "LLM_MODEL is not set (e.g. qwen2.5:3b); using built-in analysis"
+    url = (s.llm_base_url or DEFAULT_OLLAMA_URL).strip()
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or parsed.hostname not in LOCAL_HOSTS:
+        return None, (f"LLM_BASE_URL must point to Ollama on this computer (e.g. {DEFAULT_OLLAMA_URL}); "
+                      "using built-in analysis")
     try:
-        if provider == "anthropic":
-            from langchain_anthropic import ChatAnthropic
-            return ChatAnthropic(model=s.llm_model, api_key=s.llm_api_key, max_tokens=s.llm_max_output_tokens,
-                                 timeout=s.ai_timeout_seconds, max_retries=0), ""
-        if provider == "openai":
-            from langchain_openai import ChatOpenAI
-            return ChatOpenAI(model=s.llm_model, api_key=s.llm_api_key, base_url=s.llm_base_url or None,
-                              max_tokens=s.llm_max_output_tokens, timeout=s.ai_timeout_seconds, max_retries=0), ""
         from langchain_ollama import ChatOllama
-        return ChatOllama(model=s.llm_model, base_url=s.llm_base_url or "http://localhost:11434",
-                          num_predict=s.llm_max_output_tokens), ""
     except ImportError:
-        return None, f"The package for provider '{provider}' is not installed"
+        return None, "The langchain-ollama package is not installed; using built-in analysis"
+    # format="json" asks Ollama for JSON output; no pull/validation happens here (models are never downloaded).
+    return ChatOllama(model=s.llm_model.strip(), base_url=url, num_predict=s.llm_max_output_tokens,
+                      temperature=0, format="json", validate_model_on_init=False), ""
 
 
 @dataclass

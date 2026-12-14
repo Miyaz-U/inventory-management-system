@@ -55,7 +55,7 @@ React SPA (Vite, Tailwind, Recharts, lucide-react)
 FastAPI ── routers → services (rules + transactions) → SQLAlchemy models → SQLite
    └── ai/  LangGraph: supervisor → inventory_agent | sales_agent → final answer
             tools = read-only query functions (same as reports/dashboard)
-            LLM provider: none (default) | anthropic | openai | ollama
+            LLM provider: none (default) | ollama (local only; no paid cloud providers)
 ```
 
 * **Dev:** Vite (`:5173`) proxies `/api` to Uvicorn (`:8000`). **Prod/simple run:** FastAPI serves the
@@ -68,7 +68,7 @@ FastAPI ── routers → services (rules + transactions) → SQLAlchemy models
 | Area | Choice |
 |---|---|
 | Backend | Python **3.13.5** (uv), FastAPI, SQLAlchemy 2, Pydantic v2 + pydantic-settings, Alembic, PyJWT, pwdlib[argon2] |
-| AI | `langgraph`, `langchain-core`; provider packages optional (`langchain-anthropic`, `langchain-openai`, `langchain-ollama`) |
+| AI | `langgraph`, `langchain-core`, `langchain-ollama` (local Ollama only) |
 | Frontend | React, JavaScript, Vite, Tailwind CSS v4, React Router, Recharts, lucide-react, JsBarcode |
 | Tests | Pytest (+ fake LLM), Playwright (Chromium) |
 | Tooling | Ruff; GitHub Actions workflow running pytest |
@@ -182,7 +182,7 @@ question ─▶ supervisor ──(route: inventory | sales | both)──▶ inve
 * **Modes:** `LLM_PROVIDER=none` (default): deterministic routing + templated summaries from tool data
   (no cost). With a provider, the LLM chooses tools (max 4 calls per agent) and writes summaries; if the
   provider fails or times out, the run falls back to deterministic mode and says so.
-* **Usage controls (env):** `LLM_PROVIDER`, `LLM_MODEL`, `LLM_API_KEY` (never stored/logged),
+* **Usage controls (env):** `LLM_PROVIDER` (`none` | `ollama`), `LLM_MODEL`, `LLM_BASE_URL` (loopback only, default `http://localhost:11434`),
   `LLM_MAX_OUTPUT_TOKENS` (default 600), `AI_MAX_TOOL_CALLS` (4), `AI_TIMEOUT_SECONDS` (30),
   `AI_DAILY_TOKEN_LIMIT` per user (default 20,000), `AI_DAILY_REQUEST_LIMIT` (default 30).
   Usage is recorded in `ai_runs` and shown on the AI page.
@@ -191,7 +191,9 @@ question ─▶ supervisor ──(route: inventory | sales | both)──▶ inve
 * **Implemented as:** `app/ai/` — agents run in parallel, each with its own read-only session (flush raises);
   tools outside an agent's list are denied and traced; overview questions route to both agents; extra limits
   `AI_MAX_LLM_CALLS` (6) and `AI_MAX_RUN_TOKENS` (6,000) per question. Assistant is for managers/admins.
-  Provider packages (`langchain-anthropic`, `langchain-openai`, `langchain-ollama`) are optional installs.
+  Zero-cost AI: only a local Ollama model is supported (JSON mode, temperature 0); models are never
+  downloaded by the app (`ollama pull` is a manual step, see `docs/OLLAMA_WINDOWS.md`); if Ollama is
+  missing or not running, answers fall back to built-in analysis.
 * **Tests** use a scripted fake chat model; no network or paid API in tests.
 
 ## 7. API (`/api/v1`)

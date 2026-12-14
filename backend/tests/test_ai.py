@@ -225,9 +225,9 @@ def test_timeout_falls_back(client, manager_h, store, use_llm, limits):
 
 
 def test_unconfigured_provider_note(client, manager_h, store, use_llm):
-    client.app.dependency_overrides[get_llm] = lambda: (None, "LLM_API_KEY is not set for provider 'anthropic'")
+    client.app.dependency_overrides[get_llm] = lambda: make_llm(Settings(llm_provider="ollama"))
     d = ask(client, manager_h, "low stock?").json()
-    assert d["mode"] == "deterministic" and "LLM_API_KEY" in d["answer"]["limitations"][0]
+    assert d["mode"] == "deterministic" and "LLM_MODEL is not set" in d["answer"]["limitations"][0]
 
 
 # ---------- usage limits ----------
@@ -271,14 +271,35 @@ def test_per_question_token_budget(client, manager_h, store, use_llm, limits):
 
 
 # ---------- provider factory ----------
-def test_provider_factory_never_calls_paid_api_by_default():
+def test_provider_factory_is_zero_cost():
     assert make_llm(Settings(llm_provider="none")) == (None, "")
-    assert make_llm(Settings())[0] is None  # default
-    assert "LLM_API_KEY" in make_llm(Settings(llm_provider="anthropic", llm_model="m"))[1]
-    assert "Unknown" in make_llm(Settings(llm_provider="acme"))[1]
+    assert make_llm(Settings())[0] is None  # default: built-in analysis
+    for paid in ("anthropic", "openai", "gemini"):
+        llm, note = make_llm(Settings(llm_provider=paid, llm_model="m"))
+        assert llm is None and "not supported" in note
     assert "LLM_MODEL" in make_llm(Settings(llm_provider="ollama"))[1]
-    llm, note = make_llm(Settings(llm_provider="openai", llm_model="m", llm_api_key="k"))
-    assert llm is None and "not installed" in note
+    for remote in ("https://api.example.com", "http://192.168.1.5:11434", "ftp://localhost"):
+        llm, note = make_llm(Settings(llm_provider="ollama", llm_model="qwen2.5:3b", llm_base_url=remote))
+        assert llm is None and "this computer" in note
+    llm, note = make_llm(Settings(llm_provider="ollama", llm_model="qwen2.5:3b"))
+    assert note == "" and type(llm).__name__ == "ChatOllama"
+    assert llm.base_url == "http://localhost:11434" and llm.format == "json" and llm.validate_model_on_init is False
+    assert not hasattr(Settings(), "llm_api_key")
+
+
+def test_works_when_ollama_is_not_running(client, manager_h, store, limits):
+    """Ollama configured but nothing listening on the port: the answer falls back to built-in analysis."""
+    limits(ai_timeout_seconds=5)
+    llm, _ = make_llm(Settings(llm_provider="ollama", llm_model="qwen2.5:3b", llm_base_url="http://127.0.0.1:9"))
+    client.app.dependency_overrides[get_llm] = lambda: (llm, "")
+    try:
+        r = ask(client, manager_h, "Which items are low on stock?")
+    finally:
+        client.app.dependency_overrides.pop(get_llm, None)
+    d = r.json()
+    assert r.status_code == 200 and d["mode"] == "fallback" and d["agents"] == ["inventory"]
+    assert d["answer"]["answer"].startswith("Stock is worth") and d["input_tokens"] == 0
+    assert any("built-in analysis" in x for x in d["answer"]["limitations"])
 
 
 def test_every_tool_runs_read_only(client, manager_h, store, db, limits):
