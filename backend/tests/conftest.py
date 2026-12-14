@@ -1,7 +1,16 @@
 import os
 
+# Tests must not depend on the developer's machine: ignore backend/.env and any LLM_*/AI_* variables,
+# so every Settings() uses the code defaults (built-in AI, default limits) unless a test overrides them.
+for _k in [k for k in os.environ if k.upper().startswith(("LLM_", "AI_"))]:
+    del os.environ[_k]
 os.environ.setdefault("DATABASE_URL", "sqlite://")
 os.environ["LLM_PROVIDER"] = "none"
+
+from app.core import config as _config  # noqa: E402
+
+_config.Settings.model_config["env_file"] = None
+_config.get_settings.cache_clear()
 
 import pytest
 from fastapi.testclient import TestClient

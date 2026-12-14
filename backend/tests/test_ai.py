@@ -323,3 +323,12 @@ def test_provider_error_notes_are_actionable():
     assert "not running" in _explain(ConnectionError("connection refused"), llm)
     assert "ollama pull" in _explain(RuntimeError('model "qwen2.5:3b" not found, try pulling it first'), llm)
     assert _explain(KeyError("x"), llm) == "The AI provider failed: KeyError"
+
+
+def test_settings_ignore_developer_env_file(tmp_path, monkeypatch):
+    """A developer's backend/.env (e.g. copied from .env.example) must not leak into the tests."""
+    (tmp_path / ".env").write_text("LLM_PROVIDER=ollama\nLLM_MODEL=qwen2.5:3b\nAI_DAILY_REQUEST_LIMIT=1\n")
+    monkeypatch.chdir(tmp_path)
+    s = Settings()
+    assert (s.llm_provider, s.llm_model, s.ai_daily_request_limit) == ("none", "", 30)
+    assert get_settings().llm_provider == "none"
