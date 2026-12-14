@@ -1,7 +1,7 @@
 # Working rules for Claude sessions
 
-Project: AI-powered fashion retail platform (POS + multi-agent AI). Source of truth:
-`docs/ARCHITECTURE.md` (design), `docs/ROADMAP.md` (phases P0–P13), `docs/CHECKLIST.md`
+Project: basic single-store fashion retail inventory + POS with a 3-agent AI assistant. Source of truth:
+`docs/ARCHITECTURE.md` (design), `docs/ROADMAP.md` (phases P1–P5), `docs/CHECKLIST.md`
 (progress + handoff). Read the checklist's **Handoff** section first; open other docs only at
 the section the current task needs.
 
