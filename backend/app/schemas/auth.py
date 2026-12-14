@@ -60,6 +60,7 @@ class SettingsIO(ORM):
     cashier_max_discount_pct: Decimal = Field(ge=0, le=100)
     return_window_days: int = Field(ge=0, le=365)
     default_reorder_level: int = Field(ge=0, le=10000)
+    upi_id: str = Field("", max_length=60, pattern=r"^$|^[A-Za-z0-9._-]{2,}@[A-Za-z0-9]{2,}$")
 
 
 class AuditOut(ORM):

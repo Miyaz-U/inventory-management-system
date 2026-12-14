@@ -41,7 +41,7 @@ offline POS, Docker/CI infrastructure beyond a simple GitHub Actions test workfl
 | B5 | **Decimal quantities** allowed only for units that allow them (`m`); `pcs`, `pair`, `set` are whole numbers. |
 | B6 | **Prices include GST.** Selling price ≤ MRP. GST rate per product; if empty, the store's **slab rule** applies (default: 5% when unit price ≤ ₹2,500, else 18% — editable in Settings; verify with your tax advisor). Tax split CGST/SGST 50/50 (intra-state retail). |
 | B7 | Discounts: line discount and bill discount (₹ or %). Cashiers are limited to **10%** total discount (setting); managers/admins unlimited up to the price. |
-| B8 | Payments: cash (with change), UPI and card (optional reference); split tender allowed; payments must equal the bill total. |
+| B8 | Payments: cash (with change), UPI and card (optional reference); split tender allowed; payments must equal the bill total. A UPI QR (from the store UPI ID) is display-only: a UPI payment is recorded only when the cashier confirms receipt. Exchange credit is recorded as method `exchange`. |
 | B9 | Invoice number `INV/<FY>/<6 digits>` (e.g. `INV/2627/000123`), sequential per financial year (April–March); total rounded to the rupee with a round-off amount. |
 | B10 | Returns: by invoice, quantity ≤ sold − already returned, refund = amount actually paid for those units (incl. bill-discount share); returned items restocked; manager/admin only; within 30 days (setting). |
 | B11 | Roles: **admin** (everything), **manager** (everything except users and settings), **cashier** (POS, sales lookup, customers, product lookup). |
@@ -121,7 +121,7 @@ quantity `Numeric(12,3)`, `Decimal` in Python, ROUND_HALF_UP.
 | `counters` | `name` PK (e.g. `invoice:2627`), `value` — gap-free numbering inside the transaction |
 | `sales` | `invoice_no` UQ, `customer_id` NULL, `cashier_id`, `subtotal` (before discounts), `discount_total`, `taxable_total`, `cgst`, `sgst`, `round_off`, `total`, `status` CK(completed, partially_returned, returned), `idempotency_key` UQ |
 | `sale_items` | `sale_id` FK CASCADE, `variant_id` FK, snapshot (`sku`, `name`, `size`, `color`), `quantity` >0, `unit_price`, `discount` ≥0, `net_amount`, `gst_rate`, `taxable_value`, `tax_amount`, `unit_cost`, `returned_qty` CK(0 ≤ returned_qty ≤ quantity) |
-| `payments` | `sale_id` NULL, `return_id` NULL, CK(exactly one), `method` CK(cash, upi, card), `amount` >0, `reference`, `direction` CK(in, out) |
+| `payments` | `sale_id` NULL, `return_id` NULL, CK(exactly one), `method` CK(cash, upi, card, exchange), `amount` >0, `reference`, `direction` CK(in, out) |
 | `sales_returns` | `number` UQ, `sale_id` FK, `reason`, `refund_total`, `refund_method`, `user_id` |
 | `return_items` | `return_id` FK CASCADE, `sale_item_id` FK, `quantity` >0, `refund_amount` ≥0, `tax_amount` |
 | `audit_logs` | `user_id`, `action`, `entity`, `entity_id`, `details` JSON — append-only |

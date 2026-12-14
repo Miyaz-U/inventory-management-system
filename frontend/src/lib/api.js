@@ -50,3 +50,18 @@ export async function api(path, { method = 'GET', body, signal } = {}) {
   }
   return data
 }
+
+/** Download an authenticated file (e.g. a CSV report) and save it with the server's filename. */
+export async function download(path) {
+  const token = tokenStore.get()
+  const res = await fetch(`${API_BASE}${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} })
+  if (!res.ok) throw new ApiError(res.status, messageFrom(res.status, await res.json().catch(() => null)))
+  const name = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') || '')?.[1] || 'download.csv'
+  const url = URL.createObjectURL(await res.blob())
+  const a = Object.assign(document.createElement('a'), { href: url, download: name })
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+  return name
+}

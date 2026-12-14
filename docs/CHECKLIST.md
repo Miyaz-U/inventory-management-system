@@ -4,9 +4,9 @@ Legend: `[x]` done and tested · `[~]` in progress · `[ ]` not started
 
 ## Handoff (update at the end of every session)
 
-- **State:** P1 and P2 complete. Next: P3 POS & sales (awaiting go-ahead).
-- **Next task:** P3 backend — pricing/discount/GST quote (`services/tax.py` helpers exist), checkout, returns.
-- **Reuse in P3:** `services/inventory.apply_movement` (only stock write path), `GET /variants/barcode/{code}`, `VariantPicker` widget.
+- **State:** P1, P2 and P3 complete. Next: P4 multi-agent AI (awaiting go-ahead).
+- **Next task:** P4 — LangGraph supervisor + inventory/sales agents with read-only tools over `services/queries.py` and `/reports/*` data; fake LLM in tests; provider `none` by default.
+- **P3 entry points:** `services/pos.py` (quote/checkout/returns/exchange), `api/pos.py`, `api/reports.py`; frontend `lib/pos.js`, `pages/POS.jsx`, `Sales.jsx`, `Invoice.jsx`, `Customers.jsx`, `Reports.jsx`.
 - **Frontend:** `cd frontend && npm install && npm run dev` (proxies `/api` to :8000); tests `npm test`, `npm run e2e`.
 - **Run:** `cd backend && uv run python -m app.seed --demo && uv run uvicorn app.main:app` (docs at `/api/docs`).
 - **Tests:** `cd backend && uv run pytest`.
@@ -21,7 +21,8 @@ Legend: `[x]` done and tested · `[~]` in progress · `[ ]` not started
 | 2026-12-14 | Planning | Revision 3: basic single-store scope, 3 agents, 5 phases | n/a | `8979a12` |
 | 2026-12-14 | P1 backend | Core, models, migration, auth, users, settings, audit, dashboard, seed | 53 passed, 0 failed, 0 skipped; coverage 96%; ruff clean | `0d3e331` |
 | 2026-12-14 | P1 frontend | React/Vite/Tailwind shell, login, protected + role routes, dashboard (Recharts), users, settings, profile | Vitest 26 passed; Playwright 8 passed (real API, desktop + mobile); build OK | `71d7156` |
-| 2026-12-14 | P2 | Brands, categories, products, variants (SKU + EAN-13), search/barcode lookup, stock in/out/adjust, ledger, WAC, low stock, suppliers, purchases; 9 new pages | pytest 77 passed (97% cov); Vitest 40 passed; Playwright 10 passed | see git log |
+| 2026-12-14 | P2 | Brands, categories, products, variants (SKU + EAN-13), search/barcode lookup, stock in/out/adjust, ledger, WAC, low stock, suppliers, purchases; 9 new pages | pytest 77 passed (97% cov); Vitest 40 passed; Playwright 10 passed | `fb06432` |
+| 2026-12-14 | P3 | Server-side quote (GST slabs, line + bill discounts, cashier limit, rounding), idempotent atomic checkout, split cash/UPI/card, invoice numbering, customers, sales history, printable invoice, returns + exchanges, daily/inventory/low-stock reports + CSV; migration `b64eed23dfca` (UPI ID, exchange credit) | pytest 99 passed, 0 failed, 0 skipped (97% cov), ruff clean; Vitest 54 passed; Playwright 12 passed; build OK | see git log |
 
 ## P1 — Foundation & dashboard
 - [x] Backend project (uv, Python 3.13.5), config, DB session, error handling, security headers
@@ -43,12 +44,14 @@ Legend: `[x]` done and tested · `[~]` in progress · `[ ]` not started
 - [x] Tests: backend 24 new (validation, roles, WAC, negative stock, ledger invariant on 60 random ops, atomic purchases); Vitest 14 new; Playwright 2 new flows
 
 ## P3 — POS & sales
-- [ ] Pricing/discount/GST engine, `/pos/quote`
-- [ ] Checkout (idempotent, split payments, invoice numbering)
-- [ ] Customers, sales history, invoice, returns
-- [ ] Reports (daily sales, inventory, low stock, CSV)
-- [ ] Frontend: POS, invoice print, sales, returns, customers, reports
-- [ ] Tests: tax/rounding, discount limits, checkout, idempotency, returns, reports
+- [x] Pricing/discount/GST engine, `/pos/quote` — totals always recomputed server-side; client totals rejected (422)
+- [x] Checkout: one transaction, idempotency key (replay returns the same bill, 409 for another user), split payments, cash change, `PREFIX/FY/000001` numbering
+- [x] UPI: QR shown from store UPI ID is display-only; server refuses UPI payments not confirmed by the cashier
+- [x] Customers (CRUD, phone lookup, quick-add at POS, purchase history), sales history + detail, printable GST invoice
+- [x] Returns (manager/admin, window, proportional refunds that reconcile to the bill total, stock back at original cost) and exchanges (credit applied to the new bill; balance paid or refunded)
+- [x] Reports (daily sales, payment mix, top products, inventory valuation, low stock; CSV)
+- [x] Frontend: POS, invoice print, sales, returns/exchanges, customers, reports; cashier home is now POS
+- [x] Tests: tax/rounding, discount limits, checkout atomicity, idempotency, payment rules, returns/exchanges, reports, roles; E2E incl. lost-response retry
 
 ## P4 — Multi-agent AI
 - [ ] LLM provider factory + usage limits (paid providers off by default)

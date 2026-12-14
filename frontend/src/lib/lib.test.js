@@ -19,15 +19,18 @@ describe('format', () => {
 
 describe('nav permissions', () => {
   it('filters navigation by role', () => {
-    const all = ['/dashboard', '/products', '/catalog', '/inventory', '/movements', '/purchases', '/suppliers']
+    const sales = ['/pos', '/sales', '/customers']
+    const all = ['/dashboard', ...sales, '/reports', '/products', '/catalog', '/inventory', '/movements', '/purchases', '/suppliers']
     expect(navFor('admin').map((n) => n.to)).toEqual([...all, '/users', '/settings', '/profile'])
     expect(navFor('manager').map((n) => n.to)).toEqual([...all, '/profile'])
-    expect(navFor('cashier').map((n) => n.to)).toEqual(['/products', '/profile'])
+    expect(navFor('cashier').map((n) => n.to)).toEqual([...sales, '/products', '/profile'])
   })
   it('decides access and home page', () => {
     expect(canAccess('manager', '/users')).toBe(false)
     expect(canAccess('admin', '/settings')).toBe(true)
-    expect(homeFor('cashier')).toBe('/products')
+    expect(homeFor('cashier')).toBe('/pos')
+    expect(canAccess('cashier', '/sales/5/invoice')).toBe(true)
+    expect(canAccess('cashier', '/reports')).toBe(false)
     expect(canAccess('cashier', '/products/12')).toBe(true)
     expect(canAccess('cashier', '/products/12/edit')).toBe(false)
     expect(canAccess('cashier', '/products/new')).toBe(false)

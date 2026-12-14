@@ -25,7 +25,7 @@ test('admin sees dashboard figures from the real API', async ({ page, request })
   await expect(page.getByText(dash.top_products[0].name)).toBeVisible()
   await expect(page.getByLabel('Sales trend chart').locator('svg').first()).toBeVisible()
   const nav = page.getByRole('navigation', { name: 'Main' })
-  await expect(nav.getByRole('link')).toHaveText(['Dashboard', 'Products', 'Brands & categories', 'Stock', 'Stock movements', 'Purchases', 'Suppliers', 'Users', 'Store settings', 'My profile'])
+  await expect(nav.getByRole('link')).toHaveText(['Dashboard', 'POS billing', 'Sales history', 'Customers', 'Reports', 'Products', 'Brands & categories', 'Stock', 'Stock movements', 'Purchases', 'Suppliers', 'Users', 'Store settings', 'My profile'])
 })
 
 test('wrong password shows an error', async ({ page }) => {
@@ -35,12 +35,12 @@ test('wrong password shows an error', async ({ page }) => {
 
 test('cashier only sees permitted pages', async ({ page }) => {
   await login(page, 'cashier')
-  await expect(page.getByRole('heading', { name: 'Products' })).toBeVisible()
-  await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link')).toHaveText(['Products', 'My profile'])
+  await expect(page.getByRole('heading', { name: 'POS billing' })).toBeVisible()
+  await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link')).toHaveText(['POS billing', 'Sales history', 'Customers', 'Products', 'My profile'])
   await page.goto('/dashboard')
-  await expect(page).toHaveURL(/\/products$/)
+  await expect(page).toHaveURL(/\/pos$/)
   await page.goto('/inventory')
-  await expect(page).toHaveURL(/\/products$/)
+  await expect(page).toHaveURL(/\/pos$/)
 })
 
 test('manager sees dashboard but not admin pages', async ({ page }) => {

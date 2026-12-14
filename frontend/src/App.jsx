@@ -18,8 +18,13 @@ import { PurchaseDetail, PurchaseList, PurchaseNew } from './pages/Purchases.jsx
 import Suppliers from './pages/Suppliers.jsx'
 import Settings from './pages/Settings.jsx'
 import Users from './pages/Users.jsx'
+import POS from './pages/POS.jsx'
+import { SaleDetail, SaleList } from './pages/Sales.jsx'
+import Invoice from './pages/Invoice.jsx'
+import Customers from './pages/Customers.jsx'
 
 const Dashboard = lazy(() => import('./pages/Dashboard.jsx'))
+const Reports = lazy(() => import('./pages/Reports.jsx'))
 
 export function RequireAuth({ children }) {
   const { user, loading } = useAuth()
@@ -75,6 +80,12 @@ export default function App() {
         <Route path="/purchases" element={guarded('/purchases', <PurchaseList />)} />
         <Route path="/purchases/new" element={guarded(null, <PurchaseNew />)} />
         <Route path="/purchases/:id" element={guarded(null, <PurchaseDetail />)} />
+        <Route path="/pos" element={guarded('/pos', <POS />)} />
+        <Route path="/sales" element={guarded('/sales', <SaleList />)} />
+        <Route path="/sales/:id" element={guarded(null, <SaleDetail />)} />
+        <Route path="/sales/:id/invoice" element={guarded(null, <Invoice />)} />
+        <Route path="/customers" element={guarded('/customers', <Customers />)} />
+        <Route path="/reports" element={guarded('/reports', <Reports />)} />
         <Route path="*" element={<NotFound />} />
       </Route>
     </Routes>

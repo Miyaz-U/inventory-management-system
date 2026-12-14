@@ -24,6 +24,7 @@ from app.core.security import hash_password
 from app.models import (
     Brand,
     Category,
+    Customer,
     Payment,
     Product,
     ProductVariant,
@@ -124,6 +125,12 @@ def seed_demo(db: Session, days: int = 30, rng_seed: int = 42) -> list[str]:
     db.flush()
 
     cashier = db.scalar(select(User).where(User.username == "cashier"))
+    store.upi_id = store.upi_id or "trendzfashion@okaxis"
+    customers = [Customer(phone=p, name=n) for p, n in (
+        ("9876500001", "Ananya Iyer"), ("9876500002", "Rahul Mehta"), ("9876500003", "Priya Nair"),
+        ("9876500004", "Vikram Singh"), ("9876500005", "Fatima Khan"), ("9876500006", "Arjun Reddy"))]
+    db.add_all(customers)
+    db.flush()
     bills = 0
     for day in range(days - 1, -1, -1):
         d = today_local() - timedelta(days=day)
@@ -135,6 +142,7 @@ def seed_demo(db: Session, days: int = 30, rng_seed: int = 42) -> list[str]:
             if not picks:
                 continue
             sale = Sale(invoice_no=next_number(db, store.invoice_prefix, d), cashier_id=cashier.id,
+                        customer_id=customers[bills % 10].id if bills % 10 < len(customers) else None,
                         idempotency_key=f"seed-{bills}", created_at=ts, subtotal=ZERO, discount_total=ZERO,
                         taxable_total=ZERO, cgst=ZERO, sgst=ZERO, round_off=ZERO, total=ZERO)
             db.add(sale)

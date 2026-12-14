@@ -20,6 +20,7 @@ export function validateSettings(f) {
   for (const k of ['return_window_days', 'default_reorder_level']) {
     if (!/^\d+$/.test(String(f[k]))) e[k] = 'Whole number.'
   }
+  if (f.upi_id && !/^[A-Za-z0-9._-]{2,}@[A-Za-z0-9]{2,}$/.test(f.upi_id)) e.upi_id = 'UPI ID like storename@okbank.'
   return e
 }
 
@@ -74,6 +75,7 @@ export default function Settings() {
               <Input label="GSTIN" value={f.gstin} error={errors.gstin} onChange={set('gstin')} hint="Printed on invoices" />
             </div>
             <Input label="Invoice prefix" value={f.invoice_prefix} error={errors.invoice_prefix} onChange={set('invoice_prefix')} hint="Invoices are numbered PREFIX/FY/000001" />
+            <Input label="UPI ID (for payment QR)" value={f.upi_id ?? ''} error={errors.upi_id} onChange={set('upi_id')} hint="Shown as a QR at checkout. The cashier still confirms each payment in the UPI app." />
           </div>
         </Card>
         <Card title="GST (prices include tax)">

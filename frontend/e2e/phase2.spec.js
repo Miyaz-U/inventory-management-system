@@ -79,10 +79,12 @@ test('low-stock filter and cashier read-only catalogue', async ({ page }) => {
 
   await page.getByRole('button', { name: 'Sign out' }).click()
   await login(page, 'cashier')
+  await expect(page.getByRole('heading', { name: 'POS billing' })).toBeVisible()
+  await page.getByRole('link', { name: 'Products' }).click()
   await expect(page.getByRole('heading', { name: 'Products' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'New product' })).toHaveCount(0)
   await page.getByRole('link', { name: 'Classic Crew T-Shirt' }).click()
   await expect(page.getByRole('button', { name: 'Add variants' })).toHaveCount(0)
   await page.goto('/purchases/new')
-  await expect(page).toHaveURL(/\/products$/)
+  await expect(page).toHaveURL(/\/pos$/)
 })

@@ -28,7 +28,7 @@ ROLES = ("admin", "manager", "cashier")
 UNITS = ("pcs", "pair", "set", "m")
 GENDERS = ("men", "women", "unisex", "boys", "girls")
 MOVEMENT_TYPES = ("stock_in", "purchase", "sale", "return", "stock_out", "adjustment")
-PAYMENT_METHODS = ("cash", "upi", "card")
+PAYMENT_METHODS = ("cash", "upi", "card", "exchange")  # exchange = credit from a returned item
 
 
 def utcnow() -> datetime:
@@ -68,6 +68,7 @@ class StoreSettings(Base):
     cashier_max_discount_pct: Mapped[Decimal] = mapped_column(Numeric(5, 2), default=Decimal("10"))
     return_window_days: Mapped[int] = mapped_column(Integer, default=30)
     default_reorder_level: Mapped[int] = mapped_column(Integer, default=5)
+    upi_id: Mapped[str] = mapped_column(String(60), default="", server_default="")
 
 
 class Brand(TimestampMixin, Base):
@@ -302,7 +303,7 @@ class Payment(TimestampMixin, Base):
     )
     sale_id: Mapped[int | None] = mapped_column(ForeignKey("sales.id", ondelete="CASCADE"), index=True)
     return_id: Mapped[int | None] = mapped_column(ForeignKey("sales_returns.id", ondelete="CASCADE"), index=True)
-    method: Mapped[str] = mapped_column(String(8))
+    method: Mapped[str] = mapped_column(String(10))
     amount: Mapped[Decimal] = mapped_column(Money)
     reference: Mapped[str] = mapped_column(String(60), default="")
     direction: Mapped[str] = mapped_column(String(3), default="in")

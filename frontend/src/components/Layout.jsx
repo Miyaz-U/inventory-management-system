@@ -62,7 +62,7 @@ export default function Layout() {
 
   return (
     <div className="min-h-screen lg:flex">
-      <aside className="hidden w-64 shrink-0 lg:fixed lg:inset-y-0 lg:block">
+      <aside className="hidden w-64 shrink-0 lg:fixed lg:inset-y-0 lg:block print:!hidden">
         <Sidebar />
       </aside>
       {open && (
@@ -80,14 +80,14 @@ export default function Layout() {
           </button>
         </div>
       )}
-      <div className="flex-1 lg:pl-64">
-        <header className="sticky top-0 z-30 flex items-center gap-3 border-b border-slate-200 bg-white/90 px-4 py-3 backdrop-blur lg:hidden">
+      <div className="flex-1 lg:pl-64 print:!pl-0">
+        <header className="sticky top-0 z-30 flex items-center gap-3 border-b border-slate-200 bg-white/90 px-4 py-3 backdrop-blur lg:hidden print:hidden">
           <button onClick={() => setOpen(true)} aria-label="Open menu" className="rounded-lg p-1.5 hover:bg-slate-100">
             <Menu className="size-5" />
           </button>
           <span className="font-semibold">Trendz Retail</span>
         </header>
-        <main className="mx-auto max-w-7xl p-4 sm:p-6 lg:p-8">
+        <main className="mx-auto max-w-7xl p-4 sm:p-6 lg:p-8 print:max-w-none print:p-0">
           <Outlet />
         </main>
       </div>
