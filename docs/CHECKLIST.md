@@ -44,7 +44,8 @@ Legend: `[x]` done and tested · `[~]` in progress · `[ ]` not started
 | 2026-12-15 | R4 | Replenishment page (6 tabs), Purchase orders tab + detail, supplier lead time/order charge/prices, store state, Assistant four agents; fixed a festival-form bug (blank expected change became 0); backend: display-only `target_label` on supplier prices | pytest 348 passed (+1), 97% cov, ruff clean; Vitest 90 (61 + 29 new; menu check gained Replenishment); build OK; Playwright 20 (16 + 4 new) | see git log |
 | 2026-12-15 | R5 | Demo marked simulated + banner; safe seeding (validated before writes); optional 400-day history; UTC demo timestamps; phone layouts for Replenishment/PO/Suppliers; docs | pytest 362 passed (97% cov), ruff clean; Vitest 95 passed; Playwright 21 passed; build OK | `cda461d` |
 | 2026-12-15 | R5 docs | README: four agents, replenishment features and real forecasting limitations (removed "no demand forecasting"), Windows instructions rewritten for Command Prompt; paths, seed flags and branch checked against the code | docs only; links and seed CLI checked | `585f65a` |
-| 2026-12-15 | R5 docs | `docs/OLLAMA_WINDOWS.md` rewritten for Command Prompt, four agents, manual-only model download (warns that `ollama run` pulls a missing model); labels, loopback rule and defaults checked against code | docs only; provider/fallback tests 7 passed | see git log |
+| 2026-12-15 | R5 docs | `docs/OLLAMA_WINDOWS.md` rewritten for Command Prompt, four agents, manual-only model download (warns that `ollama run` pulls a missing model); labels, loopback rule and defaults checked against code | docs only; provider/fallback tests 7 passed | `a5ae7f7` |
+| 2026-12-15 | R5 docs | P4 checklist updated to the four-agent workflow (order, tool lists, explanation-only replenishment agent), checked against `app/ai/graph.py` and `app/ai/tools.py` | docs only; `test_ai_replenishment.py` 27 passed | see git log |
 
 ## P1 — Foundation & dashboard
 - [x] Backend project (uv, Python 3.13.5), config, DB session, error handling, security headers
@@ -78,8 +79,10 @@ Legend: `[x]` done and tested · `[~]` in progress · `[ ]` not started
 ## P4 — Multi-agent AI
 - [x] LLM provider factory + usage limits (provider `none` by default; only local Ollama supported — paid cloud providers removed; no model downloads; loopback URL only)
 - [x] Windows guide `docs/OLLAMA_WINDOWS.md` + `backend/.env.example`; fallback verified with Ollama configured but not running
-- [x] Read-only tools (6 inventory, 6 sales), per-agent allow-lists, Pydantic-validated args, sessions that refuse any flush
-- [x] LangGraph supervisor + Inventory + Sales agents (parallel fan-out), structured outputs, supervisor cross-check (best sellers low on stock)
+- [x] Read-only tools with per-agent allow-lists, Pydantic-validated args and sessions that refuse any flush: Inventory 6 + `inventory_position`, Sales 6 + `demand_signals` (planning tools added in R3), Stock Replenishment 5 (`replenishment_recommendations`, `supplier_options`, `festival_outlook`, `latest_saved_plan`, `forecast_accuracy`)
+- [x] LangGraph workflow with four agents — Retail Supervisor, Inventory Intelligence, Sales Intelligence and (added in R3) Stock Replenishment — sharing one workflow state; structured Pydantic outputs; supervisor cross-check (best sellers low on stock)
+- [x] Execution order (`app/ai/graph.py`): replenishment questions run Supervisor → Inventory and Sales in parallel → Stock Replenishment (once, after both) → final response; other questions run Supervisor → Inventory, Sales or both → final response
+- [x] Stock Replenishment Agent explains only: every quantity, date, priority and supplier comes from the deterministic backend replenishment calculation (one read-only snapshot per question, nothing saved); explanations with figures not in the calculated results are rejected; it cannot modify inventory, purchase orders or stock records
 - [x] Deterministic mode + per-step fallback (provider error, bad output, timeout, budget), `ai_runs` record + trace, `/ai/status|ask|runs`
 - [x] Frontend AI Assistant page: handling agents, mode, key figures, findings, advice-only recommendations, notes, trace + supporting data, usage, history (managers/admins only)
 - [x] Tests with a scripted fake LLM: routing, outputs, LLM mode, denied/invalid tools, write blocked, fallback, timeout, daily/per-question limits
