@@ -29,6 +29,7 @@ Legend: `[x]` done and tested · `[~]` in progress · `[ ]` not started
 | 2026-12-14 | P5 | Final verification, CI workflow, Windows README, full `.env.example`, cross-platform e2e launcher, clearer Ollama-unavailable notes | pytest 124 passed (97.2% cov), ruff clean; Vitest 59 passed; Playwright 14 passed; build OK; clean migrate + seed OK | `3d01a6a` |
 | 2026-12-14 | Fix | Tests isolated from developer `backend/.env` and `LLM_*`/`AI_*` variables (Windows run failed 2 AI tests after copying `.env.example`); `tzdata` dependency added for Windows time zones | pytest 125 passed with a `.env` present | see git log |
 | 2026-12-15 | Fix | Login show/hide password toggle (74b336c). CI e2e fix: Vite webServer timed out on GitHub runners because it listened on `localhost` (IPv6 `::1`) while Playwright probed `127.0.0.1:5174`; now started with `--host 127.0.0.1` | Vitest 60, build OK, Playwright 14, pytest 125 | see git log |
+| 2026-12-15 | Fix | Vitest `shows daily sales and downloads CSV` failed on Windows: lazy-loaded Reports + Recharts load slowly there, and with React 19's 300 ms Suspense reveal delay this exceeded `findBy`'s 1 s wait. Tests now load lazily-loaded pages (Reports, Dashboard, Assistant) in `beforeAll`; assertions unchanged | Vitest 60, build OK; failure reproduced with simulated slow module load, passes after fix | see git log |
 
 ## P1 — Foundation & dashboard
 - [x] Backend project (uv, Python 3.13.5), config, DB session, error handling, security headers

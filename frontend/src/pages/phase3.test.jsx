@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { addToCart, cartRequest, paymentSummary, swapVariant, upiLink } from '../lib/pos.js'
 import { mockApi, renderApp, USERS } from '../test/utils.jsx'
 import { validateCustomer } from './Customers.jsx'
@@ -176,6 +176,11 @@ describe('sales, returns and invoices', () => {
 })
 
 describe('customers and reports', () => {
+  // Reports is lazy-loaded with Recharts. Loading that code on first use can take over a second on a
+  // slower machine (e.g. Windows with antivirus scanning). Together with React 19's ~300 ms Suspense
+  // reveal delay that exceeds findBy's default wait, so load it up front.
+  beforeAll(() => import('./Reports.jsx'), 30_000)
+
   it('creates a customer', async () => {
     const user = userEvent.setup()
     const calls = mockApi({

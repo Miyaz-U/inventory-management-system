@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it } from 'vitest'
 import { mockApi, renderApp, USERS } from '../test/utils.jsx'
 import { validateSettings } from './Settings.jsx'
 import { validateUser } from './Users.jsx'
@@ -27,6 +27,10 @@ const SETTINGS = {
   gst_rate_low: '5.00', gst_rate_high: '18.00', cashier_max_discount_pct: '10.00', return_window_days: 30,
   default_reorder_level: 5,
 }
+
+// Dashboard is lazy-loaded. Loading its code on first use can take over a second on a slower machine
+// (e.g. Windows with antivirus scanning), longer than findBy's default wait, so load it up front.
+beforeAll(() => import('./Dashboard.jsx'), 30_000)
 
 describe('authentication and routing', () => {
   it('redirects anonymous users to login', async () => {

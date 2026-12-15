@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { mockApi, renderApp, USERS } from '../test/utils.jsx'
 import { humanize } from './Assistant.jsx'
 
@@ -33,6 +33,10 @@ const RUN = {
       data: { low_stock_items: { total_low: 17, items: [{ sku: 'TSH100-BLA-M', product: 'Classic Crew T-Shirt', stock: '5' }] } } }],
   },
 }
+
+// Assistant is lazy-loaded. Loading its code on first use can take over a second on a slower machine
+// (e.g. Windows with antivirus scanning), longer than findBy's default wait, so load it up front.
+beforeAll(() => import('./Assistant.jsx'), 30_000)
 
 describe('AI assistant page', () => {
   it('asks a question and shows the handling agents, figures, advice and supporting data', async () => {
