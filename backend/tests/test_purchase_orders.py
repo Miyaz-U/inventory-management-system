@@ -303,3 +303,155 @@ def test_concurrent_different_deliveries_cannot_over_receive(client, manager_h, 
     assert _stock(db, v) == D("6") and _count(db, PurchaseOrderReceipt) == 1
     detail = client.get(f"{API}/purchase-orders/{po['id']}", headers=manager_h).json()
     assert detail["items"][0]["received_qty"] == "6.000" and detail["status"] == "partially_received"
+
+
+# ---------- close short (R1 follow-up) ----------
+
+
+def test_close_short_writes_off_remainder_and_keeps_received_goods(client, manager_h, retail, db):
+    v1, v2 = retail["variants"][0]["id"], retail["variants"][1]["id"]
+    po = _approved(client, manager_h, retail["suppliers"][0]["id"], [(v1, 10, 300), (v2, 4, 120)])
+    assert _receive(client, manager_h, po["id"], "DN-1", [(v1, 6)]).status_code == 201
+    purchases, movements = _count(db, Purchase), _count(db, StockMovement)
+    r = client.post(f"{API}/purchase-orders/{po['id']}/close-short", headers=manager_h,
+                    json={"reason": "Supplier discontinued the blue kurta"})
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["status"] == "closed_short" and out["closed_at"] and out["closed_by"]
+    assert out["status_reason"] == "Supplier discontinued the blue kurta"
+    assert {i["variant_id"]: (i["received_qty"], i["short_closed_qty"], i["remaining_qty"]) for i in out["items"]} == {
+        v1: ("6.000", "4.000", "0.000"), v2: ("0.000", "4.000", "0.000")}
+    # Nothing already received is touched: stock, purchases, movements and the receipt all remain.
+    assert _stock(db, v1) == D("6") and _stock(db, v2) == D("0")
+    assert _count(db, Purchase) == purchases and _count(db, StockMovement) == movements
+    assert len(out["receipts"]) == 1
+    # Audit: who, when, why and the quantities affected per line.
+    mgr = db.scalar(select(User).where(User.username == "manager"))
+    log = db.scalar(select(AuditLog).where(AuditLog.action == "close_short"))
+    assert log.user_id == mgr.id and log.entity_id == po["id"] and log.created_at is not None
+    assert log.details["reason"] == "Supplier discontinued the blue kurta" and log.details["closed_at"]
+    assert log.details["lines"] == [
+        {"variant_id": v1, "ordered": "10", "received": "6", "closed_short": "4"},
+        {"variant_id": v2, "ordered": "4", "received": "0", "closed_short": "4"}]
+    actions = db.scalars(select(AuditLog.action).where(AuditLog.entity == "purchase_order",
+                                                       AuditLog.entity_id == po["id"]).order_by(AuditLog.id)).all()
+    assert actions == ["create", "submit", "approve", "receive", "close_short"]
+
+
+def test_closed_short_order_rejects_receiving_and_other_actions(client, manager_h, retail, db):
+    v = retail["variants"][0]["id"]
+    po = _approved(client, manager_h, retail["suppliers"][0]["id"], [(v, 10, 300)])
+    _receive(client, manager_h, po["id"], "DN-1", [(v, 6)])
+    client.post(f"{API}/purchase-orders/{po['id']}/close-short", headers=manager_h, json={"reason": "short"})
+    r = _receive(client, manager_h, po["id"], "DN-2", [(v, 1)])
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "invalid_status"
+    # Retrying the delivery that was already recorded still just returns it (no stock change).
+    again = _receive(client, manager_h, po["id"], "DN-1", [(v, 6)])
+    assert again.status_code == 200 and again.json()["replayed"] is True
+    assert _stock(db, v) == D("6") and _count(db, PurchaseOrderReceipt) == 1
+    for action, body in (("close-short", {"reason": "again"}), ("cancel", None), ("approve", None),
+                         ("submit", None), ("reject", {"reason": "x"})):
+        r = client.post(f"{API}/purchase-orders/{po['id']}/{action}", headers=manager_h, json=body)
+        assert r.status_code == 409, action
+    assert client.get(f"{API}/purchase-orders?status=closed_short", headers=manager_h).json()["total"] == 1
+
+
+@pytest.mark.parametrize("stage", ["draft", "pending", "approved", "received", "rejected", "cancelled"])
+def test_close_short_only_from_partially_received(client, manager_h, retail, stage):
+    v = retail["variants"][0]["id"]
+    po = _po(client, manager_h, retail["suppliers"][0]["id"], [(v, 2, 10)])
+    steps = {"pending": ["submit"], "approved": ["submit", "approve"], "received": ["submit", "approve"],
+             "rejected": ["submit", "reject"], "cancelled": ["cancel"]}.get(stage, [])
+    for s in steps:
+        client.post(f"{API}/purchase-orders/{po['id']}/{s}", headers=manager_h,
+                    json={"reason": "r"} if s == "reject" else None)
+    if stage == "received":
+        _receive(client, manager_h, po["id"], "ALL", [(v, 2)])
+    assert client.get(f"{API}/purchase-orders/{po['id']}", headers=manager_h).json()["status"] == stage
+    r = client.post(f"{API}/purchase-orders/{po['id']}/close-short", headers=manager_h, json={"reason": "r"})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "invalid_status"
+
+
+def test_close_short_needs_reason_and_manager(client, manager_h, cashier_h, retail):
+    v = retail["variants"][0]["id"]
+    po = _approved(client, manager_h, retail["suppliers"][0]["id"], [(v, 5, 10)])
+    _receive(client, manager_h, po["id"], "DN-1", [(v, 1)])
+    url = f"{API}/purchase-orders/{po['id']}/close-short"
+    assert client.post(url, headers=manager_h, json={}).status_code == 422
+    assert client.post(url, headers=manager_h, json={"reason": ""}).status_code == 422
+    assert client.post(url, headers=manager_h).status_code == 422
+    assert client.post(url, headers=cashier_h, json={"reason": "x"}).status_code == 403
+    assert client.post(f"{API}/purchase-orders/999/close-short", headers=manager_h,
+                       json={"reason": "x"}).status_code == 404
+    assert client.get(f"{API}/purchase-orders/{po['id']}", headers=manager_h).json()["status"] == "partially_received"
+
+
+def test_closed_quantity_cannot_exceed_order_in_database(client, manager_h, retail, db):
+    """DB backstop: received + written-off quantity can never exceed the ordered quantity."""
+    from sqlalchemy.exc import IntegrityError
+
+    from app.models import PurchaseOrderItem
+    v = retail["variants"][0]["id"]
+    po = _approved(client, manager_h, retail["suppliers"][0]["id"], [(v, 5, 10)])
+    _receive(client, manager_h, po["id"], "DN-1", [(v, 3)])
+    item = db.scalar(select(PurchaseOrderItem).where(PurchaseOrderItem.purchase_order_id == po["id"]))
+    item.short_closed_qty = D("3")
+    with pytest.raises(IntegrityError):
+        db.flush()
+    db.rollback()
+
+
+def test_close_short_races_with_receiving(client, manager_h, retail, db, engine):
+    """A delivery and a close-short submitted together: whichever commits second is refused, and the order's
+    quantities stay consistent (received + written off never exceeds ordered)."""
+    v = retail["variants"][0]["id"]
+    po = _approved(client, manager_h, retail["suppliers"][0]["id"], [(v, 10, 100)])
+    _receive(client, manager_h, po["id"], "DN-1", [(v, 2)])
+    Session = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    barrier, results = threading.Barrier(2), {}
+
+    def deliver():
+        with Session() as s:
+            user = s.scalar(select(User).where(User.username == "manager"))
+            body = ReceiveIn(delivery_reference="DN-2", received_date=today_local(),
+                             lines=[{"variant_id": v, "quantity": "3"}])
+            barrier.wait()
+            try:
+                svc.receive_and_commit(s, po["id"], body, user)
+                results["deliver"] = "ok"
+            except DomainError as e:
+                results["deliver"] = e.code
+
+    def close():
+        from sqlalchemy.orm.exc import StaleDataError
+
+        from app.models import PurchaseOrder
+        with Session() as s:
+            user = s.scalar(select(User).where(User.username == "manager"))
+            order = s.get(PurchaseOrder, po["id"])
+            _ = order.items
+            barrier.wait()
+            try:
+                svc.close_short(s, order, "race", user)
+                s.commit()
+                results["close"] = "ok"
+            except DomainError as e:
+                s.rollback()
+                results["close"] = e.code
+            except StaleDataError:
+                s.rollback()
+                results["close"] = "stale"
+
+    threads = [threading.Thread(target=deliver), threading.Thread(target=close)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    assert list(results.values()).count("ok") >= 1, results
+    detail = client.get(f"{API}/purchase-orders/{po['id']}", headers=manager_h).json()
+    item = detail["items"][0]
+    total = D(item["received_qty"]) + D(item["short_closed_qty"])
+    assert total <= D("10") and D(item["remaining_qty"]) >= 0
+    assert _stock(db, v) == D(item["received_qty"])
+    if detail["status"] == "closed_short":
+        assert total == D("10")

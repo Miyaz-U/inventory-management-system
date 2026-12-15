@@ -4,6 +4,7 @@ from decimal import Decimal
 
 import pytest
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from annotated_types import Ge, Gt, Le, Lt
 from sqlalchemy import inspect, text
 
@@ -143,7 +144,7 @@ def test_r1_migration_downgrade_and_upgrade_preserve_data(tmp_path):
         assert t in insp.get_table_names(), t
     with eng.connect() as c:
         assert c.execute(text("SELECT name, lead_time_days FROM suppliers")).one() == ("Old Mill", None)
-        assert c.execute(text("SELECT version_num FROM alembic_version")).scalar() == "c12437583bba"
+        assert c.execute(text("SELECT version_num FROM alembic_version")).scalar() == ScriptDirectory.from_config(cfg).get_current_head()
     with eng.begin() as c, pytest.raises(Exception, match="CHECK"):
         c.execute(text("UPDATE suppliers SET lead_time_days = 999"))
     eng.dispose()

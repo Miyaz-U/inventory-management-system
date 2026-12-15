@@ -24,7 +24,7 @@ router = APIRouter(prefix="/purchase-orders", tags=["purchase orders"])
 
 _FIELDS = ("id", "number", "supplier_id", "status", "expected_date", "expected_date_source", "notes", "total",
            "created_by", "created_at", "submitted_at", "approved_at", "approved_by", "rejected_at", "cancelled_at",
-           "status_reason", "version")
+           "closed_at", "closed_by", "status_reason", "version")
 
 
 def _receipt(r: PurchaseOrderReceipt) -> dict:
@@ -39,7 +39,8 @@ def _out(po: PurchaseOrder, detail: bool = False):
         return POOut.model_validate(data)
     items = [{"id": i.id, "variant_id": i.variant_id, "sku": i.variant.sku, "product_name": i.variant.product.name,
               "size": i.variant.size, "color": i.variant.color, "quantity": i.quantity, "unit_cost": i.unit_cost,
-              "received_qty": i.received_qty, "remaining_qty": i.remaining_qty,
+              "received_qty": i.received_qty, "short_closed_qty": i.short_closed_qty,
+              "remaining_qty": i.remaining_qty,
               "line_total": round(i.quantity * i.unit_cost, 2)} for i in po.items]
     return PODetail.model_validate(data | {"items": items, "receipts": [_receipt(r) for r in po.receipts]})
 
@@ -116,6 +117,14 @@ def reject_order(po_id: int, body: PORejectIn, user: ManagerUser, db: DB):
 @router.post("/{po_id}/cancel", response_model=PODetail)
 def cancel_order(po_id: int, user: ManagerUser, db: DB, body: POReason | None = None):
     svc.cancel(db, _load(db, po_id), (body or POReason()).reason, user)
+    return _done(db, po_id)
+
+
+@router.post("/{po_id}/close-short", response_model=PODetail)
+def close_short_order(po_id: int, body: PORejectIn, user: ManagerUser, db: DB):
+    """Close a partially received order: the undelivered remainder is written off (reason required). Received
+    goods, purchases and stock movements are untouched; no further receiving is possible."""
+    svc.close_short(db, _load(db, po_id), body.reason, user)
     return _done(db, po_id)
 
 

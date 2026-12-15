@@ -144,6 +144,25 @@ def cancel(db: Session, po: PurchaseOrder, reason: str, user: User) -> PurchaseO
     return po
 
 
+def close_short(db: Session, po: PurchaseOrder, reason: str, user: User) -> PurchaseOrder:
+    """Write off the undelivered remainder of a partially received order. Received quantities, purchases and stock
+    movements stay as they are; the remainder is recorded per line as short_closed_qty, so it never counts as
+    incoming stock again. Final: the order cannot be received against, reopened or cancelled afterwards."""
+    _require(po, "partially_received")
+    closed = []
+    for i in po.items:
+        rem = i.remaining_qty
+        if rem > 0:
+            closed.append({"variant_id": i.variant_id, "ordered": _qty(i.quantity), "received": _qty(i.received_qty),
+                           "closed_short": _qty(rem)})
+            i.short_closed_qty = rem
+    po.closed_at, po.closed_by, po.status_reason = utcnow(), user.id, reason
+    _touch(po, "closed_short")
+    audit.log(db, user.id, "close_short", "purchase_order", po.id, number=po.number, reason=reason,
+              closed_at=po.closed_at.isoformat(), lines=closed)
+    return po
+
+
 # ---------- receiving ----------
 
 

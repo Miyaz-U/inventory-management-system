@@ -29,7 +29,8 @@ UNITS = ("pcs", "pair", "set", "m")
 GENDERS = ("men", "women", "unisex", "boys", "girls")
 MOVEMENT_TYPES = ("stock_in", "purchase", "sale", "return", "stock_out", "adjustment")
 PAYMENT_METHODS = ("cash", "upi", "card", "exchange")  # exchange = credit from a returned item
-PO_STATUSES = ("draft", "pending", "approved", "rejected", "partially_received", "received", "cancelled")
+PO_STATUSES = ("draft", "pending", "approved", "rejected", "partially_received", "received", "cancelled",
+               "closed_short")
 FESTIVAL_TYPES = ("festival", "season", "promotion", "other")
 LEAD_TIME_SOURCES = ("supplier", "default", "manual")
 RECOMMENDATION_STATUSES = ("open", "approved", "dismissed", "ordered")
@@ -432,6 +433,8 @@ class PurchaseOrder(TimestampMixin, Base):
     rejected_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     cancelled_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # closed short
+    closed_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     status_reason: Mapped[str] = mapped_column(String(300), default="")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     version: Mapped[int] = mapped_column(Integer, default=1)
@@ -449,7 +452,8 @@ class PurchaseOrderItem(Base):
     __table_args__ = (
         UniqueConstraint("purchase_order_id", "variant_id", name="uq_po_item_variant"),
         CheckConstraint("quantity > 0 AND unit_cost >= 0", name="positive"),
-        CheckConstraint("received_qty >= 0 AND received_qty <= quantity", name="received_le_ordered"),
+        CheckConstraint("received_qty >= 0 AND short_closed_qty >= 0 AND received_qty + short_closed_qty <= quantity",
+                        name="received_le_ordered"),
     )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     purchase_order_id: Mapped[int] = mapped_column(ForeignKey("purchase_orders.id", ondelete="CASCADE"), index=True)
@@ -457,6 +461,8 @@ class PurchaseOrderItem(Base):
     quantity: Mapped[Decimal] = mapped_column(Qty)
     unit_cost: Mapped[Decimal] = mapped_column(Cost)
     received_qty: Mapped[Decimal] = mapped_column(Qty, default=Decimal("0"))
+    # Undelivered quantity written off by "close short": permanently unfulfilled, never incoming again.
+    short_closed_qty: Mapped[Decimal] = mapped_column(Qty, default=Decimal("0"), server_default="0")
     recommendation_id: Mapped[int | None] = mapped_column(ForeignKey("replenishment_recommendations.id"),
                                                           index=True)
 
@@ -465,7 +471,7 @@ class PurchaseOrderItem(Base):
 
     @property
     def remaining_qty(self) -> Decimal:
-        return Decimal(self.quantity) - Decimal(self.received_qty)
+        return Decimal(self.quantity) - Decimal(self.received_qty) - Decimal(self.short_closed_qty or 0)
 
 
 class PurchaseOrderReceipt(TimestampMixin, Base):

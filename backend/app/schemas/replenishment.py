@@ -189,7 +189,8 @@ class SupplierPriceOut(ORM):
 
 
 # ---------- Purchase orders ----------
-POStatus = Literal["draft", "pending", "approved", "rejected", "partially_received", "received", "cancelled"]
+POStatus = Literal["draft", "pending", "approved", "rejected", "partially_received", "received", "cancelled",
+                   "closed_short"]
 
 
 class POItemIn(In):
@@ -248,6 +249,7 @@ class POItemOut(ORM):
     quantity: Decimal
     unit_cost: Decimal
     received_qty: Decimal
+    short_closed_qty: Decimal
     remaining_qty: Decimal
     line_total: Decimal
 
@@ -280,6 +282,8 @@ class POOut(ORM):
     approved_by: int | None
     rejected_at: datetime | None
     cancelled_at: datetime | None
+    closed_at: datetime | None
+    closed_by: int | None
     status_reason: str
     version: int
     item_count: int

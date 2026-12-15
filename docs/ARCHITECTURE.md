@@ -280,15 +280,18 @@ supersedes the current version (`superseded_at`) and inserts a new one with the 
 is *known at T* iff `recorded_at < T` and (`superseded_at` IS NULL or `superseded_at ≥ T`). Nothing is deleted.
 
 ### 12.2 Purchase orders (R1)
-`draft → pending → approved | rejected → partially_received → received`; `cancelled` from draft/pending/
-approved with nothing received. The creator may approve their own PO (audit records creator, approver,
+`draft → pending → approved | rejected → partially_received → received | closed_short`; `cancelled` from
+draft/pending/approved with nothing received. **Close short** (partially received only, reason required,
+migration `71df9dd56d44`) writes the undelivered remainder off per line (`short_closed_qty`), keeps all received
+goods, purchases and movements, audits the per-line quantities, and ends the order (no further receiving). The creator may approve their own PO (audit records creator, approver,
 `self_approved`, time). Approval fixes the expected date: manual › supplier lead time › default (source stored).
 Receiving needs a **delivery reference** (normalised; unique per PO). An identical repeat (same lines,
 date, invoice no., notes) replays the existing receipt; any difference is 409. Each receipt creates one
 purchase through the existing `create_purchase` → `apply_movement` path (WAC unchanged). Quantity can't exceed
 the remaining amount (API check + DB check). Concurrency: the receipt row is inserted first (unique key) and
 the PO row is version-checked, so simultaneous requests can't double-add stock. Direct purchase entry is unchanged.
-**Incoming stock** = unreceived quantity on approved / partially received POs only (query built in R2).
+**Incoming stock** = `quantity − received − short_closed` on approved / partially received POs only (query built in R2);
+received, closed-short, rejected and cancelled orders contribute nothing.
 
 ### 12.3 Planning method (R2, summary)
 * **Information rule:** every forecast for date T uses only data known before T (sales/returns by their own
