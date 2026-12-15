@@ -143,18 +143,21 @@ test('text areas cannot be resized but still type, select and scroll', async ({ 
   await expect(desc).toHaveCSS('resize', 'none')
   await expect(desc).toHaveCSS('overflow-y', 'auto')
   await expect(desc).toHaveAttribute('rows', '3')
+  // compare size only: the demo banner and form data load asynchronously and can move the box down the page
+  await expect(page.getByTestId('demo-banner')).toBeVisible()
+  const size = async () => { const b = await desc.boundingBox(); return { width: b.width, height: b.height } }
   const before = await desc.boundingBox()
   // drag the bottom-right corner (where the resize handle would be): size must not change
   await page.mouse.move(before.x + before.width - 3, before.y + before.height - 3)
   await page.mouse.down()
   await page.mouse.move(before.x + before.width + 150, before.y + before.height + 150, { steps: 5 })
   await page.mouse.up()
-  expect(await desc.boundingBox()).toEqual(before)
+  expect(await size()).toEqual({ width: before.width, height: before.height })
   // typing, selecting and internal scrolling still work
   const long = Array.from({ length: 30 }, (_, i) => `Line ${i + 1}`).join('\n')
   await desc.fill(long)
   await expect(desc).toHaveValue(long)
-  expect(await desc.boundingBox()).toEqual(before)
+  expect(await size()).toEqual({ width: before.width, height: before.height })
   const scroll = await desc.evaluate((el) => { el.select(); el.scrollTop = 1e6; return { top: el.scrollTop, sel: el.selectionEnd - el.selectionStart } })
   expect(scroll.top).toBeGreaterThan(0)
   expect(scroll.sel).toBe(long.length)

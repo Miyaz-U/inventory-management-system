@@ -46,7 +46,8 @@ Legend: `[x]` done and tested · `[~]` in progress · `[ ]` not started
 | 2026-12-15 | R5 docs | README: four agents, replenishment features and real forecasting limitations (removed "no demand forecasting"), Windows instructions rewritten for Command Prompt; paths, seed flags and branch checked against the code | docs only; links and seed CLI checked | `585f65a` |
 | 2026-12-15 | R5 docs | `docs/OLLAMA_WINDOWS.md` rewritten for Command Prompt, four agents, manual-only model download (warns that `ollama run` pulls a missing model); labels, loopback rule and defaults checked against code | docs only; provider/fallback tests 7 passed | `a5ae7f7` |
 | 2026-12-15 | R5 docs | P4 checklist updated to the four-agent workflow (order, tool lists, explanation-only replenishment agent), checked against `app/ai/graph.py` and `app/ai/tools.py` | docs only; `test_ai_replenishment.py` 27 passed | `66c258a` |
-| 2026-12-15 | UI fix | All text areas non-resizable: one global base rule in `index.css` (`resize: none !important; overflow-y: auto`), covers current and future textareas | Vitest 96 passed; Playwright 22 passed; build OK | see git log |
+| 2026-12-15 | UI fix | All text areas non-resizable: one global base rule in `index.css` (`resize: none !important; overflow-y: auto`), covers current and future textareas | Vitest 96 passed; Playwright 22 passed; build OK | `18c8936` |
+| 2026-12-15 | UI fix | Text-area browser test compares size only (async banner/form data moved the box down the page in full runs) | Playwright 22 passed in 3 consecutive full runs | see git log |
 
 ## P1 — Foundation & dashboard
 - [x] Backend project (uv, Python 3.13.5), config, DB session, error handling, security headers
