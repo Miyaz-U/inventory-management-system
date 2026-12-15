@@ -4,7 +4,8 @@ A system for tracking and managing product inventory, including stock levels and
 
 This repository contains a **basic, single-store fashion retail inventory and POS system** with a
 zero-cost AI assistant: products with size/colour variants, barcode billing with GST, stock control,
-purchases, customers, returns/exchanges, reports, and three read-only AI agents.
+purchases and purchase orders, customers, returns/exchanges, reports, stock replenishment planning
+(demand forecast, festival calendar, supplier price comparison), and four read-only AI agents.
 
 * **Backend:** Python 3.13.5, FastAPI, SQLAlchemy 2, Pydantic 2, Alembic, SQLite, LangGraph
 * **Frontend:** React 19, Vite, Tailwind CSS 4, Recharts, lucide-react
@@ -19,16 +20,31 @@ purchases, customers, returns/exchanges, reports, and three read-only AI agents.
 | Dashboard | Today's sales, bills, items sold, stock value, low-stock count, 30-day trend, top products, payment mix |
 | Products | Brands, categories, products (MRP, selling price, cost, GST rate), size × colour variants, SKU + EAN-13 barcodes, label printing, search and barcode lookup |
 | Inventory | Stock in/out, adjustments to a counted quantity, full movement ledger, weighted-average cost, negative stock blocked, low-stock alerts |
-| Purchasing | Suppliers and purchase records that add stock at cost |
+| Purchasing | Suppliers (lead time, order charge, versioned price lists), direct purchase records that add stock at cost, and purchase orders: draft → submitted → approved/rejected → partially received → received, cancel, close short; each delivery has a unique delivery reference so it is never counted twice |
+| Replenishment | On-demand plan per variant: forecast demand from sales history (recent and longer windows, trend, category seasonality, festival calendar), safety stock, review period and look-ahead, stock on hand plus unreceived quantities on approved purchase orders; recommended quantity, projected stock-out and order-by dates, priority, lowest-priced eligible supplier with delivery feasibility and minimum-order cost; approve/dismiss and create draft purchase orders. Also falling demand, excess and dead stock, a versioned festival calendar, planning settings and a forecast check (backtest). Every figure is labelled actual, simulated, configured assumption or calculated |
 | POS billing | Scan/search, change size/colour in the cart, line and bill discounts (cashier limit), GST-inclusive prices calculated by the server, split cash/UPI/card payments, UPI QR (display only — cashier confirms receipt), safe retries (no duplicate bills), `INV/2627/000001` invoice numbers |
 | Sales | Sales history, printable GST invoice, returns and exchanges (manager/admin) with refunds that reconcile to the bill |
 | Customers | Profiles, phone lookup and quick-add at the till, purchase history |
 | Reports | Daily sales (refunds, payment mix, top products), inventory valuation, low stock — all with CSV download |
-| AI assistant | Retail Supervisor routes questions to the Inventory Intelligence and/or Sales Intelligence agents; answers show the agents used, key figures, findings, advice-only recommendations and the supporting data; usage limits and a run history |
-| Administration | Users and roles (admin, manager, cashier), store settings (GST slabs, discount limit, return window, invoice prefix, UPI ID), audit log |
+| AI assistant | Four agents (see below); answers show the agents used, key figures, findings, advice-only recommendations and the supporting data; usage limits and a run history |
+| Administration | Users and roles (admin, manager, cashier), store settings (GST slabs, discount limit, return window, invoice prefix, UPI ID, store state), audit log |
 
 **Roles:** *admin* — everything; *manager* — everything except users and store settings;
-*cashier* — POS, sales history, customers and product lookup (no costs, returns, reports or AI).
+*cashier* — POS, sales history, customers and product lookup (no costs, returns, reports, purchasing,
+replenishment or AI). Purchase-order approval and replenishment are for managers and admins.
+
+## AI agents
+
+| Agent | Responsibility |
+|---|---|
+| **Retail Supervisor** | Reads the question, sends it to the right specialist agents, combines their answers |
+| **Inventory Intelligence** | Stock levels and value, low stock, stock by category, stock movements, dead stock; for replenishment questions it also supplies each variant's stock position (on hand plus approved incoming orders) |
+| **Sales Intelligence** | Sales and revenue, top products, sales by category and by size/colour, payment mix, daily trend; for replenishment questions it also supplies each variant's demand signals |
+| **Stock Replenishment** | What and how much to reorder, before which date and from which supplier; festivals, forecasts, supplier prices and lead times. It runs after the other two and explains the backend's replenishment calculation, cross-checked against their figures |
+
+All four agents are **read-only**: they cannot change stock, prices, sales, payments or purchase orders,
+and cannot approve anything. Every quantity comes from deterministic backend calculations; the agents
+only explain them.
 
 ## Zero-cost AI
 
@@ -42,72 +58,104 @@ analysis. Set-up on Windows: **[docs/OLLAMA_WINDOWS.md](docs/OLLAMA_WINDOWS.md)*
 
 ## Install and run on Windows
 
+All commands below are for the Windows **Command Prompt (CMD)**: press Win + R, type `cmd`, press Enter.
+Run each block one line at a time, or paste the block as a whole.
+
 ### 1. Prerequisites (one time)
 
-Open **PowerShell** and install Git, uv (Python manager) and Node.js LTS:
+Install Git, uv (Python manager) and Node.js LTS:
 
-```powershell
+```bat
 winget install --id Git.Git -e
 winget install --id astral-sh.uv -e
 winget install --id OpenJS.NodeJS.LTS -e
 ```
 
-Close and reopen PowerShell so the new commands are found. uv installs the exact Python version
-(3.13.5) automatically in the next step; you do not need to install Python separately.
+Close and reopen Command Prompt so the new commands are found, then check them:
+
+```bat
+git --version
+uv --version
+node --version
+npm --version
+```
+
+uv installs the exact Python version the project needs (3.13.5, from `backend\.python-version`)
+automatically in the next step; you do not need to install Python separately.
 
 ### 2. Get the code
 
-```powershell
+```bat
 git clone https://github.com/Miyaz-U/inventory-management-system.git
 cd inventory-management-system
 git checkout claude/great-cori-utczv2
 ```
 
-### 3. Backend (API) — first window
+The application lives on the `claude/great-cori-utczv2` branch.
 
-```powershell
+### 3. Backend (API) — first Command Prompt window
+
+From the `inventory-management-system` folder:
+
+```bat
 cd backend
 uv sync
-Copy-Item .env.example .env
+copy .env.example .env
 uv run python -m app.seed --demo
 uv run uvicorn app.main:app --reload --port 8000
 ```
 
-* `uv sync` installs Python 3.13.5 and all packages into `backend\.venv`.
-* `app.seed --demo` creates the database (`backend\retail.db`), applies migrations and loads demo
-  data: 8 products / 73 variants, a supplier, 6 customers and 30 days of sales. Without `--demo` it
-  only creates the admin user.
-* **Demo data is simulated and labelled as such.** The store is marked as holding simulated demo
-  data; every page shows a red *Simulated demo data* banner, and replenishment plans, forecast checks
-  and AI answers say "simulated". Once you record real sales, the banner turns amber (*Mixed data*)
-  and fictional demo calendar entries are no longer used.
-* **Optional 400-day history** (for trying seasonal and festival planning), on a fresh database only:
-  ```powershell
-  uv run python -m app.seed --demo --extended-history
-  ```
-  It adds seasonal demand, weekly simulated restocks and three fictional calendar entries named
-  "… (simulated)". It takes about 15 seconds.
-* **Safety:** demo seeding is checked *before* anything is written. It is refused (exit code 2,
-  "Nothing was changed") if the database holds any real sale or an unmarked product catalogue, and
-  `--extended-history` is refused on a database that already holds the 30-day demo. Running
-  `--demo` twice simply skips the second time.
-* API documentation: <http://localhost:8000/api/docs>
+* `uv sync` installs Python 3.13.5 and all packages (from `pyproject.toml` / `uv.lock`) into
+  `backend\.venv`.
+* `copy .env.example .env` creates your local settings file (only needed once; answer `No` if it asks
+  to overwrite an existing `.env`).
+* `app.seed --demo` creates the database (`backend\retail.db`), applies the migrations and loads
+  demo data: 8 products / 73 variants, a supplier, 6 customers and 30 days of sales. Without `--demo`
+  it only applies migrations and creates the admin user.
+* Leave this window open; the API runs at <http://localhost:8000> and its documentation at
+  <http://localhost:8000/api/docs>.
 
-### 4. Frontend — second window
+**Demo data is simulated and labelled as such.** The store is marked as holding simulated demo data:
+every page shows a red *Simulated demo data* banner, and replenishment plans, forecast checks and AI
+answers say "simulated". Once you record real sales the banner turns amber (*Mixed data*) and the
+fictional demo calendar entries are no longer used.
 
-```powershell
-cd inventory-management-system\frontend
+**Optional 400-day history** (to try seasonal and festival planning) — on a fresh database only,
+instead of the plain `--demo` command:
+
+```bat
+uv run python -m app.seed --demo --extended-history
+```
+
+It adds seasonal demand, weekly simulated restocks and three fictional calendar entries whose names
+end in "(simulated)". It takes about 15 seconds. `--extended-history` without `--demo` is rejected.
+
+**Safety:** demo seeding is checked *before* anything is written. It is refused with "Nothing was
+changed" (exit code 2) if the database holds any real sale or a product catalogue that the demo seed
+did not create, and `--extended-history` is refused on a database that already holds the 30-day demo.
+Running `--demo` a second time simply skips. To see the exit code of the last command in CMD:
+
+```bat
+echo %ERRORLEVEL%
+```
+
+### 4. Frontend — second Command Prompt window
+
+From the `inventory-management-system` folder:
+
+```bat
+cd frontend
 npm install
 npm run dev
 ```
 
-Open <http://localhost:5173> and sign in.
+Open <http://localhost:5173> and sign in. The dev server forwards `/api` to the backend on port 8000.
 
 ### Demo logins
 
 | User | Password | Role |
 |---|---|---|
-| `admin` | `admin12345` (or `SEED_ADMIN_PASSWORD`) | Admin |
+| `admin` | `admin12345` (or the `SEED_ADMIN_PASSWORD` value in `backend\.env` when seeding) | Admin |
 | `manager` | `password123` | Manager |
 | `cashier` | `password123` | Cashier |
 
@@ -115,21 +163,30 @@ Change these passwords (My profile) before real use.
 
 ### Run as a single server (no dev server)
 
-```powershell
+From the `inventory-management-system` folder:
+
+```bat
 cd frontend
 npm run build
 cd ..\backend
 uv run uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
-The backend then serves the built app at <http://localhost:8000> (other devices on your network can
-use `http://<this-PC-IP>:8000`). For real use set `ENVIRONMENT=production` and a long random
-`SECRET_KEY` in `backend\.env`.
+The backend then serves the built app from `frontend\dist` at <http://localhost:8000> (other devices
+on your network can use `http://<this-PC-IP>:8000`). For real use set `ENVIRONMENT=production` and a
+long random `SECRET_KEY` in `backend\.env`.
 
 ### Start again with fresh demo data
 
-Stop the backend, delete `backend\retail.db`, then run `uv run python -m app.seed --demo` again
-(add `--extended-history` for the 400-day demo). Never delete a database that holds real sales.
+Stop the backend (Ctrl + C in its window), then from the `backend` folder:
+
+```bat
+del retail.db retail.db-shm retail.db-wal
+uv run python -m app.seed --demo
+```
+
+(`del` may report that the `-shm`/`-wal` files were not found; that is fine.) Use
+`--demo --extended-history` instead for the 400-day demo. Never delete a database that holds real sales.
 
 ## Configuration
 
@@ -151,49 +208,88 @@ invoice prefix, UPI ID) are edited in the app under **Store settings** (admin).
 
 ## Tests
 
-```powershell
-# Backend: lint + tests with coverage
-cd backend
+Backend lint and tests with coverage — from the `backend` folder:
+
+```bat
 uv run ruff check app tests
 uv run pytest --cov=app
+```
 
-# Frontend: unit/component tests and production build
-cd ..\frontend
+Frontend unit/component tests and the production build — from the `frontend` folder:
+
+```bat
 npm test
 npm run build
+```
 
-# End-to-end against the real backend (one-time browser download for testing only)
+End-to-end tests against the real backend — from the `frontend` folder. The first command is a
+one-time download of the test browser:
+
+```bat
 npx playwright install chromium
 npm run e2e
 ```
 
 The end-to-end suite starts its own backend on port 8001 with a fresh seeded database
-(`backend\e2e.db`) and a Vite server on port 5174, always in built-in AI mode. AI tests use a fake
-model; no test calls a real AI service. GitHub Actions runs all of the above on every push
+(`backend\e2e.db`) and a Vite server on port 5174, always in built-in AI mode, so your own
+`retail.db` is not touched. Run `uv sync` in `backend` first. AI tests use a fake model; no test
+calls a real AI service. GitHub Actions runs all of the above on every push
 (`.github/workflows/ci.yml`).
 
 ## Project layout
 
 ```
-backend/   app/api (routes), app/services (business rules), app/ai (agents), app/models.py,
-           alembic/ (migrations), app/seed.py, tests/
-frontend/  src/pages, src/components, src/lib, e2e/ (Playwright)
-docs/      architecture, roadmap, checklist, Ollama Windows guide
+backend\   app\api (routes), app\services (business rules, replenishment calculations),
+           app\ai (agents), app\models.py, app\seed.py, alembic\ (migrations), tests\
+frontend\  src\pages, src\components, src\lib, e2e\ (Playwright)
+docs\      architecture, roadmap, checklist, Ollama Windows guide
 ```
 
 ## Troubleshooting
 
-* **`npm` is blocked by "running scripts is disabled"** in PowerShell:
-  `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`, then reopen PowerShell.
-* **Port already in use:** change `--port 8000`; for the dev frontend, set `VITE_BACKEND_URL`
-  (e.g. `$env:VITE_BACKEND_URL="http://127.0.0.1:8010"; npm run dev`).
+* **`'uv' (or 'node', 'npm') is not recognized as an internal or external command`:** close and
+  reopen Command Prompt after installing; if it persists, sign out of Windows and back in.
+* **Database setup fails with a time-zone error (`No time zone found with key Asia/Kolkata`):** run
+  `uv sync` again in `backend`; it installs the `tzdata` package that Windows needs.
+* **Port already in use:** find the process with `netstat -ano | findstr :8000` and close it, or use
+  another port. For another backend port, start the dev frontend with:
+  ```bat
+  set "VITE_BACKEND_URL=http://127.0.0.1:8010"
+  npm run dev
+  ```
+  (`set` applies only to that Command Prompt window.)
+* **Seeding says "Refused … Nothing was changed":** the database already holds real data, a catalogue
+  that was not created by the demo seed, or (with `--extended-history`) the 30-day demo. Use a fresh
+  database for demo data.
 * **AI answers say "built-in fallback":** Ollama is not running or the model is missing — see
-  [docs/OLLAMA_WINDOWS.md](docs/OLLAMA_WINDOWS.md), or set `LLM_PROVIDER=none`.
+  [docs/OLLAMA_WINDOWS.md](docs/OLLAMA_WINDOWS.md), or set `LLM_PROVIDER=none` in `backend\.env`.
 
-## Limitations (by design, basic scope)
+## Limitations
 
-Single store and stock location; no multi-store/warehouse, loyalty, promotion engine, demand
-forecasting, e-invoicing/e-way bills, payment-gateway integration (payments are recorded, not
-processed), offline billing or batch/expiry tracking. GST defaults are editable and should be
-confirmed with your tax adviser. SQLite suits one store; the models avoid SQLite-only features so a
-PostgreSQL move is possible later.
+**Out of scope by design:** single store and stock location (no multi-store/warehouse or stock
+transfers), no loyalty, promotion engine, e-invoicing/e-way bills, payment-gateway integration
+(payments are recorded, not processed), offline billing or batch/expiry tracking. GST defaults are
+editable and should be confirmed with your tax adviser. SQLite suits one store; the models avoid
+SQLite-only features, but PostgreSQL has not been tested.
+
+**Replenishment forecasting** is a transparent, rule-based method (sales rates with trend, seasonal
+and festival factors), not a statistical or machine-learning model. Its limits:
+
+* Accuracy is unproven until real sales history builds up; results on simulated demo data prove
+  nothing about real accuracy. The Forecast check tab measures it on your own history.
+* Stock-outs are detected from end-of-day stock only, so in-stock days are approximate.
+* Seasonality needs at least 12 months of history (until then it is neutral and says so), is worked
+  out per category only, and with less than 24 months overall growth is mixed into it.
+* Festival and promotion effects come only from calendar entries managers record; past effects count
+  as evidence only for entries recorded before the forecast date. Overlapping events use the largest
+  change, not the sum.
+* After a sudden real jump in demand, the first 2 days stay capped as possible one-off spikes, so
+  forecasts made then are slightly low.
+* Supplier lead times and order charges keep only their current values; checks on past dates use
+  today's values and say so. A missing lead time uses the configured default (14 days), labelled as an
+  assumption.
+* No external market or trend data is used.
+
+**AI:** the agents' explanations are checked so they cannot invent numbers, but the check cannot catch a
+wrong statement that reuses a correct figure. With Ollama, long explanations on large stores may hit
+the per-question token limit; the built-in explanation is then shown.
