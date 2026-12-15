@@ -214,7 +214,36 @@ SALES_TOOLS = {t.name: t for t in (
     _t(daily_trend, Period, "Net sales and bills per day over the last N days (max 60)"),
 )}
 
-AGENT_TOOLS = {"inventory": INVENTORY_TOOLS, "sales": SALES_TOOLS}
+def _replenishment_tools():
+    from app.ai import replenishment_tools as R
+    inv = {t.name: t for t in (
+        _t(R.inventory_position, R.Pick, "Per variant: on hand, confirmed incoming (approved POs), stock position, "
+           "projected stock-out date, excess/dead stock (from the replenishment calculation)"),)}
+    sales = {t.name: t for t in (
+        _t(R.demand_signals, R.Pick, "Per variant: units per day, 28/90-day rates, trend, falling demand, "
+           "seasonality status, spike days, support level (from the replenishment calculation)"),)}
+    rep = {t.name: t for t in (
+        _t(R.replenishment_recommendations, R.PickPriority, "What to order, quantity, priority, order-by date, "
+           "supplier, and the figures behind each quantity (optional SKU/product filter or priority)"),
+        _t(R.supplier_options, R.Sku, "Supplier price comparison for one SKU (lowest price, lowest feasible, MOQ, "
+           "lead time, price source and date)"),
+        _t(R.festival_outlook, R.Horizon, "Festivals/events ahead with their demand factor and its source"),
+        _t(R.latest_saved_plan, R.NoArgs, "The latest saved replenishment plan and its recommendation statuses"),
+        _t(R.forecast_accuracy, R.NoArgs, "Point-in-time forecast accuracy (MAE, WAPE, bias vs naive baseline)"),
+    )}
+    return inv, sales, rep
+
+
+INVENTORY_PLANNING_TOOLS, SALES_PLANNING_TOOLS, REPLENISHMENT_TOOLS = _replenishment_tools()
+
+
+def agent_tools(agent: str) -> dict[str, Tool]:
+    """Each agent's own tools (looked up at call time). Every tool is read-only."""
+    return {"inventory": INVENTORY_TOOLS | INVENTORY_PLANNING_TOOLS, "sales": SALES_TOOLS | SALES_PLANNING_TOOLS,
+            "replenishment": REPLENISHMENT_TOOLS}.get(agent, {})
+
+
+AGENT_TOOLS = {a: agent_tools(a) for a in ("inventory", "sales", "replenishment")}  # snapshot for inspection
 
 
 class ToolDenied(PermissionError):
@@ -223,7 +252,7 @@ class ToolDenied(PermissionError):
 
 def run_tool(db: Session, agent: str, name: str, args: dict) -> dict:
     """Execute a tool if (and only if) it belongs to the agent; arguments are validated."""
-    tool = AGENT_TOOLS.get(agent, {}).get(name)
+    tool = agent_tools(agent).get(name)
     if tool is None:
         raise ToolDenied(f"Tool '{name}' is not available to the {agent} agent")
     try:
@@ -235,4 +264,4 @@ def run_tool(db: Session, agent: str, name: str, args: dict) -> dict:
 
 def describe_tools(agent: str) -> str:
     return "\n".join(f"- {t.name}({', '.join(t.args.model_fields)}): {t.description}"
-                     for t in AGENT_TOOLS[agent].values())
+                     for t in agent_tools(agent).values())

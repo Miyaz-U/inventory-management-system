@@ -134,7 +134,8 @@ def test_access_is_manager_only(client, cashier_h, admin_h, store):
 def test_status_runs_and_question_validation(client, manager_h, admin_h, store):
     st = client.get(f"{API}/ai/status", headers=manager_h).json()
     assert st["mode"] == "deterministic" and st["provider"] == "none" and st["model"] is None
-    assert set(st["tools"]) == {"inventory", "sales"} and "low_stock_items" in st["tools"]["inventory"]
+    assert set(st["tools"]) == {"inventory", "sales", "replenishment"} and "low_stock_items" in st["tools"]["inventory"]
+    assert st["agents"]["replenishment"] == "Stock Replenishment Agent"
     rid = ask(client, manager_h, "low stock?").json()["id"]
     assert client.get(f"{API}/ai/status", headers=manager_h).json()["usage_today"]["requests"] == 1
     assert [r["id"] for r in client.get(f"{API}/ai/runs", headers=manager_h).json()] == [rid]

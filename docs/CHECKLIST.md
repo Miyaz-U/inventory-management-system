@@ -4,9 +4,10 @@ Legend: `[x]` done and tested · `[~]` in progress · `[ ]` not started
 
 ## Handoff (update at the end of every session)
 
-- **State:** P1–P5 complete. Stock replenishment extension approved (ARCHITECTURE §12, ROADMAP R1–R5): **R1 and R2 done; R3 waits for owner approval.**
+- **State:** P1–P5 complete. Stock replenishment extension approved (ARCHITECTURE §12, ROADMAP R1–R5): **R1–R3 done; R4 (frontend) waits for owner approval.**
 - **R1 entry points:** migration `c12437583bba`; `services/purchase_orders.py` (PO lifecycle, `receive_and_commit`), `services/planning_data.py` (settings, calendar, prices), `services/versioning.py`; `api/purchase_orders.py`, `api/replenishment.py`; `schemas/replenishment.py` (`ReplenishmentConfig`). Close short for partially received POs added (migration `71df9dd56d44`).
 - **R2 entry points:** `services/point_in_time.py`, `spike_detection.py`, `supplier_pricing.py`, `replenishment.py`; `api/replenishment_plans.py`; tests `test_replenishment_{spikes,calendar,calc,suppliers,api}.py` with builder `tests/rp_builder.py`. No migration in R2 (tables came in R1).
+- **R3 entry points:** `app/ai/replenishment_tools.py` (shared read-only snapshot + 7 tools), `app/ai/graph.py` (routing, replenishment node, cross-check, figure check), `app/ai/tools.py` (`agent_tools`); tests `tests/test_ai_replenishment.py`.
 - **Setup:** see `README.md` (Windows) and `docs/OLLAMA_WINDOWS.md` (optional local AI). CI: `.github/workflows/ci.yml`.
 - **P4 entry points:** `backend/app/ai/` (`tools.py` read-only tools, `graph.py` LangGraph workflow, `llm.py` provider + budget, `service.py` limits + `ai_runs`), `api/ai.py`; frontend `pages/Assistant.jsx`.
 - **P3 entry points:** `services/pos.py` (quote/checkout/returns/exchange), `api/pos.py`, `api/reports.py`; frontend `lib/pos.js`, `pages/POS.jsx`, `Sales.jsx`, `Invoice.jsx`, `Customers.jsx`, `Reports.jsx`.
@@ -37,6 +38,7 @@ Legend: `[x]` done and tested · `[~]` in progress · `[ ]` not started
 | 2026-12-15 | R1 follow-up | Close short for partially received POs: mandatory reason, remainder written off per line (`short_closed_qty`), received stock/purchases/movements kept, audit with per-line quantities, no further receiving; migration `71df9dd56d44` (status + received check updated, `closed_at`/`closed_by`) | pytest 228 passed (217 + 11 new), 0 failed, 0 skipped, 97% cov, ruff clean; Vitest 60; build OK; Playwright 15 | see git log |
 | 2026-12-15 | R2 | Deterministic replenishment calculations: point-in-time history layer, frozen forward-safe spike rows (calendar view A), calendar view B at T, rates/seasonality/trend/festival factor, today's remaining demand, incoming = ordered − received − written off, supplier comparison (price lists › history ≤ 180 d, MOQ, lead time, feasibility, ties, order charge), saved idempotent plans, recommendation approve/dismiss/MOQ decision, draft POs, backtest (MAE/WAPE/bias + naive baseline, retrospective report separate). Bug fixed: plan list pagination | pytest 315 passed (228 + 87 new), 0 failed, 0 skipped, coverage 97%, ruff clean; Vitest 60; build OK; Playwright 15 | see git log |
 | 2026-12-15 | R2 fix | Simulated demo festival entries could act as historical evidence (and stayed visible in mixed data). Now: never evidence; visible only while data known at T is purely simulated (point-in-time); simulated uplift labelled | pytest 320 passed (315 + 5 new; new tests fail on the old code), 97% cov, ruff clean; Vitest 60; build OK; Playwright 15 | see git log |
+| 2026-12-15 | R3 | Stock Replenishment Agent: supervisor → inventory + sales (parallel) → replenishment → finalize; 7 read-only tools on one shared snapshot (engine with `persist=False`, nothing saved); fixed tool plans on this route, LLM explains only, explanations with figures not in the data rejected; failing tools contained; status lists 4 agents; Assistant page shows the new agent (no crash) | pytest 347 passed (320 + 27 new; 1 existing status assertion extended for the 4th agent), 97% cov, ruff clean; Vitest 61; build OK; Playwright 16 | see git log |
 
 ## P1 — Foundation & dashboard
 - [x] Backend project (uv, Python 3.13.5), config, DB session, error handling, security headers
@@ -112,3 +114,12 @@ Legend: `[x]` done and tested · `[~]` in progress · `[ ]` not started
 - [x] Backtest: origins, MAE/WAPE/bias, naive baseline, sufficient/insufficient groups, simulated label, retrospective report separate
 - [x] Every one of the 32 planning settings has an effect test (registry test)
 - [x] Simulated festival entries: never historical evidence; ignored for actual/mixed data (simulated-only, actual, mixed, point-in-time label and frozen spike-row tests)
+
+## R3 — Stock Replenishment Agent
+- [x] Fourth agent in the LangGraph graph; specialists run first (parallel), replenishment once, then finalize
+- [x] Routing (keywords + LLM route normalised to include both specialists); existing routes unchanged
+- [x] Read-only tools per agent; shared snapshot at one instant T; no plan/recommendation/spike row/audit/PO written (tested)
+- [x] Deterministic explanation of each recommendation from calculated figures; uncertainty notes (data label, weak support, assumed lead time, simulated festivals)
+- [x] Fake-LLM tests: explanation only, invented figures rejected, provider failure and timeout fall back with full figures
+- [x] Failures: failing tool / failing calculation contained, no invented quantities
+- [x] Assistant page renders the new agent (minimal; full UI in R4)

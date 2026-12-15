@@ -340,13 +340,31 @@ received, closed-short, rejected and cancelled orders contribute nothing.
   calendar exclusions, spike rows and future uplift only while the data known at T is purely simulated (data
   label evaluated at T), labelled "configured assumption (simulated demo entry)"; ignored for actual or mixed data.
 
-### 12.4 Agents (R3)
-Supervisor routes replenishment questions to Sales Intelligence (velocity, spikes) and Inventory Intelligence
-(stock, incoming), then to the Stock Replenishment Agent, which reads the deterministic plan and explains it.
-All tools stay read-only; results recorded in `ai_runs`.
+### 12.4 Agents (R3, implemented)
+* **Graph:** `supervisor → inventory + sales (parallel) → replenishment → finalize` for replenishment questions
+  (restock, what/how much to order, forecast, demand, festival, supplier, lead time, MOQ, safety stock, stock-out);
+  other questions keep `supervisor → inventory | sales | both → finalize`. A route containing `replenishment`
+  always includes both specialists (`normalise_route`); the two join once at the replenishment node.
+* **Responsibilities:** Supervisor classifies, routes and combines. Sales Intelligence: `demand_signals` (rate,
+  28/90-day rates, trend, falling demand, seasonality status, spike days, support). Inventory Intelligence:
+  `inventory_position` (on hand, approved incoming, position, stock-out, excess/dead). Stock Replenishment:
+  `replenishment_recommendations`, `supplier_options`, `festival_outlook`, `latest_saved_plan`, `forecast_accuracy`;
+  it reads the specialists' results from the shared state (`_cross_check`) and explains the calculation.
+* **Source of truth:** one snapshot per question (`app/ai/replenishment_tools.py`): the R2 engine at one instant T
+  with `persist=False` — missing spike rows computed in memory (`read_rows`), nothing saved. All three agents see
+  the same T. Quantities, dates, suppliers and key figures always come from it.
+* **LLM (optional Ollama):** on the replenishment route tool plans are fixed; the LLM only writes explanations
+  (≤ 5 calls per question). An explanation containing a number absent from the calculated data, the specialists'
+  results and the question is rejected (`unsupported_figures`) and the built-in explanation is used. Provider
+  errors, timeouts and budgets fall back per step as before.
+* **Safety:** tools are per agent (`agent_tools`), read-only sessions block any flush, a failing tool is reported
+  (`status: error`) and its figures omitted, never invented. No tool creates, approves or orders anything;
+  `ai_runs` keeps the route, trace and answer. Assistant access stays managers/admins only.
 
 ### 12.5 Known limitations
 Daily stock-out detection is approximate (closing balances); supplier lead time and order charge are current
 values only (historical feasibility labels say so); first 2 days of a real demand jump stay capped; < 24 months
 mixes growth into seasonality; accuracy unproven until real data; one store; untested on PostgreSQL.
 Re-categorising a product changes rebuilt (not stored) category history; seasonality is per category only.
+AI: the numeric check cannot catch a wrong statement that reuses a correct figure; LLM explanations may exceed
+the default token budget on large stores (then the built-in explanation is shown).

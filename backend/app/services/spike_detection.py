@@ -150,15 +150,12 @@ def load_rows(db: Session) -> dict[int, dict[date, SpikeRow]]:
     return out
 
 
-def ensure_rows(db: Session, hist: History, cfg: ReplenishmentConfig, until: date | None = None
-                ) -> dict[int, dict[date, SpikeRow]]:
-    """Freeze rows for every complete day up to `until` (default: yesterday) that has none yet,
-    continuing from the stored rows. Existing rows are never recomputed. Commits only the new rows;
-    a concurrent builder hitting the unique key is harmless (the rows are deterministic),
-    so on conflict the stored rows are re-read."""
+def _missing_rows(stored: dict[int, dict[date, SpikeRow]], hist: History, cfg: ReplenishmentConfig,
+                  until: date | None) -> list[tuple[int, SpikeRow]]:
+    """Rows for every complete day up to `until` (default: yesterday) not yet stored, continuing from the stored
+    rows (which are never recomputed)."""
     last_complete = today_local() - timedelta(days=1)
     until = min(until or last_complete, last_complete)
-    stored = load_rows(db)
     gross, start = category_gross(hist, until)
     new = []
     for c, s in start.items():
@@ -168,11 +165,20 @@ def ensure_rows(db: Session, hist: History, cfg: ReplenishmentConfig, until: dat
             continue
         days = [first + timedelta(days=i) for i in range((until - first).days + 1)]
         rows = classify_days(days, gross.get(c, {}), _calendar_checker(hist, c), cfg, prior)
-        for d in days:
-            r = rows[d]
-            new.append(SpikeDayClassification(category_key=c, day=d, gross_units=r.gross, cap_level=r.cap,
-                                              exceeded=r.exceeded, exceed_count=r.count,
-                                              classification=r.classification, adjusted_units=r.adjusted))
+        new += [(c, rows[d]) for d in days]
+    return new
+
+
+def ensure_rows(db: Session, hist: History, cfg: ReplenishmentConfig, until: date | None = None
+                ) -> dict[int, dict[date, SpikeRow]]:
+    """Freeze rows for every complete day up to `until` (default: yesterday) that has none yet,
+    continuing from the stored rows. Existing rows are never recomputed. Commits only the new rows;
+    a concurrent builder hitting the unique key is harmless (the rows are deterministic),
+    so on conflict the stored rows are re-read."""
+    new = [SpikeDayClassification(category_key=c, day=r.day, gross_units=r.gross, cap_level=r.cap,
+                                  exceeded=r.exceeded, exceed_count=r.count, classification=r.classification,
+                                  adjusted_units=r.adjusted)
+           for c, r in _missing_rows(load_rows(db), hist, cfg, until)]
     if new:
         try:
             db.add_all(new)
@@ -180,3 +186,14 @@ def ensure_rows(db: Session, hist: History, cfg: ReplenishmentConfig, until: dat
         except IntegrityError:
             db.rollback()
     return load_rows(db)
+
+
+def read_rows(db: Session, hist: History, cfg: ReplenishmentConfig, until: date | None = None
+              ) -> dict[int, dict[date, SpikeRow]]:
+    """Read-only equivalent of `ensure_rows` (used by the AI agents): stored rows plus the missing rows computed in
+    memory with the same continuation rule, saving nothing. The result is identical to what `ensure_rows` would
+    store, because the classification is deterministic and continues from the stored rows."""
+    rows = load_rows(db)
+    for c, r in _missing_rows(rows, hist, cfg, until):
+        rows[c][r.day] = r
+    return rows

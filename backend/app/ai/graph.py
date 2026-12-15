@@ -1,4 +1,10 @@
-"""LangGraph supervisor workflow: supervisor → (inventory | sales | both) → finalize.
+"""LangGraph supervisor workflow.
+
+    supervisor → (inventory | sales | both) → finalize
+    supervisor → inventory + sales (in parallel) → replenishment → finalize      (replenishment questions)
+
+The Stock Replenishment Agent runs after the two specialists and reads their results from the shared state; every
+figure it uses comes from the deterministic replenishment calculation (read-only, nothing saved).
 
 Agents only read data through `tools.run_tool`, which enforces each agent's own tool list and a
 read-only session. With no LLM (default) every step is deterministic; with an LLM, any failure or
@@ -18,17 +24,22 @@ from app.ai import tools as T
 from app.ai.llm import LLMError, structured
 from app.ai.schemas import AgentResult, AgentSummary, FinalAnswer, Route, ToolPlan
 
-NODE = {"inventory": "inventory_agent", "sales": "sales_agent"}
+NODE = {"inventory": "inventory_agent", "sales": "sales_agent", "replenishment": "replenishment_agent"}
+SPECIALISTS = ("inventory", "sales")
 
 SUPERVISOR_PROMPT = (
     "You are the Retail Supervisor of a single fashion store. Decide which specialist(s) should answer: "
     "'inventory' (stock levels, low/out of stock, reorder, dead or slow stock, stock value, movements) and/or "
     "'sales' (revenue, bills, best sellers, trends, categories, sizes, colours, payment methods). "
-    "Choose both for general or mixed questions."
+    "Choose both for general or mixed questions. Choose 'replenishment' for what/how much/when to order, restocking, "
+    "demand forecasts, festivals and suppliers; it always works with both 'inventory' and 'sales'."
 )
 AGENT_PROMPTS = {
     "inventory": "You are the Inventory Intelligence Agent. You analyse stock using read-only tools only.",
     "sales": "You are the Sales Intelligence Agent. You analyse sales using read-only tools only.",
+    "replenishment": "You are the Stock Replenishment Agent. You explain the deterministic replenishment calculation "
+                     "(quantities, order-by dates, suppliers, festivals) using read-only tools only. You never "
+                     "calculate, change, approve or place orders yourself.",
 }
 
 
@@ -57,7 +68,7 @@ def _inr(v: Any) -> str:
 
 # ---------------------------------------------------------------- deterministic helpers
 
-INV_WORDS = ("stock", "inventor", "reorder", "restock", "replenish", "low", "out of", "dead", "slow", "ageing",
+INV_WORDS = ("stock", "inventor", "reorder", "low", "out of", "dead", "slow", "ageing",
              "aging", "movement", "available", "availability", "on hand", "shortage", "value")
 SALES_WORDS = ("sale", "sell", "sold", "revenue", "bill", "best", "top", "trend", "payment", "upi", "cash", "card",
                "size", "colour", "color", "turnover", "earn", "income", "popular", "customer", "today", "week",
@@ -68,8 +79,26 @@ GENERAL_WORDS = ("overview", "overall", "summary", "summarise", "summarize", "bu
                  "how is the store", "health")
 
 
+REPL_WORDS = ("replenish", "restock", "what to order", "what should i order", "what should we order",
+              "how much to order", "how much should", "how many should", "how many to order", "order quantit",
+              "purchase plan", "order plan", "forecast", "demand", "festival", "supplier", "lead time", "moq",
+              "safety stock", "order by", "stock-out", "stockout")
+
+
+def normalise_route(agents: list[str]) -> list[str]:
+    """Replenishment always works with both specialists (it needs their demand and stock inputs)."""
+    agents = list(dict.fromkeys(agents))
+    if "replenishment" in agents:
+        return ["inventory", "sales", "replenishment"]
+    return agents
+
+
 def keyword_route(q: str) -> Route:
     text = q.lower()
+    if repl := [w for w in REPL_WORDS if _has(text, (w,))]:
+        return Route(agents=["inventory", "sales", "replenishment"],
+                     reason=f"Replenishment question (mentions {', '.join(repl[:3])}): Sales and Inventory "
+                            "Intelligence report demand and stock, then the Stock Replenishment Agent explains the plan")
     if _has(text, GENERAL_WORDS):
         return Route(agents=["inventory", "sales"], reason="Overview question: both specialists report")
     inv = [w for w in INV_WORDS if _has(text, (w,))]
@@ -102,8 +131,23 @@ def _has(text: str, words) -> bool:
     return any(re.search(rf"\b{re.escape(w)}", text) for w in words)
 
 
-def deterministic_plan(agent: str, q: str) -> list[dict]:
+SKU_RE = re.compile(r"\b[A-Z0-9]{2,}(?:-[A-Z0-9]+)+\b")
+
+
+def deterministic_plan(agent: str, q: str, route: list[str] | None = None) -> list[dict]:
     text, days = q.lower(), period_days(q)
+    sku = (SKU_RE.findall(q.upper()) or [None])[0]
+    pick = {"limit": 8} | ({"query": sku} if sku else {})
+    if agent == "replenishment":
+        plan = [{"name": "replenishment_recommendations", "args": pick}]
+        if sku:
+            plan.append({"name": "supplier_options", "args": {"sku": sku}})
+        if _has(text, ("accura", "reliab", "backtest", "error", "trust")):
+            plan.append({"name": "forecast_accuracy", "args": {}})
+        return plan + [{"name": "festival_outlook", "args": {}}, {"name": "latest_saved_plan", "args": {}}]
+    if route and "replenishment" in route:
+        return ([{"name": "stock_summary", "args": {}}, {"name": "inventory_position", "args": pick}]
+                if agent == "inventory" else [{"name": "demand_signals", "args": pick}])
     if agent == "inventory":
         plan = [{"name": "stock_summary", "args": {}}]
         if _has(text, ("low", "reorder", "restock", "replenish", "out of", "shortage")):
@@ -156,6 +200,13 @@ def inventory_summary(data: dict) -> AgentSummary:
         findings.append("Movements: " + ", ".join(f"{k} {v['count']}" for k, v in sorted(mv.items())) + ".")
     if hits := data.get("variant_stock", {}).get("variants"):
         findings += [f"{v['sku']}: {v['stock']} in stock" for v in hits[:5]]
+    if pos := data.get("inventory_position", {}):
+        findings.append(f"Confirmed incoming stock (approved purchase orders only): {pos['incoming_units_total']} units; "
+                        f"{pos['excess_stock_total']} variants hold excess stock, {pos['dead_stock_total']} are dead stock.")
+        for v in pos["variants"][:5]:
+            out = f"stock-out projected {v['stock_out_date']}" if v["stock_out_date"] else "no stock-out in the look-ahead"
+            findings.append(f"{v['sku']}: position {v['stock_position']} = {v['on_hand']} on hand + {v['incoming']} "
+                            f"incoming; {out}.")
     return AgentSummary(summary=summary or "No inventory data found.", findings=findings, recommendations=recs)
 
 
@@ -188,10 +239,91 @@ def sales_summary_text(data: dict) -> AgentSummary:
     if trend := data.get("daily_trend", {}).get("days"):
         best = max(trend, key=lambda d: Decimal(d["net_sales"]))
         findings.append(f"Best day: {best['date']} ({_inr(best['net_sales'])}).")
+    if ds := data.get("demand_signals", {}):
+        if not summary:
+            summary = (f"Demand signals from the replenishment calculation for {len(ds['variants'])} variant(s); "
+                       f"{ds['falling_demand_total']} variant(s) show falling demand.")
+        for v in ds["variants"][:6]:
+            if v["units_per_day"] is None:
+                findings.append(f"{v['sku']}: not enough sales history for a rate.")
+                continue
+            trend_txt = f"trend ×{v['trend']}" + (" (falling)" if v["falling_demand"] else "")
+            findings.append(f"{v['sku']}: about {v['units_per_day']} a day, {trend_txt}, {v['support']} support"
+                            + (f", {v['spike_days']} unusual day(s) handled" if v["spike_days"] else "") + ".")
     return AgentSummary(summary=summary or "No sales data found.", findings=findings, recommendations=recs)
 
 
-TEMPLATES = {"inventory": inventory_summary, "sales": sales_summary_text}
+def explain_recommendation(r: dict) -> str:
+    """One recommendation, explained only with the calculated figures."""
+    sup = r["supplier"]
+    out = (f"stock-out projected {r['stock_out_date']}" if r["stock_out_date"]
+           else "no stock-out within the look-ahead")
+    text = (f"{r['sku']} ({r['priority']}): sells about {r['units_per_day']} a day (trend ×{r['trend']}); "
+            f"position {r['stock_position']} ({r['on_hand']} on hand + {r['incoming']} incoming), {out}. "
+            f"Need {r['window_demand']} over {r['window_days']} days + {r['safety_stock']} safety stock − "
+            f"{r['stock_position']} = {r['required_qty']} → order {r['recommended_qty']}")
+    if sup:
+        text += (f" from {sup['name']} at ₹{sup['unit_price']} ({sup['price_source'].replace('_', ' ')}, "
+                 f"{sup['price_date']}), lead time {sup['lead_time_days']} days ({sup['lead_time_source']})")
+        if r["order_by"]:
+            text += f", order by {r['order_by']}" + (" (date passed: order now)" if r["overdue"] else "")
+    else:
+        text += f"; {r['no_supplier_reason']}"
+    return text + "."
+
+
+def replenishment_summary(data: dict) -> AgentSummary:
+    rr = data.get("replenishment_recommendations")
+    if not rr:
+        return AgentSummary(summary="Replenishment figures are unavailable, so no quantities are given.")
+    bp = rr["by_priority"]
+    summary = (f"{rr['total_recommendations']} of {rr['variants_analysed']} variants need ordering (critical "
+               f"{bp['critical']}, high {bp['high']}, medium {bp['medium']}, low {bp['low']}): {rr['total_units']} "
+               f"units, about {_inr(rr['estimated_value'])} at the recommended suppliers. Quantities cover lead time + "
+               f"{rr['settings']['review_days']} review days + {rr['settings']['safety_days']} days of safety stock, "
+               f"from the deterministic calculation on {rr['as_of_date']} ({rr['data']} data).")
+    findings = [explain_recommendation(r) for r in rr["recommendations"][:5]]
+    recs = [f"Order {r['recommended_qty']} × {r['sku']} from {r['supplier']['name']} "
+            + ("now (order-by date passed)." if r["overdue"] else f"by {r['order_by']}.")
+            for r in rr["recommendations"][:4] if r["supplier"] and r["order_by"]]
+    for r in rr["recommendations"][:5]:
+        sup = r["supplier"] or {}
+        if sup.get("moq"):
+            findings.append(f"{r['sku']}: the minimum order is {sup['moq']['min_order_qty']}; ordering "
+                            f"{sup['moq']['adjusted_qty']} adds {sup['moq']['extra_units']} units "
+                            f"(₹{sup['moq']['extra_cost']}) — a manager decides.")
+        if sup.get("cheaper_but_late"):
+            findings.append(f"{r['sku']}: a cheaper supplier cannot deliver before the stock-out date.")
+        if sup.get("arrives_late"):
+            findings.append(f"{r['sku']}: no supplier can deliver before the projected stock-out.")
+    if fo := data.get("festival_outlook", {}).get("festivals"):
+        findings.append("Ahead: " + "; ".join(
+            f"{f['name']} {f['start']} (factor {f['factor'] or 'none'}, {f['source']})" for f in fo[:3]) + ".")
+    if acc := data.get("forecast_accuracy"):
+        findings.append(f"Forecast check: {acc['status']}" + (f" — {acc['data_note']}" if acc.get("data_note") else "")
+                        + ".")
+    plan = data.get("latest_saved_plan", {}).get("plan")
+    recs.append(f"Review and approve on the Replenishment page (latest saved plan #{plan['id']}, {plan['as_of_date']})."
+                if plan else "Generate and review a plan on the Replenishment page; the assistant cannot place or "
+                             "approve orders.")
+    return AgentSummary(summary=summary, findings=findings, recommendations=recs)
+
+
+def uncertainty_notes(data: dict) -> list[str]:
+    """Data label, weak support, assumed lead times and simulated festivals in the explained recommendations."""
+    rr = data.get("replenishment_recommendations") or {}
+    notes = [rr["data_note"]] if rr.get("data_note") else []
+    recs = rr.get("recommendations", [])
+    if weak := [r["sku"] for r in recs if r["support"] in ("weak", "none")]:
+        notes.append(f"Weak forecast support (little history) for: {', '.join(weak[:5])}.")
+    if assumed := [r["sku"] for r in recs if r["supplier"] and r["supplier"]["lead_time_source"] == "default"]:
+        notes.append(f"Lead time assumed (configured default) for: {', '.join(assumed[:5])}.")
+    if any(f["simulated"] for r in recs for f in r["festivals"]):
+        notes.append("Some festival factors come from simulated demo entries, not real events.")
+    return notes
+
+
+TEMPLATES = {"inventory": inventory_summary, "sales": sales_summary_text, "replenishment": replenishment_summary}
 
 
 def key_figures(agent: str, data: dict) -> dict[str, str]:
@@ -201,7 +333,31 @@ def key_figures(agent: str, data: dict) -> dict[str, str]:
     if agent == "sales" and (ss := data.get("sales_summary")):
         return {f"Net sales ({ss['days']}d)": _inr(ss["net_sales"]), "Bills": str(ss["bills"]),
                 "Average bill": _inr(ss["avg_bill_value"]), "Refunds": _inr(ss["refunds"])}
+    if agent == "replenishment" and (rr := data.get("replenishment_recommendations")):
+        return {"Items to order": str(rr["total_recommendations"]),
+                "Critical / high": f"{rr['by_priority']['critical']} / {rr['by_priority']['high']}",
+                "Units to order": rr["total_units"], "Est. order value": _inr(rr["estimated_value"])}
     return {}
+
+
+NUMBER_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
+
+
+def _numbers(text: str) -> set[str]:
+    out = set()
+    for n in NUMBER_RE.findall(text):
+        try:
+            out.add(format(Decimal(n.replace(",", "")).normalize(), "f"))
+        except ArithmeticError:
+            continue
+    return out
+
+
+def unsupported_figures(summary: AgentSummary, *sources: Any) -> list[str]:
+    """Numbers in an LLM explanation that appear in none of the calculated data (or the question)."""
+    allowed = set().union(*(_numbers(_compact(src, 10 ** 7)) for src in sources))
+    used = _numbers(" ".join([summary.summary, *summary.findings, *summary.recommendations]))
+    return sorted(used - allowed)
 
 
 # ---------------------------------------------------------------- nodes
@@ -213,7 +369,7 @@ def supervisor(state: State, config: RunnableConfig) -> dict:
     if ctx["llm"] is not None:
         try:
             r = structured(ctx["llm"], ctx["budget"], SUPERVISOR_PROMPT, q, Route)
-            agents = list(dict.fromkeys(r.agents))
+            agents = normalise_route(r.agents)
             return {"route": agents, "route_reason": r.reason,
                     "trace": [{"step": "supervisor", "mode": "llm", "agents": agents, "ms": _ms(t0)}]}
         except LLMError as e:
@@ -221,7 +377,7 @@ def supervisor(state: State, config: RunnableConfig) -> dict:
     else:
         fb = {}
     r = keyword_route(q)
-    return {"route": r.agents, "route_reason": r.reason, **fb,
+    return {"route": normalise_route(r.agents), "route_reason": r.reason, **fb,
             "trace": [{"step": "supervisor", "mode": "deterministic", "agents": r.agents, "ms": _ms(t0)}]}
 
 
@@ -248,6 +404,10 @@ def _run_plan(db, agent: str, plan: list[dict], trace: list, limitations: list) 
         except ValueError as e:
             entry["status"] = "invalid"
             limitations.append(str(e))
+        except Exception as e:  # a failing tool must not sink the agent: report it, use no figures from it
+            entry["status"] = "error"
+            limitations.append(f"{agent} agent: {call['name']} failed ({type(e).__name__}); its figures are omitted")
+            db.rollback()
         entry["ms"] = _ms(t0)
         trace.append(entry)
     return data
@@ -259,7 +419,10 @@ def make_agent(agent: str):
         trace, fallbacks, limitations = [], [], []
         max_calls = ctx["settings"].ai_max_tool_calls
         plan, mode = None, "deterministic"
-        if ctx["llm"] is not None:
+        # Replenishment questions use fixed tool plans (the calculation is the source of truth); the LLM, if any,
+        # only explains. This also keeps the four-agent run within the per-question LLM call limit.
+        planning_route = "replenishment" in state.get("route", [])
+        if ctx["llm"] is not None and not planning_route:
             try:
                 tp = structured(ctx["llm"], ctx["budget"],
                                 f"{AGENT_PROMPTS[agent]} Available tools:\n{T.describe_tools(agent)}\n"
@@ -268,7 +431,9 @@ def make_agent(agent: str):
             except LLMError as e:
                 fallbacks.append(f"{agent} agent planning: {e}")
         if plan is None:
-            plan = deterministic_plan(agent, q)
+            plan = deterministic_plan(agent, q, state.get("route"))
+        if agent == "replenishment" and not any(c["name"] == "replenishment_recommendations" for c in plan):
+            plan.insert(0, {"name": "replenishment_recommendations", "args": {"limit": 8}})  # source of truth
         if len(plan) > max_calls:
             limitations.append(f"{agent} agent: only the first {max_calls} tool calls were run")
             plan = plan[:max_calls]
@@ -280,20 +445,36 @@ def make_agent(agent: str):
             db.rollback()
             db.close()
 
+        peers = {}
+        if agent == "replenishment":  # collaboration through the shared state (results of the two specialists)
+            got = {r["agent"]: r for r in state.get("results", [])}
+            peers = {a: {k: got[a][k] for k in ("summary", "findings")} for a in SPECIALISTS if a in got}
+            if missing := [a for a in SPECIALISTS if a not in got]:
+                limitations.append(f"replenishment agent: no input from {', '.join(missing)} agent")
         summary, summary_mode = None, "deterministic"
-        if mode == "llm":
+        if mode == "llm" or (planning_route and ctx["llm"] is not None):
             try:
                 summary = structured(
                     ctx["llm"], ctx["budget"],
                     f"{AGENT_PROMPTS[agent]} Write a short summary, findings and text-only recommendations using ONLY "
                     "the figures in the tool data. Never invent numbers. Amounts are in INR.",
-                    f"Question: {q}\nTool data: {_compact(data)}", AgentSummary)
+                    f"Question: {q}\nTool data: {_compact(data)}"
+                    + (f"\nSpecialist results: {_compact(peers)}" if peers else ""), AgentSummary)
                 summary_mode = "llm"
+                if agent == "replenishment" and (bad := unsupported_figures(summary, data, peers, q)):
+                    summary, summary_mode = None, "deterministic"
+                    fallbacks.append(f"replenishment agent summary: the explanation used figures that are not in the "
+                                     f"calculation ({', '.join(bad[:5])}), so the built-in explanation is shown")
             except LLMError as e:
                 fallbacks.append(f"{agent} agent summary: {e}")
         if summary is None:
             summary = TEMPLATES[agent](data)
-        result = AgentResult(agent=agent, key_figures=key_figures(agent, data), data=data, **summary.model_dump())
+        if agent == "replenishment":
+            summary.findings = _cross_check(data, state.get("results", [])) + summary.findings
+            limitations += uncertainty_notes(data)
+        result = AgentResult(agent=agent, key_figures=key_figures(agent, data), data=data,
+                             summary=summary.summary, findings=summary.findings[:10],
+                             recommendations=summary.recommendations[:6])
         trace.append({"step": f"{agent}_agent", "plan": mode, "summary": summary_mode})
         return {"results": [result.model_dump()], "trace": trace, "fallbacks": fallbacks, "limitations": limitations}
 
@@ -301,7 +482,25 @@ def make_agent(agent: str):
     return node
 
 
-def _compact(data: dict, limit: int = 6000) -> str:
+def _cross_check(data: dict, results: list[dict]) -> list[str]:
+    """What the specialists reported about the items being recommended (same calculation, same instant)."""
+    recs = {r["sku"]: r for r in (data.get("replenishment_recommendations") or {}).get("recommendations", [])}
+    got = {r["agent"]: r["data"] for r in results}
+    out = []
+    falling = [v["sku"] for v in got.get("sales", {}).get("demand_signals", {}).get("variants", [])
+               if v["falling_demand"] and v["sku"] in recs]
+    if falling:
+        out.append(f"Sales Intelligence: demand is falling for {', '.join(falling[:4])}; the trend factor already "
+                   "lowers those quantities.")
+    incoming = [v for v in got.get("inventory", {}).get("inventory_position", {}).get("variants", [])
+                if v["sku"] in recs and v["incoming_orders"]]
+    if incoming:
+        out.append("Inventory Intelligence: approved orders already counted for "
+                   + ", ".join(f"{v['sku']} ({v['incoming']})" for v in incoming[:4]) + ".")
+    return out
+
+
+def _compact(data: Any, limit: int = 6000) -> str:
     import json
     text = json.dumps(data, separators=(",", ":"), default=str)
     return text if len(text) <= limit else text[:limit] + "…(truncated)"
@@ -311,7 +510,9 @@ def finalize(state: State, config: RunnableConfig) -> dict:
     ctx = _ctx(config)
     results = sorted(state.get("results", []), key=lambda r: r["agent"])
     figures, findings, recs = {}, [], []
-    for r in results:
+    # The replenishment agent's explanation leads (it is what a replenishment question asks for).
+    ordered = sorted(results, key=lambda r: r["agent"] != "replenishment")
+    for r in ordered:
         figures |= r["key_figures"]
         findings += r["findings"]
         recs += r["recommendations"]
@@ -324,9 +525,12 @@ def finalize(state: State, config: RunnableConfig) -> dict:
         findings.insert(0, f"Best sellers running low on stock: {', '.join(clash)}.")
         recs.insert(0, f"Reorder {', '.join(clash)} first — they sell fast and stock is low.")
     tools_used = sorted({t["tool"] for t in state.get("trace", []) if t.get("status") == "ok"})
-    answer = " ".join(r["summary"] for r in results)
+    answer = " ".join(r["summary"] for r in ordered)
     reasoning = (f"The supervisor sent this to the {' and '.join(state['route'])} agent(s): {state['route_reason']}. "
                  f"Figures come from read-only queries: {', '.join(tools_used) or 'none'}.")
+    if "replenishment" in state["route"]:
+        reasoning += (" The Stock Replenishment Agent used the Sales and Inventory results and the deterministic "
+                      "replenishment calculation; quantities are calculated, not generated, and nothing was ordered.")
     mode = "deterministic"
     if ctx["llm"] is not None:
         try:
@@ -352,15 +556,22 @@ def _answer(answer, reasoning, figures, findings, recs, results, state) -> dict:
             "agents_used": state["route"], "route_reason": state["route_reason"], "agent_results": results}
 
 
+def _after_specialist(state: State) -> str:
+    return NODE["replenishment"] if "replenishment" in state["route"] else "finalize"
+
+
 def build_graph():
     g = StateGraph(State)
     g.add_node("supervisor", supervisor)
     for agent, node in NODE.items():
         g.add_node(node, make_agent(agent))
-        g.add_edge(node, "finalize")
+    for agent in SPECIALISTS:  # both specialists join at the replenishment agent (once) or at finalize
+        g.add_conditional_edges(NODE[agent], _after_specialist, [NODE["replenishment"], "finalize"])
+    g.add_edge(NODE["replenishment"], "finalize")
     g.add_node("finalize", finalize)
     g.add_edge(START, "supervisor")
-    g.add_conditional_edges("supervisor", lambda s: [NODE[a] for a in s["route"]], list(NODE.values()))
+    g.add_conditional_edges("supervisor", lambda s: [NODE[a] for a in s["route"] if a in SPECIALISTS],
+                            [NODE[a] for a in SPECIALISTS])
     g.add_edge("finalize", END)
     return g.compile()
 

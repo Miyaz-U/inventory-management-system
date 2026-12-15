@@ -40,7 +40,7 @@ from app.services import purchase_orders as po_svc
 from app.services.planning_data import get_config
 from app.services.point_in_time import Festival, History, load_history
 from app.services.queries import day_start_utc, local_date
-from app.services.spike_detection import SpikeRow, ensure_rows
+from app.services.spike_detection import SpikeRow, ensure_rows, read_rows
 from app.services.supplier_pricing import compare, round_up
 
 ZERO = Decimal(0)
@@ -614,10 +614,11 @@ def jsonable(x):
 
 
 def build_context(db: Session, t: datetime, cfg: ReplenishmentConfig | None = None,
-                  hist: History | None = None) -> Context:
+                  hist: History | None = None, persist: bool = True) -> Context:
+    """`persist=False` (AI agents): missing spike rows are computed in memory and nothing is saved."""
     cfg = cfg or get_config(db)
     hist = hist or load_history(db)
-    spikes = ensure_rows(db, hist, cfg)
+    spikes = ensure_rows(db, hist, cfg) if persist else read_rows(db, hist, cfg)
     return Context(hist, cfg, t, spikes)
 
 
@@ -790,14 +791,14 @@ def _net_by_day(hist: History) -> dict[int, dict[date, Decimal]]:
 
 
 def backtest(db: Session, cfg: ReplenishmentConfig | None = None, hist: History | None = None,
-             now: datetime | None = None, max_origins: int = 8, step_days: int = 7) -> dict:
+             now: datetime | None = None, max_origins: int = 8, step_days: int = 7, persist: bool = True) -> dict:
     """Point-in-time backtest: for each origin T (store midnight) forecast T … T+h−1 with only data known before T,
     compare with actual net units. The retrospective variant (today's calendar) is reported separately and never mixed
     into the accuracy figures."""
     cfg = cfg or get_config(db)
     hist = hist or load_history(db)
     now = now or utcnow()
-    spikes = ensure_rows(db, hist, cfg)
+    spikes = ensure_rows(db, hist, cfg) if persist else read_rows(db, hist, cfg)
     h = cfg.backtest_horizon_days
     origins = backtest_origins(hist, cfg, local_date(now), max_origins, step_days)
     label = hist.data_label(now)

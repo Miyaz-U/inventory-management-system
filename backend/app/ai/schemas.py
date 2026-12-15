@@ -4,12 +4,12 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-AgentName = Literal["inventory", "sales"]
+AgentName = Literal["inventory", "sales", "replenishment"]
 
 
 class Route(BaseModel):
     """Supervisor decision: which specialists should answer."""
-    agents: list[AgentName] = Field(min_length=1, max_length=2)
+    agents: list[AgentName] = Field(min_length=1, max_length=3)
     reason: str = Field(max_length=300)
 
 

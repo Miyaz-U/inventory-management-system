@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.ai.graph import GRAPH
 from app.ai.llm import Budget
+from app.ai.replenishment_tools import RunContext
 from app.ai.schemas import AIAnswer
 from app.ai.tools import read_only_session
 from app.core.config import Settings
@@ -56,12 +57,19 @@ def ask(db: Session, user: User, question: str, llm: BaseChatModel | None, s: Se
 
     t0 = time.monotonic()
     bind = db.get_bind()
+    run_ctx = RunContext()  # one instant T and one shared replenishment snapshot for every agent in this run
+
+    def make_db() -> Session:
+        session = read_only_session(Session(bind=bind))
+        session.info["ai_run"] = run_ctx
+        return session
+
     run = AIRun(user_id=user.id, question=question[:500], mode="deterministic", agents=[], status="ok",
                 response={}, trace=[], error="")
     try:
         state = GRAPH.invoke(
             {"question": question},
-            config={"configurable": {"make_db": lambda: read_only_session(Session(bind=bind)), "llm": llm,
+            config={"configurable": {"make_db": make_db, "llm": llm,
                                      "budget": budget, "settings": s},
                     "recursion_limit": 10},
         )

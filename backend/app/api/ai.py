@@ -1,4 +1,4 @@
-"""AI assistant API: read-only answers from the supervisor + specialist agents."""
+"""AI assistant API: read-only answers from the supervisor + specialist agents (incl. Stock Replenishment)."""
 
 from datetime import datetime
 from functools import lru_cache
@@ -11,7 +11,7 @@ from sqlalchemy import select
 from app.ai import service
 from app.ai.llm import make_llm
 from app.ai.schemas import AIAnswer
-from app.ai.tools import AGENT_TOOLS
+from app.ai.tools import AGENT_TOOLS, agent_tools
 from app.core.config import get_settings
 from app.core.deps import DB, ManagerUser
 from app.models import AIRun
@@ -62,8 +62,8 @@ def status(user: ManagerUser, db: DB, llm: LLM):
         "provider": s.llm_provider, "model": s.llm_model if model else None,
         "mode": "llm" if model else "deterministic", "note": note,
         "agents": {"supervisor": "Retail Supervisor Agent", "inventory": "Inventory Intelligence Agent",
-                   "sales": "Sales Intelligence Agent"},
-        "tools": {a: sorted(t) for a, t in AGENT_TOOLS.items()},
+                   "sales": "Sales Intelligence Agent", "replenishment": "Stock Replenishment Agent"},
+        "tools": {a: sorted(agent_tools(a)) for a in AGENT_TOOLS},
         "limits": {"daily_requests": s.ai_daily_request_limit, "daily_tokens": s.ai_daily_token_limit,
                    "tokens_per_question": s.ai_max_run_tokens, "llm_calls_per_question": s.ai_max_llm_calls,
                    "tool_calls_per_agent": s.ai_max_tool_calls, "timeout_seconds": s.ai_timeout_seconds,

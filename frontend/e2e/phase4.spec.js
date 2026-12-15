@@ -57,3 +57,20 @@ test('cashiers cannot use the assistant', async ({ page, request }) => {
   await page.goto('/assistant')
   await expect(page).toHaveURL(/\/pos$/)
 })
+
+test('Stock Replenishment Agent answers from the deterministic calculation and saves nothing (R3)', async ({ page, request }) => {
+  const h = await token(request, 'manager')
+  const plansBefore = (await (await request.get('/api/v1/replenishment/plans', { headers: h })).json()).total
+  await login(page, 'manager')
+  await page.getByRole('link', { name: 'AI assistant' }).click()
+  await page.getByLabel('Your question').fill('What should I restock for the next two weeks?')
+  await page.getByRole('button', { name: 'Ask' }).click()
+  const handled = page.getByTestId('ai-handled-by').first()
+  await expect(handled).toContainText('Stock Replenishment Agent')
+  await expect(handled).toContainText('Inventory Intelligence Agent')
+  await expect(handled).toContainText('Sales Intelligence Agent')
+  await expect(page.getByTestId('ai-answer').first()).toContainText('need ordering')
+  await expect(page.getByTestId('ai-figure-Items to order').first()).toHaveText(/^\d+$/)
+  const plansAfter = (await (await request.get('/api/v1/replenishment/plans', { headers: h })).json()).total
+  expect(plansAfter).toBe(plansBefore) // read-only: no plan was generated
+})

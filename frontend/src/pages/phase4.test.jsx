@@ -63,6 +63,31 @@ describe('AI assistant page', () => {
     expect(calls.find((c) => c.method === 'POST').body).toEqual({ question: 'Which items are low on stock?' })
   })
 
+  it('shows an answer from the Stock Replenishment Agent (R3) without breaking the page', async () => {
+    const user = userEvent.setup()
+    const agents = ['inventory', 'sales', 'replenishment']
+    const repl = {
+      ...RUN, agents, question: 'What should I restock?',
+      answer: {
+        ...RUN.answer, agents_used: agents, answer: '27 of 73 variants need ordering.',
+        key_figures: { 'Items to order': '27' },
+        agent_results: [...RUN.answer.agent_results,
+          { agent: 'replenishment', summary: '27 of 73 variants need ordering.', key_figures: { 'Items to order': '27' },
+            findings: [], recommendations: [], data: {} }],
+      },
+    }
+    mockApi({
+      'GET /auth/me': [200, USERS.manager], 'GET /ai/status': [200, STATUS], 'GET /ai/runs': [200, []],
+      'POST /ai/ask': [200, repl],
+    })
+    renderApp('/assistant', { as: 'manager' })
+    await user.type(await screen.findByLabelText('Your question'), 'What should I restock?')
+    await user.click(screen.getByRole('button', { name: 'Ask' }))
+    expect(await screen.findByTestId('ai-answer')).toHaveTextContent('27 of 73 variants need ordering')
+    expect(within(screen.getByTestId('ai-handled-by')).getByText('Stock Replenishment Agent')).toBeInTheDocument()
+    expect(screen.getByTestId('ai-figure-Items to order')).toHaveTextContent('27')
+  })
+
   it('shows usage-limit errors and fallback notes', async () => {
     const user = userEvent.setup()
     let n = 0

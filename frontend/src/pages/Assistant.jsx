@@ -1,4 +1,4 @@
-import { Bot, Boxes, ChevronDown, Lightbulb, Loader2, Send, ShieldCheck, TrendingUp, TriangleAlert } from 'lucide-react'
+import { Bot, Boxes, ChevronDown, Lightbulb, Loader2, PackagePlus, Send, ShieldCheck, TrendingUp, TriangleAlert } from 'lucide-react'
 import { useState } from 'react'
 import { Alert, Badge, Button, Card, PageHeader, Spinner } from '../components/ui.jsx'
 import { api } from '../lib/api.js'
@@ -9,6 +9,7 @@ export const AGENTS = {
   supervisor: { label: 'Retail Supervisor Agent', icon: Bot, color: 'slate' },
   inventory: { label: 'Inventory Intelligence Agent', icon: Boxes, color: 'blue' },
   sales: { label: 'Sales Intelligence Agent', icon: TrendingUp, color: 'brand' },
+  replenishment: { label: 'Stock Replenishment Agent', icon: PackagePlus, color: 'green' },
 }
 export const MODE = {
   deterministic: ['Built-in analysis', 'slate'],
