@@ -15,6 +15,7 @@ import ProductForm from './pages/ProductForm.jsx'
 import Products from './pages/Products.jsx'
 import Profile from './pages/Profile.jsx'
 import { PurchaseDetail, PurchaseList, PurchaseNew } from './pages/Purchases.jsx'
+import { PODetail, POForm } from './pages/PurchaseOrders.jsx'
 import Suppliers from './pages/Suppliers.jsx'
 import Settings from './pages/Settings.jsx'
 import Users from './pages/Users.jsx'
@@ -26,6 +27,7 @@ import Customers from './pages/Customers.jsx'
 const Dashboard = lazy(() => import('./pages/Dashboard.jsx'))
 const Reports = lazy(() => import('./pages/Reports.jsx'))
 const Assistant = lazy(() => import('./pages/Assistant.jsx'))
+const Replenishment = lazy(() => import('./pages/Replenishment.jsx'))
 
 export function RequireAuth({ children }) {
   const { user, loading } = useAuth()
@@ -81,6 +83,10 @@ export default function App() {
         <Route path="/purchases" element={guarded('/purchases', <PurchaseList />)} />
         <Route path="/purchases/new" element={guarded(null, <PurchaseNew />)} />
         <Route path="/purchases/:id" element={guarded(null, <PurchaseDetail />)} />
+        <Route path="/purchases/orders/new" element={guarded(null, <POForm />)} />
+        <Route path="/purchases/orders/:id" element={guarded(null, <PODetail />)} />
+        <Route path="/purchases/orders/:id/edit" element={guarded(null, <POForm />)} />
+        <Route path="/replenishment" element={guarded('/replenishment', <Replenishment />)} />
         <Route path="/pos" element={guarded('/pos', <POS />)} />
         <Route path="/sales" element={guarded('/sales', <SaleList />)} />
         <Route path="/sales/:id" element={guarded(null, <SaleDetail />)} />

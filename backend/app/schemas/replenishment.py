@@ -186,6 +186,20 @@ class SupplierPriceOut(ORM):
     recorded_at: datetime
     superseded_at: datetime | None
     recorded_by: int | None
+    target_label: str = ""  # display only: "Product size · colour (SKU)" or "Product (whole product, style)"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _target_label(cls, obj):
+        if isinstance(obj, dict):
+            return obj
+        data = {f: getattr(obj, f) for f in cls.model_fields if f != "target_label"}
+        v, p = getattr(obj, "variant", None), getattr(obj, "product", None)
+        if v is not None:
+            data["target_label"] = f"{v.product.name} {v.size} · {v.color} ({v.sku})"
+        elif p is not None:
+            data["target_label"] = f"{p.name} (whole product, {p.style_code})"
+        return data
 
 
 # ---------- Purchase orders ----------

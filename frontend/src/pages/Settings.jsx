@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Alert, Button, Card, Input, PageHeader, Spinner } from '../components/ui.jsx'
+import { Alert, Button, Card, Input, PageHeader, Select, Spinner } from '../components/ui.jsx'
 import { api } from '../lib/api.js'
 import { useApi } from '../lib/useApi.js'
 
@@ -26,6 +26,7 @@ export function validateSettings(f) {
 
 export default function Settings() {
   const { data, error, loading } = useApi('/settings')
+  const states = useApi('/replenishment/states')
   const [f, setF] = useState(null)
   const [errors, setErrors] = useState({})
   const [msg, setMsg] = useState(null)
@@ -75,6 +76,13 @@ export default function Settings() {
               <Input label="GSTIN" value={f.gstin} error={errors.gstin} onChange={set('gstin')} hint="Printed on invoices" />
             </div>
             <Input label="Invoice prefix" value={f.invoice_prefix} error={errors.invoice_prefix} onChange={set('invoice_prefix')} hint="Invoices are numbered PREFIX/FY/000001" />
+            <Select
+              label="Store state"
+              value={f.state_code ?? ''}
+              onChange={set('state_code')}
+              options={[{ value: '', label: states.loading ? 'Loading…' : 'Not set' }, ...(states.data ?? []).map((s) => ({ value: s.code, label: s.name }))]}
+            />
+            <p className="-mt-3 text-xs text-slate-500">Used by replenishment to apply only festivals relevant to this state. Not set: only all-India entries apply.</p>
             <Input label="UPI ID (for payment QR)" value={f.upi_id ?? ''} error={errors.upi_id} onChange={set('upi_id')} hint="Shown as a QR at checkout. The cashier still confirms each payment in the UPI app." />
           </div>
         </Card>

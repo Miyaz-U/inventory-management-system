@@ -384,6 +384,8 @@ class SupplierPrice(TimestampMixin, Base):
     recorded_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
 
     supplier: Mapped[Supplier] = relationship()
+    product: Mapped[Product | None] = relationship()  # read-only convenience for display labels
+    variant: Mapped[ProductVariant | None] = relationship()
 
 
 class FestivalEvent(TimestampMixin, Base):

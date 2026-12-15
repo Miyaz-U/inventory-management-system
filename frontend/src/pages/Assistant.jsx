@@ -18,6 +18,7 @@ export const MODE = {
 }
 const SUGGESTIONS = [
   'Which items are low on stock?',
+  'What should I reorder before the next festival?',
   'What were the best sellers this week?',
   'How is the store doing this month?',
   'Show dead stock with no sales in 60 days',
@@ -187,7 +188,7 @@ export default function Assistant() {
   const s = status.data
   return (
     <>
-      <PageHeader title="AI assistant" subtitle="Ask about stock and sales. Three agents answer from live store data (read-only)." />
+      <PageHeader title="AI assistant" subtitle="Ask about stock, sales and what to reorder. Four agents answer from live store data (read-only): a supervisor routes your question to the Inventory, Sales and Stock Replenishment agents." />
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
           <Card>
@@ -218,7 +219,7 @@ export default function Assistant() {
             <Card>
               <div role="status" className="flex flex-wrap items-center gap-3 text-sm text-slate-600">
                 <Loader2 className="size-5 animate-spin text-brand-600" aria-hidden />
-                <span>Retail Supervisor is routing your question to the Inventory and/or Sales agents…</span>
+                <span>Retail Supervisor is routing your question to the Inventory, Sales and/or Stock Replenishment agents…</span>
               </div>
             </Card>
           )}
@@ -239,7 +240,8 @@ export default function Assistant() {
                   <Badge color={s.mode === 'llm' ? 'green' : 'slate'}>{s.mode === 'llm' ? `AI model (${s.provider})` : 'Built-in analysis (no AI model)'}</Badge>
                 </p>
                 {s.mode !== 'llm' && <p className="text-xs text-slate-500">{s.note || 'No AI provider is configured, so answers use built-in analysis — no paid API calls.'}</p>}
-                <ul className="space-y-1">
+                <p className="text-xs font-medium text-slate-600">4 agents</p>
+                <ul className="space-y-1" aria-label="Agents">
                   {Object.entries(AGENTS).map(([k, A]) => <li key={k} className="flex items-center gap-2"><A.icon className="size-4 text-slate-500" aria-hidden />{A.label}</li>)}
                 </ul>
                 <div className="rounded-lg bg-slate-50 p-3 text-xs text-slate-600" data-testid="ai-usage">

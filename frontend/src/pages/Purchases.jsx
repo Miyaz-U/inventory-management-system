@@ -1,6 +1,7 @@
 import { Plus, Trash2 } from 'lucide-react'
 import { useState } from 'react'
-import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { NewPOButton, POList } from './PurchaseOrders.jsx'
 import { Pagination, SearchBox, Table, Td, VariantPicker, variantLabel } from '../components/widgets.jsx'
 import { Alert, Button, Card, EmptyState, Input, PageHeader, Select, Spinner } from '../components/ui.jsx'
 import { api } from '../lib/api.js'
@@ -8,13 +9,37 @@ import { formatDate, formatINR, formatNumber, toNumber } from '../lib/format.js'
 import { qs, useListParams } from '../lib/hooks.js'
 import { useApi } from '../lib/useApi.js'
 
+const PURCHASE_TABS = [['purchases', 'Purchases'], ['orders', 'Purchase orders']]
+
+/** Purchases page: direct purchase records (unchanged) and, in a separate tab, purchase orders. */
 export function PurchaseList() {
-  const lp = useListParams()
+  const [params, setParams] = useSearchParams()
   const navigate = useNavigate()
+  const tab = params.get('tab') === 'orders' ? 'orders' : 'purchases'
+  return (
+    <>
+      <PageHeader
+        title="Purchases"
+        subtitle={tab === 'orders' ? 'Orders placed with suppliers: draft → approval → receiving' : 'Goods received from suppliers'}
+        actions={tab === 'orders' ? <NewPOButton /> : <Button onClick={() => navigate('/purchases/new')}><Plus className="size-4" aria-hidden /> New purchase</Button>}
+      />
+      <div role="tablist" aria-label="Purchases sections" className="mb-4 flex gap-1 border-b border-slate-200">
+        {PURCHASE_TABS.map(([k, label]) => (
+          <button key={k} role="tab" aria-selected={tab === k} onClick={() => setParams(k === 'orders' ? { tab: 'orders' } : {})} className={`whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium ${tab === k ? 'border-brand-600 text-brand-700' : 'border-transparent text-slate-500 hover:text-slate-800'}`}>
+            {label}
+          </button>
+        ))}
+      </div>
+      {tab === 'orders' ? <POList /> : <DirectPurchases />}
+    </>
+  )
+}
+
+function DirectPurchases() {
+  const lp = useListParams()
   const { data, error, loading } = useApi(`/purchases${qs({ q: lp.get('q'), page: lp.page, page_size: 25 })}`)
   return (
     <>
-      <PageHeader title="Purchases" subtitle="Goods received from suppliers" actions={<Button onClick={() => navigate('/purchases/new')}><Plus className="size-4" aria-hidden /> New purchase</Button>} />
       <Card>
         <div className="mb-4"><SearchBox value={lp.get('q')} onChange={(q) => lp.set({ q })} placeholder="Number, supplier or invoice" label="Search purchases" /></div>
         {error ? <Alert>{error}</Alert> : loading && !data ? <Spinner /> : (

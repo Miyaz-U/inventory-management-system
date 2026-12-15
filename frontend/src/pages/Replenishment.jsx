@@ -1,0 +1,1068 @@
+import { CalendarDays, ChevronDown, ChevronRight, PackagePlus, RefreshCw, Settings2, TrendingDown, Warehouse } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
+import { Alert, Badge, Button, Card, EmptyState, Input, Modal, PageHeader, Select, Spinner, StatCard } from '../components/ui.jsx'
+import { Table, Td } from '../components/widgets.jsx'
+import { api } from '../lib/api.js'
+import { formatDate, formatDateTime, formatINR, formatNumber } from '../lib/format.js'
+import {
+  DATA_LABEL,
+  FESTIVAL_SOURCE,
+  PRICE_SOURCE,
+  PRIORITY,
+  REC_STATUS,
+  SETTING_GROUPS,
+  SOURCE,
+  num,
+  validateFestival,
+  validateSettings,
+} from '../lib/replenishment.js'
+import { useApi } from '../lib/useApi.js'
+
+const TABS = [
+  ['plan', 'Replenishment plan'],
+  ['falling', 'Falling demand'],
+  ['excess', 'Excess & dead stock'],
+  ['calendar', 'Festival calendar'],
+  ['settings', 'Planning settings'],
+  ['check', 'Forecast check'],
+]
+
+const day = (iso) => (iso ? formatDate(iso, { day: '2-digit', month: 'short', year: 'numeric' }) : '—')
+const qty = (v) => (v === null || v === undefined ? '—' : formatNumber(Number(Number(v).toFixed(2))))
+const dec = (v, d = 3) => (v === null || v === undefined ? '—' : Number(v).toFixed(d))
+
+/** A small badge saying what kind of information a figure is (calculated, actual, configured, simulated, default). */
+export function SourceBadge({ kind }) {
+  const s = SOURCE[kind]
+  if (!s) return null
+  return (
+    <span title={s[2]}>
+      <Badge color={s[1]}>{s[0]}</Badge>
+    </span>
+  )
+}
+
+function DataBanner({ data }) {
+  const d = DATA_LABEL[data]
+  if (!d) return null
+  return (
+    <div className={`flex flex-wrap items-center gap-2 rounded-lg px-3 py-2 text-sm ${data === 'actual' ? 'bg-emerald-50 text-emerald-800' : data === 'simulated' ? 'bg-red-50 text-red-800' : 'bg-amber-50 text-amber-900'}`} data-testid="data-label">
+      <Badge color={d[1]}>{d[0]}</Badge>
+      {d[2] && <span>{d[2]}</span>}
+    </div>
+  )
+}
+
+function Legend() {
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500" aria-label="Source legend">
+      <span>Labels:</span>
+      {Object.keys(SOURCE).map((k) => (
+        <span key={k} className="inline-flex items-center gap-1">
+          <SourceBadge kind={k} /> <span className="hidden sm:inline">{SOURCE[k][2]}</span>
+        </span>
+      ))}
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------- page
+
+export default function Replenishment() {
+  const [params, setParams] = useSearchParams()
+  const tab = TABS.some(([k]) => k === params.get('tab')) ? params.get('tab') : 'plan'
+  const plan = usePlan()
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="Replenishment"
+        subtitle="Deterministic order suggestions from sales, stock, incoming purchase orders, festivals and supplier prices. Nothing is ordered until you approve it."
+      />
+      <div role="tablist" aria-label="Replenishment sections" className="-mx-1 flex gap-1 overflow-x-auto border-b border-slate-200 px-1">
+        {TABS.map(([k, label]) => (
+          <button
+            key={k}
+            role="tab"
+            aria-selected={tab === k}
+            onClick={() => setParams(k === 'plan' ? {} : { tab: k })}
+            className={`whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium ${tab === k ? 'border-brand-600 text-brand-700' : 'border-transparent text-slate-500 hover:text-slate-800'}`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {tab === 'plan' && <PlanTab {...plan} />}
+      {tab === 'falling' && <IndicatorTab {...plan} kind="falling" />}
+      {tab === 'excess' && <IndicatorTab {...plan} kind="excess" />}
+      {tab === 'calendar' && <CalendarTab />}
+      {tab === 'settings' && <SettingsTab />}
+      {tab === 'check' && <ForecastCheck />}
+    </div>
+  )
+}
+
+/** Latest saved plan (with recommendations) plus on-demand generation. */
+function usePlan() {
+  const [state, setState] = useState({ plan: null, loading: true, error: '' })
+  const load = useCallback(async () => {
+    setState((s) => ({ ...s, loading: true, error: '' }))
+    try {
+      const list = await api('/replenishment/plans?page=1&page_size=1')
+      const id = list.items?.[0]?.id
+      const plan = id ? await api(`/replenishment/plans/${id}`) : null
+      setState({ plan, loading: false, error: '' })
+    } catch (e) {
+      setState({ plan: null, loading: false, error: e.message })
+    }
+  }, [])
+  useEffect(() => {
+    load()
+  }, [load])
+  const [generating, setGenerating] = useState(false)
+  const [notice, setNotice] = useState('')
+  const generate = async () => {
+    setGenerating(true)
+    setNotice('')
+    try {
+      const r = await api('/replenishment/plans', { method: 'POST' })
+      setState({ plan: r.plan, loading: false, error: '' })
+      setNotice(r.created ? 'New plan generated.' : 'Nothing has changed since the last plan today: showing the existing plan.')
+    } catch (e) {
+      setState((s) => ({ ...s, error: e.message }))
+    } finally {
+      setGenerating(false)
+    }
+  }
+  return { ...state, reload: load, generate, generating, notice, setNotice }
+}
+
+function PlanToolbar({ plan, generate, generating }) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <p className="text-sm text-slate-500">
+        {plan ? (
+          <>
+            Plan #{plan.id} · calculated as of <strong className="text-slate-700">{formatDateTime(plan.as_of)}</strong>
+          </>
+        ) : (
+          'No plan generated yet.'
+        )}
+      </p>
+      <Button onClick={generate} loading={generating}>
+        <RefreshCw className="size-4" aria-hidden /> Generate plan
+      </Button>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------- plan tab
+
+function PlanTab({ plan, loading, error, generate, generating, notice, setNotice, reload }) {
+  const [priority, setPriority] = useState('')
+  const [open, setOpen] = useState(null)
+  const [drafts, setDrafts] = useState(null)
+  const [actionError, setActionError] = useState('')
+  const [making, setMaking] = useState(false)
+  const recs = useMemo(() => {
+    const order = { critical: 0, high: 1, medium: 2, low: 3, none: 4 }
+    return [...(plan?.recommendations ?? [])]
+      .filter((r) => !priority || r.priority === priority)
+      .sort((a, b) => order[a.priority] - order[b.priority] || a.data.sku.localeCompare(b.data.sku))
+  }, [plan, priority])
+
+  if (loading) return <Spinner />
+  const s = plan?.summary
+  const approved = plan?.recommendations?.filter((r) => r.status === 'approved').length ?? 0
+
+  const makeDrafts = async () => {
+    setMaking(true)
+    setActionError('')
+    try {
+      const r = await api(`/replenishment/plans/${plan.id}/draft-orders`, { method: 'POST' })
+      setDrafts(r.purchase_order_ids)
+      await reload()
+    } catch (e) {
+      setActionError(e.details?.code === 'superseded_plan' ? `${e.message} Generate or reload the plan.` : e.message)
+    } finally {
+      setMaking(false)
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <PlanToolbar plan={plan} generate={generate} generating={generating} />
+      {error && <Alert>{error}</Alert>}
+      {notice && (
+        <Alert type="success" onClose={() => setNotice('')}>
+          {notice}
+        </Alert>
+      )}
+      {!plan ? (
+        <Card>
+          <EmptyState>Generate a plan to see what to reorder, when, from which supplier and why.</EmptyState>
+        </Card>
+      ) : (
+        <>
+          <DataBanner data={s.data} />
+          <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+            <StatCard label="Variants analysed" value={formatNumber(s.variants_analysed)} icon={Warehouse} />
+            <StatCard label="To reorder" value={formatNumber(s.recommendations)} icon={PackagePlus} tone="green" />
+            <StatCard label="Critical / high" value={`${s.by_priority.critical} / ${s.by_priority.high}`} sub="Order-by date passed or close" icon={CalendarDays} tone="amber" />
+            <StatCard label="No forecast" value={formatNumber(s.no_forecast.length)} sub="Not enough history" icon={TrendingDown} tone="blue" />
+          </div>
+          <Legend />
+          <Card
+            title="Recommendations"
+            action={
+              <div className="flex items-end gap-2">
+                <div className="w-40">
+                  <Select
+                    label="Priority"
+                    value={priority}
+                    onChange={(e) => setPriority(e.target.value)}
+                    options={[{ value: '', label: 'All' }, ...['critical', 'high', 'medium', 'low'].map((p) => ({ value: p, label: PRIORITY[p][0] }))]}
+                  />
+                </div>
+              </div>
+            }
+          >
+            {actionError && (
+              <div className="mb-3">
+                <Alert onClose={() => setActionError('')}>{actionError}</Alert>
+              </div>
+            )}
+            {drafts && (
+              <div className="mb-3">
+                <Alert type="success" onClose={() => setDrafts(null)}>
+                  {drafts.length ? (
+                    <>
+                      Draft purchase orders created:{' '}
+                      {drafts.map((id, i) => (
+                        <span key={id}>
+                          {i > 0 && ', '}
+                          <Link className="font-medium underline" to={`/purchases/orders/${id}`}>
+                            PO #{id}
+                          </Link>
+                        </span>
+                      ))}
+                      . Review, submit and approve them in Purchases → Purchase orders.
+                    </>
+                  ) : (
+                    'No new draft orders: approved items already have draft orders.'
+                  )}
+                </Alert>
+              </div>
+            )}
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-sm text-slate-600">
+              <span>
+                {approved} approved · approve items, then create draft purchase orders (one per supplier). Stock changes only when goods are received.
+              </span>
+              <Button variant="secondary" onClick={makeDrafts} loading={making} disabled={!approved}>
+                Create draft purchase orders
+              </Button>
+            </div>
+            <Table
+              head={['', 'Item', 'Priority', { label: 'Quantity', right: true }, 'Supplier', 'Order by', 'Stock-out', 'Support', 'Status']}
+              empty={!recs.length && <EmptyState>No recommendations{priority ? ' at this priority' : ''}.</EmptyState>}
+            >
+              {recs.map((r) => (
+                <RecRows key={r.id} rec={r} open={open === r.id} onToggle={() => setOpen(open === r.id ? null : r.id)} onChanged={reload} onError={setActionError} />
+              ))}
+            </Table>
+          </Card>
+          {s.no_forecast.length > 0 && (
+            <Card title="Not enough history to forecast">
+              <p className="mb-2 text-sm text-slate-500">These variants get no quantity: nothing is guessed.</p>
+              <ul className="space-y-1 text-sm">
+                {s.no_forecast.map((n) => (
+                  <li key={n.variant_id}>
+                    <span className="font-mono text-xs">{n.sku}</span> — {n.reason}
+                  </li>
+                ))}
+              </ul>
+            </Card>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
+
+function RecRows({ rec, open, onToggle, onChanged, onError }) {
+  const d = rec.data
+  const sup = d.suppliers?.suppliers?.find((x) => x.supplier_id === (rec.supplier_id ?? d.suppliers?.recommended))
+  const [p, pc] = PRIORITY[rec.priority] ?? PRIORITY.none
+  const [st, sc] = REC_STATUS[rec.status] ?? [rec.status, 'slate']
+  return (
+    <>
+      <tr className="hover:bg-slate-50">
+        <Td>
+          <button onClick={onToggle} aria-expanded={open} aria-label={`${open ? 'Hide' : 'Show'} details for ${d.sku}`} className="rounded p-1 text-slate-500 hover:bg-slate-100">
+            {open ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}
+          </button>
+        </Td>
+        <Td>
+          <div className="font-medium text-slate-900">{d.label}</div>
+          <div className="font-mono text-xs text-slate-500">{d.sku}</div>
+        </Td>
+        <Td>
+          <Badge color={pc}>{p}</Badge>
+          {d.overdue && <span className="ml-1 text-xs text-red-600">overdue</span>}
+        </Td>
+        <Td right>{qty(rec.recommended_qty)}</Td>
+        <Td>{sup ? sup.supplier_name : <span className="text-amber-700">No eligible supplier</span>}</Td>
+        <Td className="whitespace-nowrap">{day(d.order_by)}</Td>
+        <Td className="whitespace-nowrap">{day(d.stock_out?.stock_out_date)}</Td>
+        <Td className="capitalize">{d.support?.level ?? '—'}</Td>
+        <Td>
+          <Badge color={sc}>{st}</Badge>
+          {rec.moq_decision && <div className="text-xs text-slate-500">MOQ {rec.moq_decision}</div>}
+        </Td>
+      </tr>
+      {open && (
+        <tr>
+          <td colSpan={9} className="bg-slate-50/60 px-2 py-4 sm:px-4">
+            <Evidence data={d} />
+            <RecActions rec={rec} onChanged={onChanged} onError={onError} />
+          </td>
+        </tr>
+      )}
+    </>
+  )
+}
+
+// ---------------------------------------------------------------- evidence
+
+function Row({ label, value, kind, note }) {
+  return (
+    <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 py-1">
+      <dt className="text-slate-600">{label}</dt>
+      <dd className="flex items-center gap-2 text-right tabular-nums text-slate-900">
+        {value}
+        {kind && <SourceBadge kind={kind} />}
+      </dd>
+      {note && <p className="w-full text-xs text-slate-500">{note}</p>}
+    </div>
+  )
+}
+
+function Box({ title, children }) {
+  return (
+    <section className="rounded-lg bg-white p-4 ring-1 ring-slate-200">
+      <h3 className="mb-2 text-sm font-semibold text-slate-800">{title}</h3>
+      <dl className="divide-y divide-slate-100 text-sm">{children}</dl>
+    </section>
+  )
+}
+
+/** Seasonal evidence: status, valid months, history length, windows used, limits reached, missing months. */
+export function seasonalNote(se) {
+  if (!se) return null
+  const parts = [se.status, se.valid_months?.length ? `valid months ${se.valid_months.join(', ')}` : null, `history ${se.years_of_history ?? '—'}`, `${se.windows_used ?? 0} historical window(s)`]
+  if (se.limited?.length) parts.push(`reached the configured limit in ${se.limited.length} month(s)`)
+  if (se.missing_months?.length) parts.push(`missing or incomplete: ${se.missing_months.map((m) => String(m).split(':')[0]).join(', ')}`)
+  return parts.filter(Boolean).join(' · ')
+}
+
+export function Evidence({ data }) {
+  const f = data.figures ?? {}
+  const dk = data.labels?.data === 'simulated' ? 'simulated' : 'actual'
+  if (!data.has_forecast) {
+    return <Alert>{(data.notes ?? []).join(' ') || 'No forecast: not enough history.'}</Alert>
+  }
+  return (
+    <div className="space-y-4" data-testid="evidence">
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Box title="Why this quantity">
+          <Row label={`Demand ${day(f.window_start)} – ${day(f.window_end)} (${qty(f.window_days)} days)`} value={qty(f.window_demand)} kind="calculated" note={f.window_reasons?.length ? f.window_reasons.join('; ') : null} />
+          <Row label="+ Safety stock" value={qty(f.safety_stock)} kind="calculated" />
+          <Row label="− On hand" value={qty(f.on_hand)} kind={dk} />
+          <Row
+            label="− Incoming (approved purchase orders only)"
+            value={qty(f.incoming)}
+            kind={dk}
+            note={f.incoming_orders?.length ? f.incoming_orders.map((o) => `PO #${o.order_id}: ${qty(o.quantity)} due ${day(o.expected_date)}`).join(' · ') : 'No approved orders still due.'}
+          />
+          <Row label="= Required" value={qty(f.required_qty)} kind="calculated" />
+          <Row label="Recommended (rounded up; pack / MOQ per supplier below)" value={<strong>{qty(f.recommended_qty)}</strong>} kind="calculated" />
+          <Row label="Sold today / still expected today" value={`${qty(f.today_sold)} / ${qty(f.today_demand_remaining)}`} note="Today's sales are already out of stock on hand, so only the remaining part of today's demand is added." />
+        </Box>
+        <Box title="Demand rate">
+          {['recent', 'long'].map((k) => {
+            const w = data.rate?.[k]
+            return w ? (
+              <Row key={k} label={`${k === 'recent' ? 'Recent' : 'Long'} window ${day(w.start)} – ${day(w.end)}`} value={`${dec(w.rate_adjusted)} / day`} kind={dk} note={`${qty(w.units)} units over ${qty(w.days_in_stock)} in-stock days${w.note ? ` · ${w.note}` : ''}`} />
+            ) : null
+          })}
+          <Row label="Blended base rate (r)" value={`${dec(data.rate?.r)} / day`} kind="calculated" note={data.rate?.note} />
+          <Row label="Trend factor (t)" value={dec(data.trend?.t)} kind="calculated" note={[data.trend?.limited && 'reached the configured limit', data.trend?.note].filter(Boolean).join(' · ') || null} />
+          <Row
+            label="Seasonal factor (this month)"
+            value={dec(f.si_current_month)}
+            kind="calculated"
+            note={seasonalNote(data.seasonal)}
+          />
+        </Box>
+        <Box title="Timing">
+          <Row label="Projected stock-out" value={day(data.stock_out?.stock_out_date)} kind="calculated" />
+          <Row label="Must arrive by" value={day(data.required_arrival)} kind="calculated" />
+          <Row label={`Order by (lead time ${data.lead_time_days ?? '—'} days)`} value={day(data.order_by)} kind={data.lead_time_source === 'default' ? 'default' : 'calculated'} />
+          {data.stock_out?.late_deliveries?.length > 0 && <Row label="Incoming orders arriving after the stock-out" value={data.stock_out.late_deliveries.length} />}
+          {num(data.lost_sales_value) > 0 && <Row label="Sales at risk if not ordered" value={formatINR(data.lost_sales_value)} kind="calculated" />}
+        </Box>
+        <Box title="Uncertainty">
+          <Row label="Evidence strength" value={<span className="capitalize">{data.support?.level}</span>} kind="calculated" />
+          <ul className="list-disc space-y-0.5 py-1 pl-5 text-xs text-slate-600">
+            {(data.support?.reasons ?? []).map((r) => (
+              <li key={r}>{r}</li>
+            ))}
+            {(data.notes ?? []).map((r) => (
+              <li key={r}>{r}</li>
+            ))}
+          </ul>
+        </Box>
+      </div>
+      <Festivals list={data.festivals} />
+      <SupplierComparison s={data.suppliers} />
+      {data.spike_evidence?.length > 0 && (
+        <details className="rounded-lg bg-white p-4 text-sm ring-1 ring-slate-200">
+          <summary className="cursor-pointer font-semibold text-slate-800">Unusual sales days ({data.spike_evidence.length})</summary>
+          <p className="my-2 text-xs text-slate-500">Classified using only what was known on each day; frozen afterwards. Capped days count at the cap level.</p>
+          <Table head={['Day', 'Class', { label: 'Sold', right: true }, { label: 'Cap', right: true }, { label: 'Counted', right: true }, 'Note']}>
+            {data.spike_evidence.map((e) => (
+              <tr key={e.day}>
+                <Td>{day(e.day)}</Td>
+                <Td>{e.class}</Td>
+                <Td right>{qty(e.gross)}</Td>
+                <Td right>{qty(e.cap_level)}</Td>
+                <Td right>{qty(e.adjusted)}</Td>
+                <Td className="text-xs text-slate-500">{e.excluded ? 'festival day, excluded' : e.frozen ? 'frozen' : ''}</Td>
+              </tr>
+            ))}
+          </Table>
+        </details>
+      )}
+    </div>
+  )
+}
+
+function Festivals({ list }) {
+  if (!list?.length) return <p className="text-xs text-slate-500">No festival or promotion in the planning window.</p>
+  return (
+    <Box title="Festivals and promotions in the window">
+      {list.map((x) => (
+        <Row key={`${x.lineage_id}-${x.festival}`} label={x.festival} value={`× ${dec(x.u, 2)}`} kind={x.simulated ? 'simulated' : FESTIVAL_SOURCE(x.source)} note={`${x.source}${x.evidence ? ` · ${typeof x.evidence === 'string' ? x.evidence : JSON.stringify(x.evidence)}` : ''}`} />
+      ))}
+    </Box>
+  )
+}
+
+export function SupplierComparison({ s }) {
+  if (!s) return null
+  const rows = s.suppliers ?? []
+  return (
+    <section className="rounded-lg bg-white p-4 ring-1 ring-slate-200" data-testid="supplier-comparison">
+      <h3 className="mb-1 text-sm font-semibold text-slate-800">Supplier comparison</h3>
+      <p className="mb-3 text-xs text-slate-500">
+        Lowest eligible unit price is recommended. Needed by {day(s.required_date)}. {s.total_cost_note}
+        {s.historical_label ? ` · ${s.historical_label}` : ''}
+      </p>
+      {s.no_supplier_reason && <Alert>{s.no_supplier_reason}</Alert>}
+      {s.arrives_late && rows.length > 0 && <p className="mb-2 text-xs font-medium text-amber-700">No eligible supplier can deliver before the projected stock-out.</p>}
+      {rows.length > 0 && (
+        <Table head={['Supplier', { label: 'Unit price', right: true }, 'Price source', 'Lead time', 'Delivery', { label: 'Qty', right: true }, 'MOQ', { label: 'Goods', right: true }, { label: 'Total', right: true }]}>
+          {rows.map((r) => (
+            <tr key={r.supplier_id} className={r.eligible ? '' : 'text-slate-400'}>
+              <Td>
+                <div className="font-medium">{r.supplier_name}</div>
+                <div className="flex flex-wrap gap-1">
+                  {s.recommended === r.supplier_id && <Badge color="green">Recommended</Badge>}
+                  {s.lowest_price === r.supplier_id && <Badge color="brand">Lowest price</Badge>}
+                  {s.lowest_feasible === r.supplier_id && <Badge color="blue">Lowest that arrives in time</Badge>}
+                  {!r.eligible && <Badge color="red">Not eligible</Badge>}
+                </div>
+                {r.exclusion_reasons?.length > 0 && <div className="text-xs text-red-600">{r.exclusion_reasons.join('; ')}</div>}
+              </Td>
+              <Td right>{r.used ? formatINR(r.used.unit_price) : '—'}</Td>
+              <Td className="text-xs">
+                {r.used ? (
+                  <>
+                    {PRICE_SOURCE[r.used.source] ?? r.used.source} · {day(r.used.date)}
+                    {r.used.age_days !== undefined && r.used.age_days !== null ? ` (${r.used.age_days} days old)` : ''}
+                    {r.price_list && r.purchase_history && r.used.source !== 'purchase_history' && (
+                      <div className="text-slate-500">Last paid {formatINR(r.purchase_history.unit_price)} on {day(r.purchase_history.date)}</div>
+                    )}
+                  </>
+                ) : (
+                  'No valid price'
+                )}
+              </Td>
+              <Td className="text-xs">
+                {r.lead_time_days ?? '—'} days {r.lead_time_source === 'default' && <SourceBadge kind="default" />}
+                <div className="text-slate-500">{r.on_time?.note}</div>
+              </Td>
+              <Td className="whitespace-nowrap text-xs">
+                {day(r.arrival_date)}
+                <div className={r.feasibility === 'can meet date' ? 'text-emerald-700' : 'text-amber-700'}>{r.feasibility}</div>
+              </Td>
+              <Td right>{qty(r.quantity)}</Td>
+              <Td className="text-xs">{r.moq ? `Min ${qty(r.moq.min_order_qty)}: +${qty(r.moq.extra_units)} units, +${formatINR(r.moq.extra_cost)}` : '—'}</Td>
+              <Td right>{r.goods_cost ? formatINR(r.goods_cost) : '—'}</Td>
+              <Td right>
+                {r.total_cost ? formatINR(r.total_cost) : '—'}
+                {r.order_charge === null && r.eligible && <div className="text-xs text-slate-500">order charge unknown</div>}
+              </Td>
+            </tr>
+          ))}
+        </Table>
+      )}
+      {s.tie_notes?.length > 0 && <p className="mt-2 text-xs text-slate-500">Tie-break: {s.tie_notes.join('; ')}</p>}
+    </section>
+  )
+}
+
+// ---------------------------------------------------------------- actions
+
+function RecActions({ rec, onChanged, onError }) {
+  const rows = (rec.data.suppliers?.suppliers ?? []).filter((r) => r.eligible)
+  const [mode, setMode] = useState(null)
+  const [supplier, setSupplier] = useState(String(rec.data.suppliers?.recommended ?? rows[0]?.supplier_id ?? ''))
+  const [reason, setReason] = useState('')
+  const [err, setErr] = useState('')
+  const [busy, setBusy] = useState(false)
+  const chosen = rows.find((r) => String(r.supplier_id) === supplier)
+  if (rec.status !== 'open' && rec.status !== 'approved') return null
+
+  const send = async (path, body) => {
+    setBusy(true)
+    setErr('')
+    try {
+      await api(`/replenishment/recommendations/${rec.id}/${path}`, { method: 'POST', body })
+      setMode(null)
+      await onChanged()
+    } catch (e) {
+      if (e.details?.code === 'superseded_plan') onError(e.message)
+      setErr(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const approve = (accept_moq) => send('approve', { supplier_id: Number(supplier), accept_moq, reason })
+  const dismiss = () => {
+    if (!reason.trim()) return setErr('Enter a reason for dismissing.')
+    send('dismiss', { reason: reason.trim() })
+  }
+
+  return (
+    <div className="mt-4 flex flex-wrap gap-2">
+      {rec.status === 'open' && (
+        <Button onClick={() => setMode('approve')} disabled={!rows.length}>
+          Approve…
+        </Button>
+      )}
+      <Button variant="secondary" onClick={() => setMode('dismiss')}>
+        Dismiss…
+      </Button>
+      <Modal open={mode === 'approve'} title={`Approve ${rec.data.sku}`} onClose={() => setMode(null)}>
+        <div className="space-y-4">
+          <p className="text-sm text-slate-600">Approving records your decision only. Stock and purchases change when a purchase order is created, approved and received.</p>
+          <Select
+            label="Supplier"
+            value={supplier}
+            onChange={(e) => setSupplier(e.target.value)}
+            options={rows.map((r) => ({ value: String(r.supplier_id), label: `${r.supplier_name} — ${formatINR(r.used.unit_price)} · ${qty(r.quantity)} units · ${r.feasibility}` }))}
+          />
+          {chosen?.moq && (
+            <div className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900" role="note">
+              Minimum order is {qty(chosen.moq.min_order_qty)}: ordering {qty(chosen.moq.adjusted_qty)} means {qty(chosen.moq.extra_units)} extra units costing{' '}
+              {formatINR(chosen.moq.extra_cost)} more. Decide whether to proceed.
+            </div>
+          )}
+          <Input label="Note (optional)" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={300} />
+          {err && <Alert>{err}</Alert>}
+          <div className="flex flex-wrap justify-end gap-2">
+            {chosen?.moq ? (
+              <>
+                <Button variant="secondary" onClick={() => approve(false)} loading={busy}>
+                  Decline minimum order
+                </Button>
+                <Button onClick={() => approve(true)} loading={busy}>
+                  Accept {qty(chosen.moq.adjusted_qty)} units
+                </Button>
+              </>
+            ) : (
+              <Button onClick={() => approve(undefined)} loading={busy}>
+                Approve {qty(chosen?.quantity)} units
+              </Button>
+            )}
+          </div>
+        </div>
+      </Modal>
+      <Modal open={mode === 'dismiss'} title={`Dismiss ${rec.data.sku}`} onClose={() => setMode(null)}>
+        <div className="space-y-4">
+          <Input label="Reason" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={300} required />
+          {err && <Alert>{err}</Alert>}
+          <div className="flex justify-end">
+            <Button variant="danger" onClick={dismiss} loading={busy}>
+              Dismiss recommendation
+            </Button>
+          </div>
+        </div>
+      </Modal>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------- indicators
+
+function IndicatorTab({ plan, loading, error, generate, generating, kind }) {
+  if (loading) return <Spinner />
+  const s = plan?.summary
+  const recs = Object.fromEntries((plan?.recommendations ?? []).map((r) => [r.variant_id, r]))
+  return (
+    <div className="space-y-4">
+      <PlanToolbar plan={plan} generate={generate} generating={generating} />
+      {error && <Alert>{error}</Alert>}
+      {!plan ? (
+        <Card>
+          <EmptyState>Generate a plan first.</EmptyState>
+        </Card>
+      ) : (
+        <>
+          <DataBanner data={s.data} />
+          {kind === 'falling' ? (
+            <Card title="Falling demand">
+              <p className="mb-3 text-sm text-slate-500">
+                Recent 28-day sales rate compared with the 28 days before it, using in-stock days only. Independent of stock levels: a falling item may still need a small order.
+              </p>
+              <Table head={['Item', { label: 'Trend (recent ÷ previous)', right: true }, { label: 'Threshold', right: true }, 'Evidence', 'Suggested action']} empty={!s.falling_demand.length && <EmptyState>No variants show falling demand.</EmptyState>}>
+                {s.falling_demand.map((x) => (
+                  <tr key={x.variant_id}>
+                    <Td>
+                      <div className="font-medium">{x.label}</div>
+                      <div className="font-mono text-xs text-slate-500">{x.sku}</div>
+                    </Td>
+                    <Td right>{dec(x.t_raw)}</Td>
+                    <Td right>{dec(x.threshold, 2)}</Td>
+                    <Td className="text-xs">
+                      {x.evidence?.recent && `Recent ${qty(x.evidence.recent.units)} units / ${qty(x.evidence.recent.days_in_stock)} days`}
+                      {x.evidence?.previous && ` · previous ${qty(x.evidence.previous.units)} units / ${qty(x.evidence.previous.days_in_stock)} days`}
+                    </Td>
+                    <Td className="text-xs">{x.recommendation}</Td>
+                  </tr>
+                ))}
+              </Table>
+            </Card>
+          ) : (
+            <>
+              <Card title="Excess stock">
+                <p className="mb-3 text-sm text-slate-500">Stock position above the look-ahead demand plus safety stock. Independent of the demand trend.</p>
+                <Table head={['Item', { label: 'Position', right: true }, { label: 'Look-ahead demand', right: true }, { label: 'Excess units', right: true }, { label: 'Days of cover', right: true }, { label: 'Value at cost', right: true }, 'Suggested action']} empty={!s.excess_stock.length && <EmptyState>No excess stock.</EmptyState>}>
+                  {s.excess_stock.map((x) => (
+                    <tr key={x.variant_id}>
+                      <Td>
+                        <div className="font-medium">{x.label}</div>
+                        <div className="font-mono text-xs text-slate-500">{x.sku}</div>
+                      </Td>
+                      <Td right>{qty(x.stock_position)}</Td>
+                      <Td right>{qty(x.lookahead_demand)}</Td>
+                      <Td right>{qty(x.excess_units)}</Td>
+                      <Td right>{x.days_of_cover ? qty(x.days_of_cover) : '—'}</Td>
+                      <Td right>{formatINR(x.value)}</Td>
+                      <Td className="text-xs">
+                        {x.recommendation}
+                        {recs[x.variant_id] && <div className="text-amber-700">Also has an open reorder suggestion</div>}
+                      </Td>
+                    </tr>
+                  ))}
+                </Table>
+              </Card>
+              <Card title="Dead stock">
+                <Table head={['Item', 'Last sale', { label: 'Stock', right: true }, { label: 'Value at cost', right: true }, 'Suggested action']} empty={!s.dead_stock.length && <EmptyState>No dead stock.</EmptyState>}>
+                  {s.dead_stock.map((x) => (
+                    <tr key={x.variant_id}>
+                      <Td>
+                        <div className="font-medium">{x.label}</div>
+                        <div className="font-mono text-xs text-slate-500">{x.sku}</div>
+                      </Td>
+                      <Td>{x.last_sale ? day(x.last_sale) : 'Never sold'}</Td>
+                      <Td right>{qty(x.stock)}</Td>
+                      <Td right>{formatINR(x.value)}</Td>
+                      <Td className="text-xs">{x.recommendation}</Td>
+                    </tr>
+                  ))}
+                </Table>
+              </Card>
+            </>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------- festival calendar
+
+const EMPTY_FEST = { name: '', type: 'festival', start_date: '', end_date: '', states: [], category_ids: [], expected_change_pct: '', prep_days: '0', notes: '', is_active: true }
+const listOf = (d) => (Array.isArray(d) ? d : d?.items ?? [])
+
+function CalendarTab() {
+  const [showInactive, setShowInactive] = useState(false)
+  const { data, error, loading, reload } = useApi(`/festivals?page_size=200${showInactive ? '' : '&active=true'}`)
+  const states = useApi('/replenishment/states')
+  const cats = useApi('/categories')
+  const [edit, setEdit] = useState(null)
+  const [history, setHistory] = useState(null)
+  const stateName = Object.fromEntries(listOf(states.data).map((s) => [s.code, s.name]))
+  const catName = Object.fromEntries(listOf(cats.data).map((c) => [c.id, c.name]))
+
+  const showHistory = async (f) => setHistory({ f, rows: await api(`/festivals/${f.lineage_id}/history`) })
+
+  return (
+    <Card
+      title="Festival calendar"
+      action={
+        <Button onClick={() => setEdit(EMPTY_FEST)}>
+          <CalendarDays className="size-4" aria-hidden /> Add entry
+        </Button>
+      }
+    >
+      <p className="mb-3 text-sm text-slate-500">
+        Expected changes here are <SourceBadge kind="configured" /> — used only until enough past festival sales exist (then <SourceBadge kind="actual" /> evidence is used). Every edit saves a new version; forecasts only use what was recorded before their date.
+      </p>
+      <label className="mb-3 flex items-center gap-2 text-sm">
+        <input type="checkbox" checked={showInactive} onChange={(e) => setShowInactive(e.target.checked)} /> Show inactive entries
+      </label>
+      {error && <Alert>{error}</Alert>}
+      {loading ? (
+        <Spinner />
+      ) : (
+        <Table head={['Name', 'Dates', 'Regions', 'Categories', { label: 'Expected change', right: true }, { label: 'Prep days', right: true }, 'Status', '']} empty={!data?.items?.length && <EmptyState>No calendar entries.</EmptyState>}>
+          {data?.items?.map((f) => (
+            <tr key={f.id}>
+              <Td>
+                <div className="font-medium">{f.name}</div>
+                <div className="text-xs capitalize text-slate-500">{f.type}</div>
+              </Td>
+              <Td className="whitespace-nowrap">
+                {day(f.start_date)} – {day(f.end_date)}
+              </Td>
+              <Td className="text-xs">{f.states.length ? f.states.map((c) => stateName[c] ?? c).join(', ') : 'All states'}</Td>
+              <Td className="text-xs">{f.category_ids.length ? f.category_ids.map((c) => catName[c] ?? `#${c}`).join(', ') : 'All categories'}</Td>
+              <Td right>{f.expected_change_pct === null ? '—' : `${Number(f.expected_change_pct) > 0 ? '+' : ''}${Number(f.expected_change_pct)}%`}</Td>
+              <Td right>{f.prep_days}</Td>
+              <Td>
+                <div className="flex flex-wrap gap-1">
+                  {f.is_simulated && <SourceBadge kind="simulated" />}
+                  <Badge color={f.is_active ? 'green' : 'slate'}>{f.is_active ? 'Active' : 'Inactive'}</Badge>
+                </div>
+              </Td>
+              <Td className="whitespace-nowrap text-right">
+                {!f.is_simulated && (
+                  <Button variant="ghost" className="px-2 py-1" onClick={() => setEdit(f)}>
+                    Edit
+                  </Button>
+                )}
+                <Button variant="ghost" className="px-2 py-1" onClick={() => showHistory(f)}>
+                  History
+                </Button>
+              </Td>
+            </tr>
+          ))}
+        </Table>
+      )}
+      {edit && (
+        <FestivalForm
+          initial={edit}
+          states={listOf(states.data)}
+          cats={listOf(cats.data)}
+          onClose={() => setEdit(null)}
+          onSaved={() => {
+            setEdit(null)
+            reload()
+          }}
+        />
+      )}
+      <Modal open={!!history} title={`History — ${history?.f.name ?? ''}`} onClose={() => setHistory(null)}>
+        <ul className="space-y-2 text-sm">
+          {history?.rows.map((v) => (
+            <li key={v.id} className="rounded-lg bg-slate-50 p-2">
+              <div className="font-medium">
+                Recorded {formatDateTime(v.recorded_at)}
+                {v.superseded_at ? ` · replaced ${formatDateTime(v.superseded_at)}` : ' · current'}
+              </div>
+              <div className="text-xs text-slate-600">
+                {day(v.start_date)} – {day(v.end_date)} · {v.expected_change_pct === null ? 'no expected change' : `${Number(v.expected_change_pct)}%`} · {v.is_active ? 'active' : 'inactive'}
+              </div>
+            </li>
+          ))}
+        </ul>
+      </Modal>
+    </Card>
+  )
+}
+
+function FestivalForm({ initial, states, cats, onClose, onSaved }) {
+  const [f, setF] = useState({
+    ...EMPTY_FEST,
+    ...initial,
+    expected_change_pct: initial.expected_change_pct === null || initial.expected_change_pct === undefined || initial.expected_change_pct === '' ? '' : String(Number(initial.expected_change_pct)),
+    prep_days: String(initial.prep_days ?? 0),
+  })
+  const [errors, setErrors] = useState({})
+  const [err, setErr] = useState('')
+  const [busy, setBusy] = useState(false)
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value })
+  const toggle = (k, v) => setF({ ...f, [k]: f[k].includes(v) ? f[k].filter((x) => x !== v) : [...f[k], v] })
+
+  const save = async (e) => {
+    e.preventDefault()
+    const v = validateFestival(f)
+    setErrors(v)
+    if (Object.keys(v).length) return
+    setBusy(true)
+    setErr('')
+    const body = {
+      name: f.name.trim(),
+      type: f.type,
+      start_date: f.start_date,
+      end_date: f.end_date,
+      states: f.states,
+      category_ids: f.category_ids,
+      expected_change_pct: f.expected_change_pct === '' ? null : f.expected_change_pct,
+      prep_days: Number(f.prep_days),
+      notes: f.notes,
+      is_active: f.is_active,
+    }
+    try {
+      await api(initial.id ? `/festivals/${initial.id}` : '/festivals', { method: initial.id ? 'PUT' : 'POST', body })
+      onSaved()
+    } catch (x) {
+      setErr(x.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Modal open title={initial.id ? `Edit ${initial.name}` : 'Add calendar entry'} onClose={onClose}>
+      <form className="space-y-4" onSubmit={save} noValidate>
+        <Input label="Name" value={f.name} onChange={set('name')} error={errors.name} maxLength={100} />
+        <Select label="Type" value={f.type} onChange={set('type')} options={['festival', 'season', 'promotion', 'other'].map((t) => ({ value: t, label: t[0].toUpperCase() + t.slice(1) }))} />
+        <div className="grid grid-cols-2 gap-3">
+          <Input label="Start date" type="date" value={f.start_date} onChange={set('start_date')} error={errors.start_date} />
+          <Input label="End date" type="date" value={f.end_date} onChange={set('end_date')} error={errors.end_date} />
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <Input label="Expected demand change (%)" type="number" step="any" value={f.expected_change_pct} onChange={set('expected_change_pct')} error={errors.expected_change_pct} hint="Your assumption; blank = none" />
+          <Input label="Preparation lead time (days)" type="number" min="0" value={f.prep_days} onChange={set('prep_days')} error={errors.prep_days} />
+        </div>
+        <fieldset>
+          <legend className="text-sm font-medium text-slate-700">Regions (none = all states)</legend>
+          <div className="mt-1 grid max-h-32 grid-cols-2 gap-1 overflow-y-auto rounded-lg p-2 text-sm ring-1 ring-slate-200">
+            {states.map((s) => (
+              <label key={s.code} className="flex items-center gap-2">
+                <input type="checkbox" checked={f.states.includes(s.code)} onChange={() => toggle('states', s.code)} /> {s.name}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend className="text-sm font-medium text-slate-700">Categories (none = all)</legend>
+          <div className="mt-1 grid max-h-32 grid-cols-2 gap-1 overflow-y-auto rounded-lg p-2 text-sm ring-1 ring-slate-200">
+            {cats.map((c) => (
+              <label key={c.id} className="flex items-center gap-2">
+                <input type="checkbox" checked={f.category_ids.includes(c.id)} onChange={() => toggle('category_ids', c.id)} /> {c.name}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+        <Input label="Notes" value={f.notes} onChange={set('notes')} maxLength={300} />
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={f.is_active} onChange={(e) => setF({ ...f, is_active: e.target.checked })} /> Active
+        </label>
+        {err && <Alert>{err}</Alert>}
+        <div className="flex justify-end">
+          <Button type="submit" loading={busy}>
+            Save
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+
+// ---------------------------------------------------------------- planning settings
+
+function SettingsTab() {
+  const { data, error, loading, reload } = useApi('/replenishment/settings')
+  const [f, setF] = useState(null)
+  const [errors, setErrors] = useState({})
+  const [msg, setMsg] = useState('')
+  const [err, setErr] = useState('')
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    if (data) setF(Object.fromEntries(Object.entries(data.config).map(([k, v]) => [k, String(v)])))
+  }, [data])
+  if (loading || !f) return error ? <Alert>{error}</Alert> : <Spinner />
+  const custom = new Set(data.customised ?? [])
+
+  const save = async (values) => {
+    const v = validateSettings(values)
+    setErrors(v)
+    if (Object.keys(v).length) return
+    setBusy(true)
+    setErr('')
+    setMsg('')
+    try {
+      await api('/replenishment/settings', { method: 'PUT', body: Object.fromEntries(Object.entries(values).map(([k, x]) => [k, x])) })
+      setMsg('Planning settings saved. They apply to the next plan you generate.')
+      reload()
+    } catch (x) {
+      setErr(x.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Card
+      title="Planning settings"
+      action={
+        <Button variant="secondary" onClick={() => save(Object.fromEntries(Object.entries(data.defaults).map(([k, v]) => [k, String(v)])))} disabled={busy}>
+          <Settings2 className="size-4" aria-hidden /> Reset to defaults
+        </Button>
+      }
+    >
+      <p className="mb-4 text-sm text-slate-500">
+        These are <SourceBadge kind="configured" /> values used by the calculation. Changed values are marked; each plan keeps a copy of the settings it used.
+      </p>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          save(f)
+        }}
+        noValidate
+        className="space-y-6"
+      >
+        {SETTING_GROUPS.map(([title, fields]) => (
+          <fieldset key={title}>
+            <legend className="mb-2 text-sm font-semibold text-slate-800">{title}</legend>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {fields.map(([k, label, hint]) => (
+                <Input
+                  key={k}
+                  label={custom.has(k) ? `${label} •` : label}
+                  type="number"
+                  step="any"
+                  value={f[k]}
+                  onChange={(e) => setF({ ...f, [k]: e.target.value })}
+                  error={errors[k]}
+                  hint={[hint, custom.has(k) && `Default ${String(data.defaults[k])}`].filter(Boolean).join(' · ') || undefined}
+                />
+              ))}
+            </div>
+          </fieldset>
+        ))}
+        {err && <Alert>{err}</Alert>}
+        {msg && (
+          <Alert type="success" onClose={() => setMsg('')}>
+            {msg}
+          </Alert>
+        )}
+        <div className="flex justify-end">
+          <Button type="submit" loading={busy}>
+            Save settings
+          </Button>
+        </div>
+      </form>
+    </Card>
+  )
+}
+
+// ---------------------------------------------------------------- forecast check
+
+function Metrics({ m }) {
+  if (!m || !m.n) return <span className="text-slate-400">no samples</span>
+  return (
+    <span className="tabular-nums">
+      n={m.n} · MAE {dec(m.mae, 2)} · WAPE {m.wape === null ? '—' : `${(Number(m.wape) * 100).toFixed(1)}%`} · bias {dec(m.bias, 2)}
+    </span>
+  )
+}
+
+function ForecastCheck() {
+  const [run, setRun] = useState(false)
+  return (
+    <div className="space-y-4">
+      <Card title="Forecast check (point-in-time backtest)">
+        <p className="mb-3 text-sm text-slate-500">
+          Re-runs the forecast at past dates using only what was known then, and compares it with what actually sold. Results describe past accuracy on this store's data; passing tests or good results on demo data are not proof of future accuracy.
+        </p>
+        {!run && <Button onClick={() => setRun(true)}>Run forecast check</Button>}
+        {run && <BacktestResult />}
+      </Card>
+    </div>
+  )
+}
+
+function GroupTable({ groups }) {
+  return (
+    <Table head={['Group', 'This method', 'Simple baseline (last 28 days)']}>
+      {[
+        ['all', 'All variants'],
+        ['sufficient', 'Enough history'],
+        ['insufficient', 'Limited history'],
+      ].map(([k, label]) =>
+        groups?.[k] ? (
+          <tr key={k}>
+            <Td>{label}</Td>
+            <Td>
+              <Metrics m={groups[k].model} />
+            </Td>
+            <Td>
+              <Metrics m={groups[k].baseline_last_28_days} />
+            </Td>
+          </tr>
+        ) : null,
+      )}
+    </Table>
+  )
+}
+
+function BacktestResult() {
+  const { data, error, loading } = useApi('/replenishment/backtest')
+  if (loading) return <Spinner label="Checking past forecasts…" />
+  if (error) return <Alert>{error}</Alert>
+  const pit = data.point_in_time
+  const retro = data.retrospective
+  return (
+    <div className="space-y-4" data-testid="backtest">
+      <DataBanner data={data.data} />
+      <p className="text-sm">
+        <strong>Status:</strong> {data.status}
+      </p>
+      {data.data_note && <p className="text-sm text-slate-600">{data.data_note}</p>}
+      <p className="text-xs text-slate-500">
+        Horizon {data.horizon_days} days · {data.origins?.length ?? 0} forecast dates · {data.supplier_settings_note}
+      </p>
+      {pit && (
+        <section>
+          <h3 className="mb-2 text-sm font-semibold text-slate-800">Point-in-time results (the only accuracy measure)</h3>
+          <GroupTable groups={pit.groups} />
+          <p className="mt-1 text-xs text-slate-500">{pit.no_forecast_samples} cases had no forecast (not enough history) and are not scored.</p>
+        </section>
+      )}
+      <p className="text-xs text-slate-500">MAE = average units off per forecast; WAPE = total error ÷ total sold; bias above 0 = over-forecasting.</p>
+      {retro && (
+        <section className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+          <h3 className="font-semibold">Retrospective analysis — not a measure of live accuracy</h3>
+          <p className="mb-2">{retro.label}</p>
+          <GroupTable groups={retro.groups} />
+        </section>
+      )}
+    </div>
+  )
+}

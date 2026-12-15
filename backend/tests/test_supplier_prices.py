@@ -32,6 +32,20 @@ def test_create_variant_and_product_prices(client, manager_h, retail):
     assert client.get(f"{API}/suppliers/{sup}/prices?variant_id={v}", headers=manager_h).json()["total"] == 1
 
 
+def test_price_target_label_for_display(client, manager_h, retail):
+    """Prices carry a read-only label naming the variant (with SKU) or the whole product, for the price list."""
+    sup = retail["suppliers"][0]["id"]
+    var, prod = retail["variants"][0], retail["product"]
+    vr = _price(client, manager_h, sup, variant_id=var["id"]).json()
+    pr = _price(client, manager_h, sup, product_id=prod["id"]).json()
+    assert vr["target_label"] == f"{prod['name']} {var['size']} · {var['color']} ({var['sku']})"
+    assert pr["target_label"] == f"{prod['name']} (whole product, {prod['style_code']})"
+    labels = {p["id"]: p["target_label"] for p in client.get(f"{API}/suppliers/{sup}/prices", headers=manager_h).json()["items"]}
+    assert labels == {vr["id"]: vr["target_label"], pr["id"]: pr["target_label"]}
+    hist = client.get(f"{API}/supplier-prices/{vr['lineage_id']}/history", headers=manager_h).json()
+    assert hist[0]["target_label"] == vr["target_label"]
+
+
 @pytest.mark.parametrize("body", [
     {},  # no target
     {"variant_id": 1, "product_id": 1},  # both targets

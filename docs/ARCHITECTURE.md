@@ -361,6 +361,20 @@ received, closed-short, rejected and cancelled orders contribute nothing.
   (`status: error`) and its figures omitted, never invented. No tool creates, approves or orders anything;
   `ai_runs` keeps the route, trace and answer. Assistant access stays managers/admins only.
 
+### 12.4a Frontend (R4, implemented)
+* **Inventory → Replenishment** (`pages/Replenishment.jsx`, managers/admins): tabs Replenishment plan (generate on
+  demand, latest plan, per-item "Why this quantity", demand rate, seasonal evidence, festivals, timing, uncertainty,
+  supplier comparison with lowest-price / lowest-feasible markers, MOQ extra units + cost, approve / dismiss with
+  reason, create draft POs), Falling demand, Excess & dead stock (separate indicators), Festival calendar
+  (versioned add/edit/deactivate/history; simulated entries read-only), Planning settings (all 32 values,
+  customised marked, reset), Forecast check (point-in-time results; retrospective shown separately).
+  Every figure carries a source label (calculated / actual / configured / simulated / assumed default).
+* **Purchases → Purchase orders** tab (`pages/PurchaseOrders.jsx`): list by status, draft form, detail with
+  submit / approve / reject / cancel / receive (unique delivery reference) / close short. Direct purchases unchanged.
+* **Suppliers:** lead time and order charge (blank = unknown), versioned price list per variant or whole product.
+  `SupplierPriceOut.target_label` (display-only, read-only relationships; no migration) names the item.
+* **Store settings:** store state (admins only). **Assistant:** lists all four agents.
+
 ### 12.5 Known limitations
 Daily stock-out detection is approximate (closing balances); supplier lead time and order charge are current
 values only (historical feasibility labels say so); first 2 days of a real demand jump stay capped; < 24 months
@@ -368,3 +382,4 @@ mixes growth into seasonality; accuracy unproven until real data; one store; unt
 Re-categorising a product changes rebuilt (not stored) category history; seasonality is per category only.
 AI: the numeric check cannot catch a wrong statement that reuses a correct figure; LLM explanations may exceed
 the default token budget on large stores (then the built-in explanation is shown).
+UI: the default 30-day demo seed is not yet marked as simulated, so it shows as "Actual data" (labelling is R5).
