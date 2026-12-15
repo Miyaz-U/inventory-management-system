@@ -4,11 +4,12 @@ Legend: `[x]` done and tested · `[~]` in progress · `[ ]` not started
 
 ## Handoff (update at the end of every session)
 
-- **State:** P1–P5 complete. Stock replenishment extension approved (ARCHITECTURE §12, ROADMAP R1–R5): **R1–R4 done; R5 (demo history, docs, regression) waits for owner approval.**
+- **State:** P1–P5 complete. Stock replenishment extension approved (ARCHITECTURE §12, ROADMAP R1–R5): **R1–R5 done; waits for owner review.** No further phase is approved.
 - **R1 entry points:** migration `c12437583bba`; `services/purchase_orders.py` (PO lifecycle, `receive_and_commit`), `services/planning_data.py` (settings, calendar, prices), `services/versioning.py`; `api/purchase_orders.py`, `api/replenishment.py`; `schemas/replenishment.py` (`ReplenishmentConfig`). Close short for partially received POs added (migration `71df9dd56d44`).
 - **R2 entry points:** `services/point_in_time.py`, `spike_detection.py`, `supplier_pricing.py`, `replenishment.py`; `api/replenishment_plans.py`; tests `test_replenishment_{spikes,calendar,calc,suppliers,api}.py` with builder `tests/rp_builder.py`. No migration in R2 (tables came in R1).
 - **R3 entry points:** `app/ai/replenishment_tools.py` (shared read-only snapshot + 7 tools), `app/ai/graph.py` (routing, replenishment node, cross-check, figure check), `app/ai/tools.py` (`agent_tools`); tests `tests/test_ai_replenishment.py`.
 - **R4 entry points:** `frontend/src/pages/Replenishment.jsx`, `PurchaseOrders.jsx`, `lib/replenishment.js`; Suppliers/Settings/Assistant/Purchases extended; tests `src/pages/replenishment.test.jsx`, `e2e/replenishment.spec.js`.
+- **R5 entry points:** `services/demo_data.py`, `GET /demo-data` (`api/dashboard.py`), `app/seed.py` (`check_demo_allowed`, `--extended-history`), `Layout.jsx` `DemoDataBanner`; tests `tests/test_demo_seed.py`, R5 block in `replenishment.test.jsx`, `@mobile` test in `e2e/replenishment.spec.js`.
 - **Setup:** see `README.md` (Windows) and `docs/OLLAMA_WINDOWS.md` (optional local AI). CI: `.github/workflows/ci.yml`.
 - **P4 entry points:** `backend/app/ai/` (`tools.py` read-only tools, `graph.py` LangGraph workflow, `llm.py` provider + budget, `service.py` limits + `ai_runs`), `api/ai.py`; frontend `pages/Assistant.jsx`.
 - **P3 entry points:** `services/pos.py` (quote/checkout/returns/exchange), `api/pos.py`, `api/reports.py`; frontend `lib/pos.js`, `pages/POS.jsx`, `Sales.jsx`, `Invoice.jsx`, `Customers.jsx`, `Reports.jsx`.
@@ -41,6 +42,7 @@ Legend: `[x]` done and tested · `[~]` in progress · `[ ]` not started
 | 2026-12-15 | R2 fix | Simulated demo festival entries could act as historical evidence (and stayed visible in mixed data). Now: never evidence; visible only while data known at T is purely simulated (point-in-time); simulated uplift labelled | pytest 320 passed (315 + 5 new; new tests fail on the old code), 97% cov, ruff clean; Vitest 60; build OK; Playwright 15 | see git log |
 | 2026-12-15 | R3 | Stock Replenishment Agent: supervisor → inventory + sales (parallel) → replenishment → finalize; 7 read-only tools on one shared snapshot (engine with `persist=False`, nothing saved); fixed tool plans on this route, LLM explains only, explanations with figures not in the data rejected; failing tools contained; status lists 4 agents; Assistant page shows the new agent (no crash) | pytest 347 passed (320 + 27 new; 1 existing status assertion extended for the 4th agent), 97% cov, ruff clean; Vitest 61; build OK; Playwright 16 | see git log |
 | 2026-12-15 | R4 | Replenishment page (6 tabs), Purchase orders tab + detail, supplier lead time/order charge/prices, store state, Assistant four agents; fixed a festival-form bug (blank expected change became 0); backend: display-only `target_label` on supplier prices | pytest 348 passed (+1), 97% cov, ruff clean; Vitest 90 (61 + 29 new; menu check gained Replenishment); build OK; Playwright 20 (16 + 4 new) | see git log |
+| 2026-12-15 | R5 | Demo marked simulated + banner; safe seeding (validated before writes); optional 400-day history; UTC demo timestamps; phone layouts for Replenishment/PO/Suppliers; docs | pytest 362 passed (97% cov), ruff clean; Vitest 95 passed; Playwright 21 passed; build OK | see git log |
 
 ## P1 — Foundation & dashboard
 - [x] Backend project (uv, Python 3.13.5), config, DB session, error handling, security headers
@@ -133,3 +135,12 @@ Legend: `[x]` done and tested · `[~]` in progress · `[ ]` not started
 - [x] Purchase orders tab + lifecycle screens (receive with delivery reference, close short); direct purchases unchanged
 - [x] Suppliers: lead time, order charge, versioned price list; store state (admin only); Assistant shows four agents
 - [x] Manager/admin only (nav, routes, API); Vitest + Playwright tests
+
+## R5 — Demo data, docs & regression
+- [x] Default 30-day demo marked simulated (`demo_data_info`); banner on every page (simulated / mixed)
+- [x] Optional 400-day history behind `--demo --extended-history`; fictional calendar entries labelled simulated
+- [x] Seeding validated before any write: real sales, unmarked catalogue, extended over default refused; repeat is a no-op
+- [x] Simulated evidence never used for actual/mixed data (point-in-time label; AI answers disclose mixed data)
+- [x] Demo timestamps stored as true UTC (pre-existing IST offset bug)
+- [x] Phone layouts: Replenishment cards with full-width evidence; PO items and Suppliers keep key columns/actions on screen
+- [x] README, ARCHITECTURE §12.4b/§12.5, ROADMAP, checklist updated; full regression + CI

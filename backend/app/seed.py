@@ -1,14 +1,20 @@
 """Database initialisation and demo data.
 
 Usage:
-    python -m app.seed            # migrate + settings + admin user
-    python -m app.seed --demo     # also demo users, catalogue, stock and 30 days of sales
+    python -m app.seed                               # migrate + settings + admin user
+    python -m app.seed --demo                        # also demo users, catalogue, stock and 30 days of sales
+    python -m app.seed --demo --extended-history     # same, with 400 days of sales (seasonal + festival scenarios)
+
+All demo data is SIMULATED and marked as such (store_settings.demo_data_info); the app labels it everywhere.
+Demo data is only ever added to an empty store: if real sales or a real catalogue exist, seeding is refused
+before anything is changed.
 """
 
 import argparse
 import os
 import random
-from datetime import datetime, time, timedelta
+import sys
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -25,6 +31,7 @@ from app.models import (
     Brand,
     Category,
     Customer,
+    FestivalEvent,
     Payment,
     Product,
     ProductVariant,
@@ -36,10 +43,12 @@ from app.models import (
     StoreSettings,
     Supplier,
     User,
+    utcnow,
 )
 from app.services.codes import make_ean13, make_sku
+from app.services.demo_data import DEMO_LABEL, demo_info, real_sales_count
 from app.services.numbering import next_number
-from app.services.queries import IST, as_utc, today_local
+from app.services.queries import IST, today_local
 from app.services.tax import gst_rate_for, round_to_rupee, split_inclusive
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
@@ -78,9 +87,63 @@ CATALOGUE = [
 ]
 
 
-def seed_demo(db: Session, days: int = 30, rng_seed: int = 42) -> list[str]:
+EXTENDED_DAYS = 400
+
+
+def _ist(dt: datetime) -> datetime:
+    """A local (IST) wall-clock time as UTC, the way the app stores timestamps."""
+    return dt.astimezone(UTC)
+
+
+class DemoSeedRefused(Exception):
+    """Demo seeding would mix simulated data into real data. Raised before any change is made."""
+
+
+def check_demo_allowed(db: Session, extended: bool = False) -> str | None:
+    """Validate before writing anything. Returns a note when demo data is already present (nothing to do);
+    raises DemoSeedRefused when seeding would touch real business data."""
+    real = real_sales_count(db)
+    if real:
+        raise DemoSeedRefused(f"Refused: {real} real sale(s) exist. Demo data is never added to a store with real "
+                              "sales. Nothing was changed.")
+    info = demo_info(db)
+    if info is not None:
+        if extended and info.get("kind") != "extended":
+            raise DemoSeedRefused(f"Refused: {info.get('days')}-day demo data is already present. The extended "
+                                  "history needs a fresh database. Nothing was changed.")
+        return f"Demo data already present ({info.get('days')} days, simulated) — skipped."
     if db.scalar(select(func.count()).select_from(Product)):
-        return ["Demo catalogue already present — skipped."]
+        raise DemoSeedRefused("Refused: a product catalogue already exists without the demo marker, so it is "
+                              "treated as real business data. Demo data is only added to an empty store. "
+                              "Nothing was changed.")
+    return None
+
+
+# Extended demo only: seasonal demand by category (month -> multiplier; default 1.0) and fictional festivals.
+SEASON = {
+    "Jackets": {11: 1.8, 12: 2.0, 1: 1.8, 2: 1.2, 4: 0.5, 5: 0.4, 6: 0.4, 7: 0.5},
+    "Dresses": {3: 1.3, 4: 1.5, 5: 1.5, 6: 1.2, 11: 0.8, 12: 0.7},
+    "Kurtis": {8: 1.3, 9: 1.4, 10: 1.6},
+}
+# (name, type, days from today to the start, length, categories (None = all), expected change %, prep days)
+DEMO_FESTIVALS = [
+    ("Demo Lights Festival (simulated)", "festival", -345, 5, ["Kurtis", "Dresses"], 60, 21),
+    ("Demo Lights Festival (simulated)", "festival", 20, 5, ["Kurtis", "Dresses"], 60, 21),
+    ("Demo Monsoon Sale (simulated)", "promotion", -170, 4, None, 30, 7),
+]
+DEMO_NOTE = "Fictional entry created by the simulated demo seed: not a real festival date and not business evidence."
+
+
+def _season(cat: str, d: date) -> float:
+    return SEASON.get(cat, {}).get(d.month, 1.0)
+
+
+def seed_demo(db: Session, days: int | None = None, rng_seed: int = 42, extended: bool = False) -> list[str]:
+    """Create SIMULATED demo data in an empty store (30 days, or 400 with `extended=True`)."""
+    skip = check_demo_allowed(db, extended)
+    if skip:
+        return [skip]
+    days = days or (EXTENDED_DAYS if extended else 30)
     rng = random.Random(rng_seed)
     admin = db.scalar(select(User).where(User.role == "admin"))
     for uname, name, role in (("manager", "Store Manager", "manager"), ("cashier", "Front Cashier", "cashier")):
@@ -97,7 +160,7 @@ def seed_demo(db: Session, days: int = 30, rng_seed: int = 42) -> list[str]:
     db.add(purchase)
     seq = 1
     variants: list[ProductVariant] = []
-    opening_ts = as_utc(datetime.combine(start_day, time(9), IST))
+    opening_ts = _ist(datetime.combine(start_day, time(9), IST))
     for style, name, brand, cat, gender, mrp, price, unit_cost, sizes, colours in CATALOGUE:
         brands.setdefault(brand, Brand(name=brand))
         cats.setdefault(cat, Category(name=cat))
@@ -132,13 +195,30 @@ def seed_demo(db: Session, days: int = 30, rng_seed: int = 42) -> list[str]:
     db.add_all(customers)
     db.flush()
     bills = 0
+    festival_days: dict[date, set[str] | None] = {}
+    if extended:
+        festival_days = _add_demo_festivals(db, cats, opening_ts, admin.id)
+    restock_no = 0
     for day in range(days - 1, -1, -1):
         d = today_local() - timedelta(days=day)
-        for _ in range(rng.randint(3, 9) + (4 if d.weekday() >= 5 else 0)):
-            ts = as_utc(datetime.combine(d, time(rng.randint(10, 20), rng.randint(0, 59)), IST))
+        if extended and day % 7 == 0:
+            restock_no += _restock(db, variants, supplier, d, admin.id)
+        n = rng.randint(3, 9) + (4 if d.weekday() >= 5 else 0)
+        if extended and d in festival_days:
+            n = round(n * 1.8)
+        for _ in range(n):
+            ts = _ist(datetime.combine(d, time(rng.randint(10, 20), rng.randint(0, 59)), IST))
             if ts > datetime.now(IST):
                 continue
-            picks = [v for v in rng.sample(variants, rng.randint(1, 3)) if v.stock_qty > v.reorder_level]
+            if extended:
+                fest = festival_days.get(d, False)
+                weights = [_season(v.product.category.name, d)
+                           * (1.8 if fest is None or (fest and v.product.category.name in fest) else 1.0)
+                           for v in variants]
+                chosen = {v.id: v for v in rng.choices(variants, weights, k=rng.randint(1, 3))}
+                picks = [v for v in chosen.values() if v.stock_qty > 0]
+            else:
+                picks = [v for v in rng.sample(variants, rng.randint(1, 3)) if v.stock_qty > v.reorder_level]
             if not picks:
                 continue
             sale = Sale(invoice_no=next_number(db, store.invoice_prefix, d), cashier_id=cashier.id,
@@ -171,20 +251,81 @@ def seed_demo(db: Session, days: int = 30, rng_seed: int = 42) -> list[str]:
             db.add(Payment(sale_id=sale.id, method=rng.choices(["cash", "upi", "card"], [3, 5, 2])[0],
                            amount=total, created_at=ts))
             bills += 1
+    store.demo_data_info = {
+        "simulated": True, "label": DEMO_LABEL, "kind": "extended" if extended else "default", "days": days,
+        "seeded_at": utcnow().isoformat(), "rng_seed": rng_seed, "sales": bills,
+        "note": "All sales, purchases, customers and calendar entries created by the demo seed are simulated. "
+                "Sales recorded after seeded_at are real business data (the data is then labelled mixed).",
+    }
     db.commit()
-    return [f"Demo data: {len(CATALOGUE)} products, {len(variants)} variants, {bills} sales over {days} days.",
-            "Demo users: manager / password123, cashier / password123."]
+    notes = [f"SIMULATED demo data: {len(CATALOGUE)} products, {len(variants)} variants, {bills} sales over "
+             f"{days} days (labelled \"{DEMO_LABEL}\" in the app).",
+             "Demo users: manager / password123, cashier / password123."]
+    if extended:
+        notes.append(f"Extended history: seasonal demand, {restock_no} restock purchases and "
+                     f"{len(DEMO_FESTIVALS)} fictional calendar entries marked simulated.")
+    return notes
+
+
+def _add_demo_festivals(db: Session, cats: dict, recorded_at: datetime, user_id: int) -> dict:
+    """Fictional calendar entries (is_simulated=True), recorded at the start of the demo history so simulated
+    backtests can see them. Returns {day: affected category names, or None for all categories}."""
+    days: dict = {}
+    for name, kind, offset, length, cat_names, pct, prep in DEMO_FESTIVALS:
+        start = today_local() + timedelta(days=offset)
+        f = FestivalEvent(name=name, type=kind, start_date=start, end_date=start + timedelta(days=length - 1),
+                          states=[], category_ids=sorted(cats[c].id for c in cat_names) if cat_names else [],
+                          expected_change_pct=Decimal(pct), prep_days=prep, notes=DEMO_NOTE, is_active=True,
+                          is_simulated=True, recorded_at=recorded_at, recorded_by=user_id)
+        db.add(f)
+        db.flush()
+        f.lineage_id = f.id
+        for i in range(length):
+            days[start + timedelta(days=i)] = set(cat_names) if cat_names else None
+    return days
+
+
+def _restock(db: Session, variants: list[ProductVariant], supplier: Supplier, d: date, user_id: int) -> int:
+    """Extended demo only: a weekly simulated purchase bringing low variants back to 25 units."""
+    low = [v for v in variants if v.stock_qty <= v.reorder_level + 2]
+    if not low:
+        return 0
+    ts = _ist(datetime.combine(d, time(9), IST))
+    p = Purchase(number=next_number(db, "PUR", d), supplier=supplier, supplier_invoice_no=f"SG-R{d:%y%m%d}",
+                 purchase_date=d, total=ZERO, user_id=user_id, notes="Restock (simulated demo)", created_at=ts)
+    db.add(p)
+    db.flush()
+    for v in low:
+        q = Decimal(25) - v.stock_qty
+        unit_cost = v.product.cost_price
+        p.items.append(PurchaseItem(variant_id=v.id, quantity=q, unit_cost=unit_cost, line_total=money(q * unit_cost)))
+        v.stock_qty += q
+        db.add(StockMovement(variant_id=v.id, type="purchase", quantity=q, balance_after=v.stock_qty,
+                             unit_cost=unit_cost, reason="Restock (simulated demo)", ref_type="purchase", ref_id=p.id,
+                             user_id=user_id, created_at=ts))
+    p.total = money(sum((i.line_total for i in p.items), ZERO))
+    return 1
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--demo", action="store_true", help="add demo users, catalogue, stock and sales")
+    parser.add_argument("--demo", action="store_true", help="add SIMULATED demo users, catalogue, stock and sales")
+    parser.add_argument("--extended-history", action="store_true",
+                        help=f"with --demo: {EXTENDED_DAYS} days of simulated sales instead of 30 (empty store only)")
     args = parser.parse_args()
+    if args.extended_history and not args.demo:
+        parser.error("--extended-history requires --demo")
     migrate()
     with SessionLocal() as db:
+        if args.demo:
+            try:  # validate before any change, including the base settings and admin user
+                check_demo_allowed(db, args.extended_history)
+            except DemoSeedRefused as e:
+                print(e, file=sys.stderr)
+                sys.exit(2)
         notes = seed_base(db)
         if args.demo:
-            notes += seed_demo(db)
+            notes += seed_demo(db, extended=args.extended_history)
     print("Database ready.", *notes, sep="\n")
 
 

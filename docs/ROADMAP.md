@@ -20,4 +20,4 @@ targeted tests green, CHECKLIST.md updated with real results, and a commit pushe
 | **R2 Calculations** ✅ | R1 | Point-in-time queries, frozen spike classification, rates, seasonality, trend, supplier comparison, saved plans, backtesting | Hand-calculated fixtures and leakage tests pass |
 | **R3 Fourth agent** ✅ | R2 | Stock Replenishment Agent in LangGraph, read-only tools, structured output, deterministic fallback | Fake-LLM orchestration tests pass |
 | **R4 Frontend** ✅ | R3 | Inventory → Replenishment page (plans, calendar, settings, supplier comparison), Purchase Orders tab, supplier prices, store state | Vitest + Playwright pass |
-| **R5 Delivery** | R4 | Optional 400-day simulated demo, docs, full regression, CI | All suites green in CI |
+| **R5 Delivery** ✅ | R4 | Optional 400-day simulated demo, docs, full regression, CI | All suites green in CI |

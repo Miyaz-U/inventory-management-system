@@ -187,3 +187,46 @@ test('supplier lead time and price; store state is admin-only; cashiers are kept
   expect((await request.post('/api/v1/replenishment/plans', { headers: ch })).status()).toBe(403)
   await ctx.close()
 })
+
+// R5: phone-size usability of the replenishment, purchase-order and supplier screens,
+// and the simulated-data banner over the seeded demo store.
+test('replenishment, purchase orders and suppliers are usable on a phone @mobile', async ({ page, request }) => {
+  const inView = async (loc) => {
+    await expect(loc).toBeVisible()
+    const box = await loc.boundingBox()
+    const vw = page.viewportSize().width
+    expect(box.x).toBeGreaterThanOrEqual(0)
+    expect(box.x + box.width).toBeLessThanOrEqual(vw + 1)
+  }
+  await page.goto('/login')
+  await page.getByLabel('Username').fill('manager')
+  await page.getByLabel('Password', { exact: true }).fill('password123')
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await expect(page.getByRole('button', { name: 'Open menu' })).toBeVisible()
+  await expect(page.getByTestId('demo-banner')).toContainText(/Simulated demo data|Mixed data/)
+
+  await page.goto('/replenishment')
+  await page.getByRole('button', { name: 'Generate plan' }).click()
+  await expect(page.getByText(/New plan generated|showing the existing plan/)).toBeVisible()
+  const cards = page.getByRole('list', { name: 'Recommendations' })
+  await expect(cards).toBeVisible()
+  await cards.getByRole('button', { name: /^Show details for/ }).first().click()
+  const ev = page.getByTestId('evidence').first()
+  await inView(ev.getByText('Why this quantity'))
+  await inView(ev)
+
+  const r = await request.post('/api/v1/auth/login', { data: { username: 'manager', password: 'password123' } })
+  const h = { Authorization: `Bearer ${(await r.json()).access_token}` }
+  const prods = await (await request.get('/api/v1/products?page_size=1', { headers: h })).json()
+  const p = await (await request.get(`/api/v1/products/${prods.items[0].id}`, { headers: h })).json()
+  const po = await (await request.post('/api/v1/purchase-orders', { headers: h, data: { supplier_id: 1, items: [{ variant_id: p.variants[0].id, quantity: '5', unit_cost: '300' }] } })).json()
+  for (const a of ['submit', 'approve']) expect((await request.post(`/api/v1/purchase-orders/${po.id}/${a}`, { headers: h, data: {} })).ok()).toBe(true)
+  await page.goto(`/purchases/orders/${po.id}`)
+  await inView(page.getByRole('columnheader', { name: 'Still due' }))
+  await inView(page.getByRole('button', { name: 'Receive goods…' }))
+
+  await page.goto('/suppliers')
+  const row = page.getByRole('row').nth(1)
+  await inView(row.getByRole('button', { name: /prices/i }))
+  await inView(row.getByRole('button', { name: /edit/i }))
+})

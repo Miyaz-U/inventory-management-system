@@ -83,15 +83,20 @@ export default function Suppliers() {
         <div className="mb-4"><SearchBox value={lp.get('q')} onChange={(q) => lp.set({ q })} placeholder="Name, phone or GSTIN" label="Search suppliers" /></div>
         {error ? <Alert>{error}</Alert> : loading && !data ? <Spinner /> : (
           <>
-            <Table head={['Name', 'Phone', { label: 'Email', className: 'hidden md:table-cell' }, { label: 'GSTIN', className: 'hidden lg:table-cell' }, { label: 'Lead time', right: true }, { label: 'Order charge', right: true }, 'Status', '']} empty={data.items.length === 0 && <EmptyState>No suppliers yet.</EmptyState>}>
+            <Table head={['Name', { label: 'Phone', className: 'hidden sm:table-cell' }, { label: 'Email', className: 'hidden md:table-cell' }, { label: 'GSTIN', className: 'hidden lg:table-cell' }, { label: 'Lead time', right: true, className: 'hidden sm:table-cell' }, { label: 'Order charge', right: true, className: 'hidden sm:table-cell' }, 'Status', '']} empty={data.items.length === 0 && <EmptyState>No suppliers yet.</EmptyState>}>
               {data.items.map((s) => (
                 <tr key={s.id}>
-                  <Td className="font-medium">{s.name}</Td>
-                  <Td>{s.phone || '—'}</Td>
+                  <Td className="font-medium">
+                    {s.name}
+                    <span className="block text-xs font-normal text-slate-500 sm:hidden">
+                      {s.phone || 'no phone'} · lead time {s.lead_time_days ?? 'unknown'}{s.lead_time_days !== null && s.lead_time_days !== undefined ? ' days' : ''} · order charge {s.order_charge === null || s.order_charge === undefined ? 'unknown' : formatINR(s.order_charge)}
+                    </span>
+                  </Td>
+                  <Td className="hidden sm:table-cell">{s.phone || '—'}</Td>
                   <Td className="hidden md:table-cell">{s.email || '—'}</Td>
                   <Td className="hidden font-mono text-xs lg:table-cell">{s.gstin || '—'}</Td>
-                  <Td right>{s.lead_time_days === null || s.lead_time_days === undefined ? <span className="text-xs text-amber-700">unknown</span> : `${s.lead_time_days} days`}</Td>
-                  <Td right>{s.order_charge === null || s.order_charge === undefined ? <span className="text-xs text-amber-700">unknown</span> : formatINR(s.order_charge)}</Td>
+                  <Td right className="hidden sm:table-cell">{s.lead_time_days === null || s.lead_time_days === undefined ? <span className="text-xs text-amber-700">unknown</span> : `${s.lead_time_days} days`}</Td>
+                  <Td right className="hidden sm:table-cell">{s.order_charge === null || s.order_charge === undefined ? <span className="text-xs text-amber-700">unknown</span> : formatINR(s.order_charge)}</Td>
                   <Td>{s.is_active ? <Badge color="green">Active</Badge> : <Badge color="red">Inactive</Badge>}</Td>
                   <Td right className="whitespace-nowrap">
                     <Button variant="ghost" className="px-2" aria-label={`Prices from ${s.name}`} onClick={() => setPricing(s)}><Tag className="size-4" aria-hidden /></Button>

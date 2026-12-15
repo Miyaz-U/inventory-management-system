@@ -77,6 +77,20 @@ uv run uvicorn app.main:app --reload --port 8000
 * `app.seed --demo` creates the database (`backend\retail.db`), applies migrations and loads demo
   data: 8 products / 73 variants, a supplier, 6 customers and 30 days of sales. Without `--demo` it
   only creates the admin user.
+* **Demo data is simulated and labelled as such.** The store is marked as holding simulated demo
+  data; every page shows a red *Simulated demo data* banner, and replenishment plans, forecast checks
+  and AI answers say "simulated". Once you record real sales, the banner turns amber (*Mixed data*)
+  and fictional demo calendar entries are no longer used.
+* **Optional 400-day history** (for trying seasonal and festival planning), on a fresh database only:
+  ```powershell
+  uv run python -m app.seed --demo --extended-history
+  ```
+  It adds seasonal demand, weekly simulated restocks and three fictional calendar entries named
+  "… (simulated)". It takes about 15 seconds.
+* **Safety:** demo seeding is checked *before* anything is written. It is refused (exit code 2,
+  "Nothing was changed") if the database holds any real sale or an unmarked product catalogue, and
+  `--extended-history` is refused on a database that already holds the 30-day demo. Running
+  `--demo` twice simply skips the second time.
 * API documentation: <http://localhost:8000/api/docs>
 
 ### 4. Frontend — second window
@@ -114,7 +128,8 @@ use `http://<this-PC-IP>:8000`). For real use set `ENVIRONMENT=production` and a
 
 ### Start again with fresh demo data
 
-Stop the backend, delete `backend\retail.db`, then run `uv run python -m app.seed --demo` again.
+Stop the backend, delete `backend\retail.db`, then run `uv run python -m app.seed --demo` again
+(add `--extended-history` for the 400-day demo). Never delete a database that holds real sales.
 
 ## Configuration
 

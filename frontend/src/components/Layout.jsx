@@ -1,8 +1,9 @@
-import { LogOut, Menu, Shirt, X } from 'lucide-react'
+import { FlaskConical, LogOut, Menu, Shirt, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import { useAuth } from '../lib/auth.jsx'
 import { navFor } from '../lib/nav.js'
+import { useApi } from '../lib/useApi.js'
 
 const ROLE_LABEL = { admin: 'Administrator', manager: 'Manager', cashier: 'Cashier' }
 
@@ -55,6 +56,24 @@ function Sidebar({ onNavigate }) {
   )
 }
 
+/** Shown on every page (and on print-outs) while the store holds simulated demo data. */
+export function DemoDataBanner() {
+  const { data } = useApi('/demo-data')
+  if (!data || (data.label !== 'simulated' && data.label !== 'mixed')) return null
+  const mixed = data.label === 'mixed'
+  return (
+    <div role="status" data-testid="demo-banner" className={`flex items-start gap-2 px-4 py-2 text-sm sm:px-6 lg:px-8 ${mixed ? 'bg-amber-50 text-amber-900' : 'bg-red-50 text-red-800'}`}>
+      <FlaskConical className="mt-0.5 size-4 shrink-0" aria-hidden />
+      <span>
+        <strong>{mixed ? 'Mixed data:' : 'Simulated demo data:'}</strong>{' '}
+        {mixed
+          ? `this store includes ${data.days}-day simulated demo history plus ${data.real_sales} real sale(s). Figures mix both; treat them with caution.`
+          : `all sales, stock history and demo calendar entries are simulated (${data.days} days). They are not real business data.`}
+      </span>
+    </div>
+  )
+}
+
 export default function Layout() {
   const [open, setOpen] = useState(false)
   const location = useLocation()
@@ -87,6 +106,7 @@ export default function Layout() {
           </button>
           <span className="font-semibold">Trendz Retail</span>
         </header>
+        <DemoDataBanner />
         <main className="mx-auto max-w-7xl p-4 sm:p-6 lg:p-8 print:max-w-none print:p-0">
           <Outlet />
         </main>

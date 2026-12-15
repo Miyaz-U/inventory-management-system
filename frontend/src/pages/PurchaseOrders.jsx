@@ -317,21 +317,24 @@ export function PODetail() {
           {po.notes && <p className="mt-1 text-sm text-slate-500">Notes: {po.notes}</p>}
         </Card>
         <Card title="Items">
-          <Table head={['Item', { label: 'Ordered', right: true }, { label: 'Received', right: true }, { label: 'Closed short', right: true }, { label: 'Still due', right: true }, { label: 'Unit cost', right: true }, { label: 'Line total', right: true }]}>
+          <Table head={['Item', { label: 'Ordered', right: true }, { label: 'Received', right: true }, { label: 'Closed short', right: true, className: 'hidden sm:table-cell' }, { label: 'Still due', right: true }, { label: 'Unit cost', right: true, className: 'hidden md:table-cell' }, { label: 'Line total', right: true, className: 'hidden md:table-cell' }]}>
             {po.items.map((i) => (
               <tr key={i.id}>
                 <Td>
                   <span className="font-medium">{i.product_name}</span> <span className="text-slate-500">{i.size} · {i.color}</span>
                   <span className="block font-mono text-xs text-slate-400">{i.sku}</span>
+                  <span className="block text-xs text-slate-500 md:hidden">
+                    {formatINR(i.unit_cost)} each{toNumber(i.short_closed_qty) > 0 ? ` · closed short ${qty(i.short_closed_qty)}` : ''}
+                  </span>
                 </Td>
                 <Td right>{qty(i.quantity)}</Td>
                 <Td right>{qty(i.received_qty)}</Td>
-                <Td right>{qty(i.short_closed_qty)}</Td>
+                <Td right className="hidden sm:table-cell">{qty(i.short_closed_qty)}</Td>
                 <Td right className="font-medium">
                   {qty(i.remaining_qty)}
                 </Td>
-                <Td right>{formatINR(i.unit_cost)}</Td>
-                <Td right>{formatINR(i.line_total)}</Td>
+                <Td right className="hidden md:table-cell">{formatINR(i.unit_cost)}</Td>
+                <Td right className="hidden md:table-cell">{formatINR(i.line_total)}</Td>
               </tr>
             ))}
           </Table>

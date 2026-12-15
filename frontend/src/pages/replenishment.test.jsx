@@ -536,3 +536,51 @@ describe('suppliers, store state and assistant', () => {
     expect(screen.getByRole('button', { name: 'What should I reorder before the next festival?' })).toBeInTheDocument()
   })
 })
+
+describe('R5: phone layout and simulated-data banner', () => {
+  const phone = (matches) =>
+    vi.stubGlobal('matchMedia', (q) => ({ media: q, matches, addEventListener: () => {}, removeEventListener: () => {} }))
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('shows recommendation cards with full-width evidence on a phone', async () => {
+    phone(false)
+    mockApi({ ...me(), ...planRoutes() })
+    renderApp('/replenishment', { as: 'manager' })
+    const list = await screen.findByRole('list', { name: 'Recommendations' })
+    expect(screen.queryByRole('table')).not.toBeInTheDocument()
+    const card = within(list).getAllByRole('listitem')[0]
+    expect(card).toHaveTextContent(/TSH-BLK-M/)
+    expect(card).toHaveTextContent(/Order by/)
+    await userEvent.click(within(card).getByRole('button', { name: 'Show details for TSH-BLK-M' }))
+    const ev = within(card).getByTestId('evidence')
+    expect(within(ev).getByText('Why this quantity')).toBeInTheDocument()
+    expect(within(ev).getByTestId('supplier-comparison')).toBeInTheDocument()
+    expect(within(card).getByRole('button', { name: /approve/i })).toBeInTheDocument()
+  })
+
+  it('keeps the table on wide screens', async () => {
+    phone(true)
+    mockApi({ ...me(), ...planRoutes() })
+    renderApp('/replenishment', { as: 'manager' })
+    expect(await screen.findByRole('button', { name: 'Show details for TSH-BLK-M' })).toBeInTheDocument()
+    expect(screen.getAllByRole('table').length).toBeGreaterThan(0)
+    expect(screen.queryByRole('list', { name: 'Recommendations' })).not.toBeInTheDocument()
+  })
+
+  const DASH = { 'GET /dashboard': [500, { detail: { code: 'x', message: 'not needed' } }] }
+  it.each([
+    [{ label: 'simulated', kind: 'default', days: 30, seeded_at: '2026-12-01T00:00:00Z', real_sales: 0 }, /Simulated demo data.*30 days/],
+    [{ label: 'mixed', kind: 'extended', days: 400, seeded_at: '2026-12-01T00:00:00Z', real_sales: 3 }, /Mixed data.*3 real sale/],
+  ])('labels %o data on every page', async (status, text) => {
+    mockApi({ ...me(), ...DASH, 'GET /demo-data': [200, status] })
+    renderApp('/', { as: 'manager' })
+    expect(await screen.findByTestId('demo-banner')).toHaveTextContent(text)
+  })
+
+  it('shows no banner for actual business data', async () => {
+    const calls = mockApi({ ...me(), ...DASH, 'GET /demo-data': [200, { label: 'actual', kind: null, days: null, seeded_at: null, real_sales: null }] })
+    renderApp('/', { as: 'manager' })
+    await waitFor(() => expect(calls.some((c) => c.path === '/demo-data')).toBe(true))
+    expect(screen.queryByTestId('demo-banner')).not.toBeInTheDocument()
+  })
+})

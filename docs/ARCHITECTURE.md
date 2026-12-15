@@ -375,6 +375,18 @@ received, closed-short, rejected and cancelled orders contribute nothing.
   `SupplierPriceOut.target_label` (display-only, read-only relationships; no migration) names the item.
 * **Store settings:** store state (admins only). **Assistant:** lists all four agents.
 
+### 12.4b Demo data (R5, implemented)
+* `app.seed --demo` sets `store_settings.demo_data_info` = `{simulated: true, kind: default|extended, days,
+  seeded_at, rng_seed, sales, label, note}`. Sales created at or after `seeded_at` are real; the store label
+  is `actual` (no marker), `simulated` (no real sale) or `mixed`. `services/demo_data.py` computes it;
+  `GET /api/v1/demo-data` (any signed-in user) feeds a banner on every page. Point-in-time labels at T are
+  unchanged (`History.data_label`), so simulated festivals never become evidence for actual or mixed data.
+* `check_demo_allowed` runs before any write: refuses real sales, an unmarked catalogue, or
+  `--extended-history` over a default demo; a repeated `--demo` is a no-op.
+* `--extended-history` (requires `--demo`): 400 days, category/month seasonality, weekly restocks,
+  three fictional calendar entries (`is_simulated`, read-only, names end "(simulated)").
+* Demo timestamps are now stored as true UTC (previously IST wall-clock labelled UTC, ~5.5 h late).
+
 ### 12.5 Known limitations
 Daily stock-out detection is approximate (closing balances); supplier lead time and order charge are current
 values only (historical feasibility labels say so); first 2 days of a real demand jump stay capped; < 24 months
@@ -382,4 +394,5 @@ mixes growth into seasonality; accuracy unproven until real data; one store; unt
 Re-categorising a product changes rebuilt (not stored) category history; seasonality is per category only.
 AI: the numeric check cannot catch a wrong statement that reuses a correct figure; LLM explanations may exceed
 the default token budget on large stores (then the built-in explanation is shown).
-UI: the default 30-day demo seed is not yet marked as simulated, so it shows as "Actual data" (labelling is R5).
+Demo databases seeded before R5 carry no marker and therefore count as actual data (re-seed a fresh database).
+Phone layouts: Replenishment uses cards below 768 px; other wide tables hide secondary columns on phones.

@@ -162,6 +162,7 @@ function PlanToolbar({ plan, generate, generating }) {
 function PlanTab({ plan, loading, error, generate, generating, notice, setNotice, reload }) {
   const [priority, setPriority] = useState('')
   const [open, setOpen] = useState(null)
+  const wide = useWide()
   const [drafts, setDrafts] = useState(null)
   const [actionError, setActionError] = useState('')
   const [making, setMaking] = useState(false)
@@ -263,14 +264,24 @@ function PlanTab({ plan, loading, error, generate, generating, notice, setNotice
                 Create draft purchase orders
               </Button>
             </div>
-            <Table
-              head={['', 'Item', 'Priority', { label: 'Quantity', right: true }, 'Supplier', 'Order by', 'Stock-out', 'Support', 'Status']}
-              empty={!recs.length && <EmptyState>No recommendations{priority ? ' at this priority' : ''}.</EmptyState>}
-            >
+            {wide ? (
+              <Table
+                head={['', 'Item', 'Priority', { label: 'Quantity', right: true }, 'Supplier', 'Order by', 'Stock-out', 'Support', 'Status']}
+                empty={!recs.length && <EmptyState>No recommendations{priority ? ' at this priority' : ''}.</EmptyState>}
+              >
+                {recs.map((r) => (
+                  <RecRows key={r.id} rec={r} open={open === r.id} onToggle={() => setOpen(open === r.id ? null : r.id)} onChanged={reload} onError={setActionError} />
+                ))}
+              </Table>
+            ) : (
+            /* phones: one card per recommendation; the evidence opens at full width */
+            <ul className="space-y-3" aria-label="Recommendations">
+              {!recs.length && <EmptyState>No recommendations{priority ? ' at this priority' : ''}.</EmptyState>}
               {recs.map((r) => (
-                <RecRows key={r.id} rec={r} open={open === r.id} onToggle={() => setOpen(open === r.id ? null : r.id)} onChanged={reload} onError={setActionError} />
+                <RecCard key={r.id} rec={r} open={open === r.id} onToggle={() => setOpen(open === r.id ? null : r.id)} onChanged={reload} onError={setActionError} />
               ))}
-            </Table>
+            </ul>
+            )}
           </Card>
           {s.no_forecast.length > 0 && (
             <Card title="Not enough history to forecast">
@@ -330,6 +341,56 @@ function RecRows({ rec, open, onToggle, onChanged, onError }) {
         </tr>
       )}
     </>
+  )
+}
+
+// Phones get cards instead of the wide table. Only one layout is rendered so
+// each action button exists once; without matchMedia (tests) the table is used.
+const WIDE = '(min-width: 768px)'
+function useWide() {
+  const mq = useMemo(() => (typeof window !== 'undefined' && window.matchMedia ? window.matchMedia(WIDE) : null), [])
+  const [wide, setWide] = useState(mq ? mq.matches : true)
+  useEffect(() => {
+    if (!mq) return undefined
+    const on = (e) => setWide(e.matches)
+    mq.addEventListener('change', on)
+    return () => mq.removeEventListener('change', on)
+  }, [mq])
+  return wide
+}
+
+function RecCard({ rec, open, onToggle, onChanged, onError }) {
+  const d = rec.data
+  const sup = d.suppliers?.suppliers?.find((x) => x.supplier_id === (rec.supplier_id ?? d.suppliers?.recommended))
+  const [p, pc] = PRIORITY[rec.priority] ?? PRIORITY.none
+  const [st, sc] = REC_STATUS[rec.status] ?? [rec.status, 'slate']
+  return (
+    <li className="rounded-lg ring-1 ring-slate-200">
+      <button onClick={onToggle} aria-expanded={open} aria-label={`${open ? 'Hide' : 'Show'} details for ${d.sku}`} className="flex w-full items-start gap-2 p-3 text-left">
+        {open ? <ChevronDown className="mt-0.5 size-4 shrink-0 text-slate-500" /> : <ChevronRight className="mt-0.5 size-4 shrink-0 text-slate-500" />}
+        <span className="min-w-0 flex-1">
+          <span className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-medium text-slate-900">{d.label}</span>
+            <span className="text-lg font-semibold tabular-nums">{qty(rec.recommended_qty)}</span>
+          </span>
+          <span className="block font-mono text-xs text-slate-500">{d.sku}</span>
+          <span className="mt-1 flex flex-wrap gap-1">
+            <Badge color={pc}>{p}</Badge>
+            <Badge color={sc}>{st}</Badge>
+            {d.overdue && <Badge color="red">overdue</Badge>}
+          </span>
+          <span className="mt-1 block text-xs text-slate-600">
+            Order by {day(d.order_by)} · stock-out {day(d.stock_out?.stock_out_date)} · {sup ? sup.supplier_name : 'no eligible supplier'} · support {d.support?.level ?? '—'}
+          </span>
+        </span>
+      </button>
+      {open && (
+        <div className="border-t border-slate-100 bg-slate-50/60 p-3">
+          <Evidence data={d} />
+          <RecActions rec={rec} onChanged={onChanged} onError={onError} />
+        </div>
+      )}
+    </li>
   )
 }
 
@@ -637,7 +698,7 @@ function IndicatorTab({ plan, loading, error, generate, generating, kind }) {
               <p className="mb-3 text-sm text-slate-500">
                 Recent 28-day sales rate compared with the 28 days before it, using in-stock days only. Independent of stock levels: a falling item may still need a small order.
               </p>
-              <Table head={['Item', { label: 'Trend (recent ÷ previous)', right: true }, { label: 'Threshold', right: true }, 'Evidence', 'Suggested action']} empty={!s.falling_demand.length && <EmptyState>No variants show falling demand.</EmptyState>}>
+              <Table head={['Item', { label: 'Trend (recent ÷ previous)', right: true }, { label: 'Threshold', right: true, className: 'hidden sm:table-cell' }, 'Evidence', 'Suggested action']} empty={!s.falling_demand.length && <EmptyState>No variants show falling demand.</EmptyState>}>
                 {s.falling_demand.map((x) => (
                   <tr key={x.variant_id}>
                     <Td>
@@ -645,7 +706,7 @@ function IndicatorTab({ plan, loading, error, generate, generating, kind }) {
                       <div className="font-mono text-xs text-slate-500">{x.sku}</div>
                     </Td>
                     <Td right>{dec(x.t_raw)}</Td>
-                    <Td right>{dec(x.threshold, 2)}</Td>
+                    <Td right className="hidden sm:table-cell">{dec(x.threshold, 2)}</Td>
                     <Td className="text-xs">
                       {x.evidence?.recent && `Recent ${qty(x.evidence.recent.units)} units / ${qty(x.evidence.recent.days_in_stock)} days`}
                       {x.evidence?.previous && ` · previous ${qty(x.evidence.previous.units)} units / ${qty(x.evidence.previous.days_in_stock)} days`}
@@ -659,17 +720,17 @@ function IndicatorTab({ plan, loading, error, generate, generating, kind }) {
             <>
               <Card title="Excess stock">
                 <p className="mb-3 text-sm text-slate-500">Stock position above the look-ahead demand plus safety stock. Independent of the demand trend.</p>
-                <Table head={['Item', { label: 'Position', right: true }, { label: 'Look-ahead demand', right: true }, { label: 'Excess units', right: true }, { label: 'Days of cover', right: true }, { label: 'Value at cost', right: true }, 'Suggested action']} empty={!s.excess_stock.length && <EmptyState>No excess stock.</EmptyState>}>
+                <Table head={['Item', { label: 'Position', right: true, className: 'hidden md:table-cell' }, { label: 'Look-ahead demand', right: true, className: 'hidden md:table-cell' }, { label: 'Excess units', right: true }, { label: 'Days of cover', right: true, className: 'hidden md:table-cell' }, { label: 'Value at cost', right: true }, 'Suggested action']} empty={!s.excess_stock.length && <EmptyState>No excess stock.</EmptyState>}>
                   {s.excess_stock.map((x) => (
                     <tr key={x.variant_id}>
                       <Td>
                         <div className="font-medium">{x.label}</div>
                         <div className="font-mono text-xs text-slate-500">{x.sku}</div>
                       </Td>
-                      <Td right>{qty(x.stock_position)}</Td>
-                      <Td right>{qty(x.lookahead_demand)}</Td>
+                      <Td right className="hidden md:table-cell">{qty(x.stock_position)}</Td>
+                      <Td right className="hidden md:table-cell">{qty(x.lookahead_demand)}</Td>
                       <Td right>{qty(x.excess_units)}</Td>
-                      <Td right>{x.days_of_cover ? qty(x.days_of_cover) : '—'}</Td>
+                      <Td right className="hidden md:table-cell">{x.days_of_cover ? qty(x.days_of_cover) : '—'}</Td>
                       <Td right>{formatINR(x.value)}</Td>
                       <Td className="text-xs">
                         {x.recommendation}
@@ -718,6 +779,9 @@ function CalendarTab() {
   const stateName = Object.fromEntries(listOf(states.data).map((s) => [s.code, s.name]))
   const catName = Object.fromEntries(listOf(cats.data).map((c) => [c.id, c.name]))
 
+  const regions = (f) => (f.states.length ? f.states.map((c) => stateName[c] ?? c).join(', ') : 'All states')
+  const categories = (f) => (f.category_ids.length ? f.category_ids.map((c) => catName[c] ?? `#${c}`).join(', ') : 'All categories')
+  const pct = (v) => (v === null ? '—' : `${Number(v) > 0 ? '+' : ''}${Number(v)}%`)
   const showHistory = async (f) => setHistory({ f, rows: await api(`/festivals/${f.lineage_id}/history`) })
 
   return (
@@ -739,20 +803,24 @@ function CalendarTab() {
       {loading ? (
         <Spinner />
       ) : (
-        <Table head={['Name', 'Dates', 'Regions', 'Categories', { label: 'Expected change', right: true }, { label: 'Prep days', right: true }, 'Status', '']} empty={!data?.items?.length && <EmptyState>No calendar entries.</EmptyState>}>
+        <Table head={['Name', { label: 'Dates', className: 'hidden sm:table-cell' }, { label: 'Regions', className: 'hidden md:table-cell' }, { label: 'Categories', className: 'hidden md:table-cell' }, { label: 'Expected change', right: true, className: 'hidden sm:table-cell' }, { label: 'Prep days', right: true, className: 'hidden md:table-cell' }, 'Status', '']} empty={!data?.items?.length && <EmptyState>No calendar entries.</EmptyState>}>
           {data?.items?.map((f) => (
             <tr key={f.id}>
               <Td>
                 <div className="font-medium">{f.name}</div>
                 <div className="text-xs capitalize text-slate-500">{f.type}</div>
+                <div className="text-xs text-slate-500 md:hidden">
+                  <span className="sm:hidden">{day(f.start_date)} – {day(f.end_date)} · {pct(f.expected_change_pct)} · </span>
+                  {regions(f)} · {categories(f)} · prep {f.prep_days} days
+                </div>
               </Td>
-              <Td className="whitespace-nowrap">
+              <Td className="hidden whitespace-nowrap sm:table-cell">
                 {day(f.start_date)} – {day(f.end_date)}
               </Td>
-              <Td className="text-xs">{f.states.length ? f.states.map((c) => stateName[c] ?? c).join(', ') : 'All states'}</Td>
-              <Td className="text-xs">{f.category_ids.length ? f.category_ids.map((c) => catName[c] ?? `#${c}`).join(', ') : 'All categories'}</Td>
-              <Td right>{f.expected_change_pct === null ? '—' : `${Number(f.expected_change_pct) > 0 ? '+' : ''}${Number(f.expected_change_pct)}%`}</Td>
-              <Td right>{f.prep_days}</Td>
+              <Td className="hidden text-xs md:table-cell">{regions(f)}</Td>
+              <Td className="hidden text-xs md:table-cell">{categories(f)}</Td>
+              <Td right className="hidden sm:table-cell">{pct(f.expected_change_pct)}</Td>
+              <Td right className="hidden md:table-cell">{f.prep_days}</Td>
               <Td>
                 <div className="flex flex-wrap gap-1">
                   {f.is_simulated && <SourceBadge kind="simulated" />}
