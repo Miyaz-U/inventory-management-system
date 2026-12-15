@@ -27,7 +27,8 @@ export default function Labels() {
           ))}
         </div>
       </div>
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 print:grid-cols-4 print:gap-2">
+      {/* label sheet: always black on white (printing and scanning), in either theme */}
+      <div data-theme="light" data-testid="label-sheet" className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 print:grid-cols-4 print:gap-2">
         {labels.map(({ v, key }) => (
           <div key={key} className="break-inside-avoid rounded-lg bg-white p-3 text-center ring-1 ring-slate-300" data-testid="label">
             <p className="truncate text-xs font-semibold">{p.name}</p>

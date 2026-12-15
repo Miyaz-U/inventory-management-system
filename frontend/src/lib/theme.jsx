@@ -71,6 +71,33 @@ export function useTheme() {
   return ctx
 }
 
+// Chart colours per theme (Recharts takes colours as props, so they cannot come from CSS classes).
+// Light values are the ones the charts used before theming; dark ones are lighter so they read on dark cards.
+export const CHART_COLORS = {
+  light: {
+    grid: '#e2e8f0', axis: '#64748b', sales: '#e11d48', cash: '#10b981', upi: '#e11d48', card: '#0ea5e9',
+    tooltip: { background: '#ffffff', border: '#e2e8f0', text: '#0f172a' }, cursor: '#f1f5f9',
+  },
+  dark: {
+    grid: '#334155', axis: '#94a3b8', sales: '#fb7185', cash: '#34d399', upi: '#fb7185', card: '#38bdf8',
+    tooltip: { background: '#0f172a', border: '#334155', text: '#e2e8f0' }, cursor: '#1e293b',
+  },
+}
+
+/** Colours for Recharts in the current theme; changes immediately when the theme switches. */
+export function useChartColors() {
+  const c = CHART_COLORS[useTheme().theme] ?? CHART_COLORS.light
+  return useMemo(() => ({
+    ...c,
+    tooltipProps: {
+      contentStyle: { background: c.tooltip.background, borderColor: c.tooltip.border, color: c.tooltip.text, borderRadius: 8 },
+      labelStyle: { color: c.tooltip.text },
+      itemStyle: { color: c.tooltip.text },
+      cursor: { fill: c.cursor, stroke: c.grid },
+    },
+  }), [c])
+}
+
 const OPTIONS = [
   { value: 'light', label: 'Light', icon: Sun },
   { value: 'system', label: 'System', icon: Monitor },
@@ -79,7 +106,7 @@ const OPTIONS = [
 
 const TONES = {
   // on the always-dark sidebar
-  sidebar: { group: 'bg-white/5 ring-1 ring-white/10', on: 'bg-white/15 text-white', off: 'text-slate-400 hover:text-white' },
+  sidebar: { group: 'bg-chalk/5 ring-1 ring-chalk/10', on: 'bg-chalk/15 text-chalk', off: 'text-ink-400 hover:text-chalk' },
   // on page surfaces (login page, mobile header)
   surface: { group: 'bg-slate-100 ring-1 ring-slate-200', on: 'bg-white text-slate-900 shadow-sm', off: 'text-slate-500 hover:text-slate-900' },
 }

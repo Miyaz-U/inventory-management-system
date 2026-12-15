@@ -4,10 +4,10 @@ import { useEffect, useId } from 'react'
 const cx = (...c) => c.filter(Boolean).join(' ')
 
 const BTN = {
-  primary: 'bg-brand-600 text-white hover:bg-brand-700 shadow-sm',
+  primary: 'bg-brand-solid text-on-brand hover:bg-brand-solid-hover shadow-sm',
   secondary: 'bg-white text-slate-700 ring-1 ring-slate-300 hover:bg-slate-50',
   ghost: 'text-slate-600 hover:bg-slate-100',
-  danger: 'bg-red-600 text-white hover:bg-red-700',
+  danger: 'bg-danger-solid text-on-brand hover:bg-danger-solid-hover',
 }
 
 export function Button({ variant = 'primary', loading, className, children, disabled, ...props }) {
@@ -165,7 +165,7 @@ export function Modal({ open, title, onClose, children }) {
   }, [open, onClose])
   if (!open) return null
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/40 p-0 sm:items-center sm:p-4">
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-scrim/40 p-0 sm:items-center sm:p-4">
       <div role="dialog" aria-modal="true" aria-label={title} className="w-full max-w-lg rounded-t-2xl bg-white shadow-xl sm:rounded-2xl">
         <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
           <h2 className="text-base font-semibold">{title}</h2>

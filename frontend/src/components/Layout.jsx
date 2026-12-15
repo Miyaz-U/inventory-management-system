@@ -11,21 +11,21 @@ const ROLE_LABEL = { admin: 'Administrator', manager: 'Manager', cashier: 'Cashi
 function Sidebar({ onNavigate }) {
   const { user, logout } = useAuth()
   return (
-    <div className="flex h-full flex-col bg-slate-900 text-slate-300">
+    <div className="flex h-full flex-col bg-ink-900 text-ink-300">
       <div className="flex items-center gap-2 px-5 py-5">
-        <span className="rounded-lg bg-brand-600 p-1.5 text-white">
+        <span className="rounded-lg bg-brand-solid p-1.5 text-on-brand">
           <Shirt className="size-5" aria-hidden />
         </span>
         <div>
-          <p className="text-sm font-semibold text-white">Trendz Retail</p>
-          <p className="text-xs text-slate-400">Inventory &amp; POS</p>
+          <p className="text-sm font-semibold text-chalk">Trendz Retail</p>
+          <p className="text-xs text-ink-400">Inventory &amp; POS</p>
         </div>
       </div>
       <nav aria-label="Main" className="flex-1 space-y-1 overflow-y-auto px-3 pb-4">
         {navFor(user.role).map(({ to, label, icon: Icon, section }, i, arr) => (
           <div key={to}>
           {section && section !== arr[i - 1]?.section && (
-            <p className="px-3 pb-1 pt-4 text-[11px] font-semibold uppercase tracking-wider text-slate-500">{section}</p>
+            <p className="px-3 pb-1 pt-4 text-[11px] font-semibold uppercase tracking-wider text-ink-500">{section}</p>
           )}
           <NavLink
             to={to}
@@ -33,7 +33,7 @@ function Sidebar({ onNavigate }) {
             onClick={onNavigate}
             className={({ isActive }) =>
               `flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition ${
-                isActive ? 'bg-white/10 text-white' : 'hover:bg-white/5 hover:text-white'
+                isActive ? 'bg-chalk/10 text-chalk' : 'hover:bg-chalk/5 hover:text-chalk'
               }`
             }
           >
@@ -43,13 +43,13 @@ function Sidebar({ onNavigate }) {
           </div>
         ))}
       </nav>
-      <div className="border-t border-white/10 p-4">
-        <p className="truncate text-sm font-medium text-white">{user.full_name}</p>
-        <p className="text-xs text-slate-400">{ROLE_LABEL[user.role]}</p>
+      <div className="border-t border-chalk/10 p-4">
+        <p className="truncate text-sm font-medium text-chalk">{user.full_name}</p>
+        <p className="text-xs text-ink-400">{ROLE_LABEL[user.role]}</p>
         <ThemeToggle tone="sidebar" className="mt-3" />
         <button
           onClick={logout}
-          className="mt-3 flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm hover:bg-white/5 hover:text-white"
+          className="mt-3 flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm hover:bg-chalk/5 hover:text-chalk"
         >
           <LogOut className="size-4" aria-hidden /> Sign out
         </button>
@@ -88,7 +88,7 @@ export default function Layout() {
       </aside>
       {open && (
         <div className="fixed inset-0 z-40 lg:hidden">
-          <div className="absolute inset-0 bg-slate-900/50" onClick={() => setOpen(false)} />
+          <div className="absolute inset-0 bg-scrim/50" onClick={() => setOpen(false)} />
           <aside className="absolute inset-y-0 left-0 w-64">
             <Sidebar onNavigate={() => setOpen(false)} />
           </aside>

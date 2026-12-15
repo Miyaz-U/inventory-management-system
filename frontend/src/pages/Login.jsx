@@ -37,11 +37,11 @@ export default function Login() {
 
   return (
     <div className="grid min-h-screen lg:grid-cols-2">
-      <div className="relative hidden overflow-hidden bg-slate-900 lg:block">
-        <div className="absolute inset-0 bg-gradient-to-br from-brand-600/40 via-slate-900 to-slate-900" />
-        <div className="relative flex h-full flex-col justify-between p-12 text-white">
+      <div className="relative hidden overflow-hidden bg-ink-900 lg:block">
+        <div className="absolute inset-0 bg-gradient-to-br from-brand-solid/40 via-ink-900 to-ink-900" />
+        <div className="relative flex h-full flex-col justify-between p-12 text-chalk">
           <div className="flex items-center gap-2">
-            <span className="rounded-lg bg-brand-600 p-2">
+            <span className="rounded-lg bg-brand-solid p-2 text-on-brand">
               <Shirt className="size-6" aria-hidden />
             </span>
             <span className="text-lg font-semibold">Trendz Retail</span>
@@ -52,11 +52,11 @@ export default function Login() {
               <br />
               with clarity.
             </h2>
-            <p className="mt-4 max-w-md text-slate-300">
+            <p className="mt-4 max-w-md text-ink-300">
               Sizes, colours, stock, billing and AI insights — all in one place.
             </p>
           </div>
-          <p className="text-sm text-slate-400">Inventory · POS · Analytics</p>
+          <p className="text-sm text-ink-400">Inventory · POS · Analytics</p>
         </div>
       </div>
       <div className="relative flex items-center justify-center p-6 pt-16 lg:pt-6">

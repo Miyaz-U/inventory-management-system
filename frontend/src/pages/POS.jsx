@@ -236,7 +236,12 @@ function UpiQr({ store, amount, note }) {
   if (!store?.upi_id) return <p className="text-xs text-slate-500">No UPI ID set in Store settings — ask the customer to pay to the store UPI ID.</p>
   return (
     <div className="flex items-start gap-3">
-      {src && <img src={src} alt={`UPI QR for ${formatINR(amount)}`} className="size-32 rounded ring-1 ring-slate-200" />}
+      {/* always black on white so phones can scan it, in either theme */}
+      {src && (
+        <span data-theme="light" data-testid="upi-qr" className="shrink-0 rounded bg-white p-1 ring-1 ring-slate-200">
+          <img src={src} alt={`UPI QR for ${formatINR(amount)}`} className="size-32" />
+        </span>
+      )}
       <p className="text-xs text-amber-800">
         <strong>Showing this QR is not payment.</strong> Check that {formatINR(amount)} reached <span className="font-mono">{store.upi_id}</span> in
         the store's UPI app, note the UTR, then tick “Payment received”.
@@ -264,8 +269,8 @@ export function PaymentPanel({ due, store, note, busy, error, onSubmit, submitLa
 
   return (
     <div className="space-y-4">
-      <div className="rounded-xl bg-slate-900 px-4 py-3 text-white">
-        <p className="text-xs uppercase tracking-wide text-slate-300">Amount due</p>
+      <div className="rounded-xl bg-ink-900 px-4 py-3 text-chalk">
+        <p className="text-xs uppercase tracking-wide text-ink-300">Amount due</p>
         <p className="text-3xl font-semibold" data-testid="amount-due">{formatINR(due, { whole: true })}</p>
       </div>
       {due > 0 &&

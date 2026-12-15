@@ -2,12 +2,14 @@ import { AlertTriangle, IndianRupee, Package, Receipt, RefreshCw, ShoppingBag } 
 import { Area, AreaChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { Alert, Button, Card, EmptyState, PageHeader, Spinner, StatCard } from '../components/ui.jsx'
 import { formatCompactINR, formatDate, formatINR, formatNumber, toNumber } from '../lib/format.js'
+import { useChartColors } from '../lib/theme.jsx'
 import { useApi } from '../lib/useApi.js'
 
-const METHOD = { cash: { label: 'Cash', color: '#10b981' }, upi: { label: 'UPI', color: '#e11d48' }, card: { label: 'Card', color: '#0ea5e9' } }
+const METHOD = { cash: { label: 'Cash' }, upi: { label: 'UPI' }, card: { label: 'Card' } }
 
 export default function Dashboard() {
   const { data, error, loading, reload } = useApi('/dashboard')
+  const chart = useChartColors()
 
   const header = (
     <PageHeader
@@ -24,7 +26,7 @@ export default function Dashboard() {
   if (error) return <>{header}<Alert>{error}</Alert></>
 
   const trend = data.sales_trend.map((d) => ({ ...d, net: toNumber(d.net_sales) }))
-  const mix = data.payment_mix.map((m) => ({ ...m, value: toNumber(m.amount), ...METHOD[m.method] }))
+  const mix = data.payment_mix.map((m) => ({ ...m, value: toNumber(m.amount), ...METHOD[m.method], color: chart[m.method] }))
   const mixTotal = mix.reduce((s, m) => s + m.value, 0)
   const avgBill = data.last_30_days.bills ? toNumber(data.last_30_days.net_sales) / data.last_30_days.bills : 0
 
@@ -49,18 +51,19 @@ export default function Dashboard() {
               <AreaChart data={trend} margin={{ left: 0, right: 8, top: 8 }}>
                 <defs>
                   <linearGradient id="sales" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#e11d48" stopOpacity={0.25} />
-                    <stop offset="100%" stopColor="#e11d48" stopOpacity={0} />
+                    <stop offset="0%" stopColor={chart.sales} stopOpacity={0.25} />
+                    <stop offset="100%" stopColor={chart.sales} stopOpacity={0} />
                   </linearGradient>
                 </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
-                <XAxis dataKey="date" tickFormatter={(d) => formatDate(d)} tick={{ fontSize: 12, fill: '#64748b' }} minTickGap={24} />
-                <YAxis tickFormatter={formatCompactINR} tick={{ fontSize: 12, fill: '#64748b' }} width={64} />
+                <CartesianGrid strokeDasharray="3 3" stroke={chart.grid} vertical={false} />
+                <XAxis dataKey="date" tickFormatter={(d) => formatDate(d)} tick={{ fontSize: 12, fill: chart.axis }} minTickGap={24} />
+                <YAxis tickFormatter={formatCompactINR} tick={{ fontSize: 12, fill: chart.axis }} width={64} />
                 <Tooltip
+                  {...chart.tooltipProps}
                   formatter={(v) => [formatINR(v), 'Net sales']}
                   labelFormatter={(d) => formatDate(d, { weekday: 'short', day: 'numeric', month: 'short' })}
                 />
-                <Area isAnimationActive={false} type="monotone" dataKey="net" stroke="#e11d48" strokeWidth={2} fill="url(#sales)" />
+                <Area isAnimationActive={false} type="monotone" dataKey="net" stroke={chart.sales} strokeWidth={2} fill="url(#sales)" />
               </AreaChart>
             </ResponsiveContainer>
           </div>
@@ -79,7 +82,7 @@ export default function Dashboard() {
                         <Cell key={m.method} fill={m.color} />
                       ))}
                     </Pie>
-                    <Tooltip formatter={(v) => formatINR(v)} />
+                    <Tooltip {...chart.tooltipProps} formatter={(v) => formatINR(v)} />
                   </PieChart>
                 </ResponsiveContainer>
               </div>

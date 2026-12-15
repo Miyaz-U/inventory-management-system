@@ -27,7 +27,7 @@ export default function Invoice() {
         <Link to={`/sales/${s.id}`}><Button variant="secondary"><ArrowLeft className="size-4" aria-hidden /> Back</Button></Link>
         <Button onClick={() => window.print()}><Printer className="size-4" aria-hidden /> Print</Button>
       </div>
-      <article className="mx-auto max-w-2xl bg-white p-6 text-sm text-slate-900 shadow-sm ring-1 ring-slate-200 print:max-w-none print:p-0 print:shadow-none print:ring-0" aria-label="Tax invoice">
+      <article data-theme="light" className="mx-auto max-w-2xl bg-white p-6 text-sm text-slate-900 shadow-sm ring-1 ring-slate-200 print:max-w-none print:p-0 print:shadow-none print:ring-0" aria-label="Tax invoice">
         <header className="border-b border-dashed border-slate-300 pb-3 text-center">
           <h1 className="text-xl font-semibold">{st.store_name}</h1>
           {st.address && <p>{st.address}</p>}

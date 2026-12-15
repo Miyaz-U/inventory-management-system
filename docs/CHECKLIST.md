@@ -48,7 +48,8 @@ Legend: `[x]` done and tested · `[~]` in progress · `[ ]` not started
 | 2026-12-15 | R5 docs | P4 checklist updated to the four-agent workflow (order, tool lists, explanation-only replenishment agent), checked against `app/ai/graph.py` and `app/ai/tools.py` | docs only; `test_ai_replenishment.py` 27 passed | `66c258a` |
 | 2026-12-15 | UI fix | All text areas non-resizable: one global base rule in `index.css` (`resize: none !important; overflow-y: auto`), covers current and future textareas | Vitest 96 passed; Playwright 22 passed; build OK | `18c8936` |
 | 2026-12-15 | UI fix | Text-area browser test compares size only (async banner/form data moved the box down the page in full runs) | Playwright 22 passed in 3 consecutive full runs | `082f95f` |
-| 2026-12-15 | Theme T1 | Light/Dark/System foundation: dark variable remap + explicit light restore block (`index.css`), fixed tokens for T2, no-flash inline script (`index.html`), `lib/theme.jsx` (provider, localStorage `trendz.theme`, System follows device live, other tabs sync, accessible toggle); toggle in sidebar, mobile header, slide-out menu, Login | Vitest 104 passed; Playwright 27 passed; build OK; ESLint (temporary install) clean | see git log |
+| 2026-12-15 | Theme T1 | Light/Dark/System foundation: dark variable remap + explicit light restore block (`index.css`), fixed tokens for T2, no-flash inline script (`index.html`), `lib/theme.jsx` (provider, localStorage `trendz.theme`, System follows device live, other tabs sync, accessible toggle); toggle in sidebar, mobile header, slide-out menu, Login | Vitest 104 passed; Playwright 27 passed; build OK; ESLint (temporary install) clean | `d31c901` |
+| 2026-12-15 | Theme T2 | Ink tokens for sidebar / Login panel / POS amount-due; solid rose + danger buttons fixed; themed scrim (black in dark); `useChartColors()` for Dashboard + Reports; invoice, label sheet and UPI QR in `data-theme="light"` areas; print forces light | Vitest 106 passed; Playwright 33 passed; build OK; ESLint (temporary) clean | see git log |
 
 ## P1 — Foundation & dashboard
 - [x] Backend project (uv, Python 3.13.5), config, DB session, error handling, security headers
@@ -155,6 +156,6 @@ Legend: `[x]` done and tested · `[~]` in progress · `[ ]` not started
 
 ## Theme — Light / Dark / System
 - [x] T1 foundation: variables, no-flash script, provider + persistence, toggle (sidebar, mobile header, slide-out menu, Login), tests
-- [ ] T2 special cases (sidebar/Login panel/POS total ink, solid buttons, backdrops, mobile header), chart colours, light-only invoice/labels/QR + print
+- [x] T2 special cases (sidebar/Login panel/POS total ink, solid buttons, backdrops, mobile header), chart colours, light-only invoice/labels/QR + print
 - [ ] T3 every page in both themes (desktop + phone), contrast check
 - [ ] T4 tests, docs, final integration

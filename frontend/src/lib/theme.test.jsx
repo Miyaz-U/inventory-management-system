@@ -2,7 +2,8 @@ import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mockApi, renderApp, USERS } from '../test/utils.jsx'
-import { readPreference, resolveTheme, THEME_KEY, ThemeProvider, ThemeToggle, useTheme } from './theme.jsx'
+import { Button } from '../components/ui.jsx'
+import { CHART_COLORS, readPreference, resolveTheme, THEME_KEY, ThemeProvider, ThemeToggle, useChartColors, useTheme } from './theme.jsx'
 
 // A controllable prefers-color-scheme media query.
 function stubSystem(dark) {
@@ -123,5 +124,29 @@ describe('theme toggle', () => {
     screen.getAllByRole('radio', { name: 'Dark theme' }).forEach((r) => expect(r).toHaveAttribute('aria-checked', 'true'))
     await userEvent.click(screen.getByRole('button', { name: 'Open menu' }))
     expect(screen.getAllByRole('radiogroup', { name: 'Theme' })).toHaveLength(3)
+  })
+})
+
+describe('T2 exceptions', () => {
+  function Chart() {
+    const c = useChartColors()
+    return <p data-testid="chart">{[c.grid, c.axis, c.sales, c.cash, c.upi, c.card, c.tooltipProps.contentStyle.background].join(' ')}</p>
+  }
+
+  it('gives charts the colours of the current theme and updates them on a switch', async () => {
+    stubSystem(false)
+    render(<ThemeProvider><ThemeToggle /><Chart /></ThemeProvider>)
+    const want = (t) => { const c = CHART_COLORS[t]; return [c.grid, c.axis, c.sales, c.cash, c.upi, c.card, c.tooltip.background].join(' ') }
+    expect(screen.getByTestId('chart')).toHaveTextContent(want('light'))
+    await userEvent.click(radio('Dark'))
+    expect(screen.getByTestId('chart')).toHaveTextContent(want('dark'))
+    // the light chart colours are exactly the ones used before theming
+    expect(CHART_COLORS.light).toMatchObject({ grid: '#e2e8f0', axis: '#64748b', sales: '#e11d48', cash: '#10b981', upi: '#e11d48', card: '#0ea5e9' })
+  })
+
+  it('solid buttons use the fixed (never remapped) colours', () => {
+    render(<><Button>Save</Button><Button variant="danger">Delete</Button></>)
+    expect(screen.getByRole('button', { name: 'Save' })).toHaveClass('bg-brand-solid', 'text-on-brand', 'hover:bg-brand-solid-hover')
+    expect(screen.getByRole('button', { name: 'Delete' })).toHaveClass('bg-danger-solid', 'text-on-brand', 'hover:bg-danger-solid-hover')
   })
 })

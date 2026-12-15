@@ -6,6 +6,7 @@ import { Table, Td } from '../components/widgets.jsx'
 import { download } from '../lib/api.js'
 import { formatCompactINR, formatDate, formatINR, formatNumber, toNumber } from '../lib/format.js'
 import { qs, useListParams } from '../lib/hooks.js'
+import { useChartColors } from '../lib/theme.jsx'
 import { useApi } from '../lib/useApi.js'
 
 const TABS = [
@@ -34,6 +35,7 @@ function DownloadButton({ path }) {
 function DailySales({ lp }) {
   const range = { start: lp.get('start'), end: lp.get('end') }
   const { data, error, loading } = useApi(`/reports/daily-sales${qs(range)}`)
+  const chart = useChartColors()
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-end gap-2">
@@ -54,11 +56,11 @@ function DailySales({ lp }) {
             <div className="h-64">
               <ResponsiveContainer>
                 <BarChart data={data.days.map((d) => ({ ...d, net: toNumber(d.net_sales) }))}>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
-                  <XAxis dataKey="date" tickFormatter={(d) => formatDate(d)} tick={{ fontSize: 12 }} />
-                  <YAxis tickFormatter={formatCompactINR} tick={{ fontSize: 12 }} width={60} />
-                  <Tooltip formatter={(v) => formatINR(v)} labelFormatter={(d) => formatDate(d, { weekday: 'short', day: '2-digit', month: 'short' })} />
-                  <Bar dataKey="net" name="Net sales" fill="#e11d48" radius={[4, 4, 0, 0]} isAnimationActive={false} />
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={chart.grid} />
+                  <XAxis dataKey="date" tickFormatter={(d) => formatDate(d)} tick={{ fontSize: 12, fill: chart.axis }} />
+                  <YAxis tickFormatter={formatCompactINR} tick={{ fontSize: 12, fill: chart.axis }} width={60} />
+                  <Tooltip {...chart.tooltipProps} formatter={(v) => formatINR(v)} labelFormatter={(d) => formatDate(d, { weekday: 'short', day: '2-digit', month: 'short' })} />
+                  <Bar dataKey="net" name="Net sales" fill={chart.sales} radius={[4, 4, 0, 0]} isAnimationActive={false} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
