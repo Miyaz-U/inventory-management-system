@@ -4,6 +4,10 @@ import { defineConfig, devices } from '@playwright/test'
 // Integration tests: real FastAPI backend (fresh seeded SQLite DB, see e2e/start-backend.mjs) + Vite dev server.
 const API_PORT = 8001
 const WEB_PORT = 5174
+// Vite is bound to the exact IPv4 address Playwright probes. By default it listens on "localhost",
+// which resolves to ::1 (IPv6 only) on GitHub-hosted Ubuntu runners, so 127.0.0.1 never answered.
+// Bind Vite to the exact IPv4 address Playwright probes: by default it listens on "localhost", which
+// resolves to ::1 (IPv6 only) on GitHub-hosted Ubuntu runners, so the 127.0.0.1 readiness URL never answers.
 // Use a pre-installed Chromium when available (cloud dev environment); otherwise Playwright's own.
 const chromium = process.env.PW_CHROMIUM_PATH || (existsSync('/opt/pw-browsers/chromium') ? '/opt/pw-browsers/chromium' : undefined)
 
@@ -27,7 +31,7 @@ export default defineConfig({
       timeout: 60_000,
     },
     {
-      command: `npx vite --port ${WEB_PORT} --strictPort`,
+      command: `npx vite --host 127.0.0.1 --port ${WEB_PORT} --strictPort`,
       url: `http://127.0.0.1:${WEB_PORT}`,
       env: { VITE_BACKEND_URL: `http://127.0.0.1:${API_PORT}` },
       reuseExistingServer: false,
