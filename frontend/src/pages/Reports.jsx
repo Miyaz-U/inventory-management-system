@@ -124,7 +124,7 @@ function StockReport({ low }) {
         >
           {data.rows.map((r) => (
             <tr key={r.sku}>
-              <Td><span className="font-medium">{r.product}</span> <span className="text-slate-500">{r.size} · {r.color}</span><span className="block text-xs text-slate-400">{[r.brand, r.category].filter(Boolean).join(' · ')}</span></Td>
+              <Td><span className="font-medium">{r.product}</span> <span className="text-slate-500">{r.size} · {r.color}</span><span className="block text-xs text-slate-500">{[r.brand, r.category].filter(Boolean).join(' · ')}</span></Td>
               <Td className="font-mono text-xs">{r.sku}</Td>
               <Td right className={toNumber(r.stock_qty) <= toNumber(r.reorder_level) ? 'font-medium text-red-700' : ''}>{formatNumber(r.stock_qty)}</Td>
               <Td right>{formatNumber(r.reorder_level)}</Td>

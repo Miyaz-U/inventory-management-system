@@ -107,7 +107,7 @@ export function AnswerCard({ run }) {
         <div className="mt-4 rounded-lg bg-brand-50 p-3">
           <h3 className="flex items-center gap-1 text-sm font-semibold text-brand-800"><Lightbulb className="size-4" aria-hidden /> Recommendations</h3>
           <ul className="mt-1 list-disc space-y-0.5 pl-5 text-sm text-slate-800">{a.recommendations.map((r, i) => <li key={i}>{r}</li>)}</ul>
-          <p className="mt-2 flex items-center gap-1 text-xs text-slate-500"><ShieldCheck className="size-3.5" aria-hidden /> Advice only — the assistant has read-only access and cannot change stock, prices or sales.</p>
+          <p className="mt-2 flex items-center gap-1 text-xs text-slate-600"><ShieldCheck className="size-3.5" aria-hidden /> Advice only — the assistant has read-only access and cannot change stock, prices or sales.</p>
         </div>
       )}
       {a.limitations.length > 0 && (
@@ -131,7 +131,7 @@ export function AnswerCard({ run }) {
                 {t.status && <Badge color={t.status === 'ok' ? 'green' : 'red'}>{t.status}</Badge>}
                 {t.mode && <span className="text-slate-500">{t.mode}</span>}
                 {t.agents && <span className="text-slate-500">→ {t.agents.join(', ')}</span>}
-                {t.ms !== undefined && <span className="text-slate-400">{t.ms} ms</span>}
+                {t.ms !== undefined && <span className="text-slate-500">{t.ms} ms</span>}
               </li>
             ))}
           </ol>
@@ -143,7 +143,7 @@ export function AnswerCard({ run }) {
               {Object.entries(r.data).map(([name, d]) => <ToolData key={name} name={name} data={d} />)}
             </div>
           ))}
-          <p className="text-xs text-slate-400">Tokens: {formatNumber(run.input_tokens)} in / {formatNumber(run.output_tokens)} out · {run.latency_ms} ms</p>
+          <p className="text-xs text-slate-500">Tokens: {formatNumber(run.input_tokens)} in / {formatNumber(run.output_tokens)} out · {run.latency_ms} ms</p>
         </div>
       )}
     </Card>
@@ -202,10 +202,10 @@ export default function Assistant() {
                 onChange={(e) => setQuestion(e.target.value)}
                 onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); ask() } }}
                 placeholder="e.g. Which best sellers are running low on stock?"
-                className="block w-full rounded-lg border-0 px-3 py-2 text-sm ring-1 ring-slate-300 focus:ring-2 focus:ring-brand-500"
+                className="block w-full rounded-lg border-0 px-3 py-2 text-sm ring-1 ring-slate-300 placeholder:text-slate-500 focus:ring-2 focus:ring-brand-500"
               />
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs text-slate-400">{question.length}/{max}</span>
+                <span className="text-xs text-slate-500">{question.length}/{max}</span>
                 <Button type="submit" loading={busy} disabled={!question.trim()}><Send className="size-4" aria-hidden /> Ask</Button>
               </div>
               <div className="flex flex-wrap gap-2">

@@ -535,7 +535,7 @@ export function SupplierComparison({ s }) {
       {rows.length > 0 && (
         <Table head={['Supplier', { label: 'Unit price', right: true }, 'Price source', 'Lead time', 'Delivery', { label: 'Qty', right: true }, 'MOQ', { label: 'Goods', right: true }, { label: 'Total', right: true }]}>
           {rows.map((r) => (
-            <tr key={r.supplier_id} className={r.eligible ? '' : 'text-slate-400'}>
+            <tr key={r.supplier_id} className={r.eligible ? '' : 'text-slate-500'}>
               <Td>
                 <div className="font-medium">{r.supplier_name}</div>
                 <div className="flex flex-wrap gap-1">
@@ -1053,7 +1053,7 @@ function SettingsTab() {
 // ---------------------------------------------------------------- forecast check
 
 function Metrics({ m }) {
-  if (!m || !m.n) return <span className="text-slate-400">no samples</span>
+  if (!m || !m.n) return <span className="text-slate-500">no samples</span>
   return (
     <span className="tabular-nums">
       n={m.n} · MAE {dec(m.mae, 2)} · WAPE {m.wape === null ? '—' : `${(Number(m.wape) * 100).toFixed(1)}%`} · bias {dec(m.bias, 2)}

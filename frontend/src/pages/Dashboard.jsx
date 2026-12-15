@@ -95,7 +95,7 @@ export default function Dashboard() {
                     </span>
                     <span className="font-medium">
                       {formatINR(m.value, { whole: true })}{' '}
-                      <span className="text-slate-400">({Math.round((m.value / mixTotal) * 100)}%)</span>
+                      <span className="text-slate-500">({Math.round((m.value / mixTotal) * 100)}%)</span>
                     </span>
                   </li>
                 ))}
@@ -122,7 +122,7 @@ export default function Dashboard() {
               <tbody className="divide-y divide-slate-100">
                 {data.top_products.map((p, i) => (
                   <tr key={p.product_id}>
-                    <td className="py-2.5 text-slate-400">{i + 1}</td>
+                    <td className="py-2.5 text-slate-500">{i + 1}</td>
                     <td className="py-2.5 font-medium text-slate-900">{p.name}</td>
                     <td className="py-2.5 text-right">{formatNumber(p.quantity)}</td>
                     <td className="py-2.5 text-right">{formatINR(p.revenue, { whole: true })}</td>
@@ -133,7 +133,7 @@ export default function Dashboard() {
           </div>
         )}
       </Card>
-      <p className="mt-4 flex items-center gap-1 text-xs text-slate-400">
+      <p className="mt-4 flex items-center gap-1 text-xs text-slate-500">
         <Receipt className="size-3.5" aria-hidden /> Net sales are bill totals minus refunds, by store date (IST).
       </p>
     </>

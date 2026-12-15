@@ -49,7 +49,7 @@ export function SaleList() {
                   <tr key={s.id}>
                     <Td><Link to={`/sales/${s.id}`} className="font-medium text-brand-700 hover:underline">{s.invoice_no}</Link></Td>
                     <Td className="whitespace-nowrap text-slate-500">{formatDateTime(s.created_at)}</Td>
-                    <Td className="hidden md:table-cell">{s.customer_name ? <>{s.customer_name} <span className="text-slate-400">{s.customer_phone}</span></> : <span className="text-slate-400">Walk-in</span>}</Td>
+                    <Td className="hidden md:table-cell">{s.customer_name ? <>{s.customer_name} <span className="text-slate-500">{s.customer_phone}</span></> : <span className="text-slate-500">Walk-in</span>}</Td>
                     <Td right>{formatNumber(s.item_count)}</Td>
                     <Td className="hidden sm:table-cell">{s.payment_methods.map((m) => METHOD_LABEL[m] ?? m).join(', ')}</Td>
                     <Td right className="font-medium">{formatINR(s.total)}</Td>
@@ -234,7 +234,7 @@ export function SaleDetail() {
               <tr key={it.id}>
                 <Td>
                   <span className="font-medium">{it.name}</span> <span className="text-slate-500">{it.size} · {it.color}</span>
-                  <span className="block font-mono text-xs text-slate-400">{it.sku}</span>
+                  <span className="block font-mono text-xs text-slate-500">{it.sku}</span>
                   {toNumber(it.returned_qty) > 0 && <Badge color="amber">Returned {formatNumber(it.returned_qty)}</Badge>}
                 </Td>
                 <Td right>{formatNumber(it.quantity)}</Td>
@@ -255,7 +255,7 @@ export function SaleDetail() {
             <ul className="space-y-1 text-sm">
               {s.payments.map((p) => (
                 <li key={p.id} className="flex justify-between">
-                  <span>{METHOD_LABEL[p.method] ?? p.method}{p.reference && <span className="text-slate-400"> · {p.reference}</span>}</span>
+                  <span>{METHOD_LABEL[p.method] ?? p.method}{p.reference && <span className="text-slate-500"> · {p.reference}</span>}</span>
                   <span>{formatINR(p.amount)}</span>
                 </li>
               ))}

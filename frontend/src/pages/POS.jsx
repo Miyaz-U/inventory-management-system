@@ -74,7 +74,7 @@ function CartTable({ cart, quote, setCart }) {
               <p className="truncate font-medium text-slate-900">{l.name}</p>
               <div className="mt-1 flex flex-wrap items-center gap-2">
                 <VariantSwap line={l} onSwap={(v) => setCart(swapVariant(cart, i, v))} />
-                <span className="text-xs text-slate-400">{l.sku}</span>
+                <span className="text-xs text-slate-500">{l.sku}</span>
               </div>
             </div>
             <div className="flex items-center gap-1">
@@ -116,9 +116,9 @@ function CartTable({ cart, quote, setCart }) {
               <p className="text-xs text-slate-500">
                 {formatINR(l.price)} each{q && Number(q.discount) > 0 ? ` · −${formatINR(q.discount)}` : ''}
               </p>
-              {q && <p className="text-xs text-slate-400">GST {formatNumber(q.gst_rate)}%</p>}
+              {q && <p className="text-xs text-slate-500">GST {formatNumber(q.gst_rate)}%</p>}
             </div>
-            <button aria-label={`Remove ${l.sku}`} className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600" onClick={() => setCart(cart.filter((_, j) => j !== i))}>
+            <button aria-label={`Remove ${l.sku}`} className="rounded p-1 text-slate-500 hover:bg-red-50 hover:text-red-600" onClick={() => setCart(cart.filter((_, j) => j !== i))}>
               <Trash2 className="size-4" />
             </button>
           </li>
@@ -284,7 +284,7 @@ export function PaymentPanel({ due, store, note, busy, error, onSubmit, submitLa
                 <Input label="Amount" inputMode="decimal" value={r.amount} onChange={(e) => set(i, { amount: e.target.value.replace(/[^0-9.]/g, '') })} />
               </div>
               {rows.length > 1 && (
-                <button aria-label="Remove payment" className="mb-2 rounded p-1 text-slate-400 hover:text-red-600" onClick={() => setRows(rows.filter((_, j) => j !== i))}>
+                <button aria-label="Remove payment" className="mb-2 rounded p-1 text-slate-500 hover:text-red-600" onClick={() => setRows(rows.filter((_, j) => j !== i))}>
                   <Trash2 className="size-4" />
                 </button>
               )}
@@ -428,7 +428,7 @@ export default function POS() {
                 <Button variant="secondary" onClick={() => { setCart([]); setBillDiscount({ type: 'percent', value: '' }) }}>Clear</Button>
               )}
             </div>
-            {quote && <p className="mt-2 text-center text-xs text-slate-400"><Badge>Prices include GST</Badge></p>}
+            {quote && <p className="mt-2 text-center text-xs text-slate-500"><Badge>Prices include GST</Badge></p>}
           </Card>
         </div>
       </div>

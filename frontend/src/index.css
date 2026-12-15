@@ -26,6 +26,8 @@
 
 @layer base {
   :focus-visible { outline: 2px solid var(--color-brand-500); outline-offset: 2px; }
+  /* Readable placeholder text in both themes (WCAG AA 4.5:1); utility classes can still override it. */
+  ::placeholder { color: var(--color-slate-500); opacity: 1; }
 
   /* Hide the browser's up/down spinner on every number input (the input stays type="number":
      typing, min/max/step validation and arrow-key stepping still work).

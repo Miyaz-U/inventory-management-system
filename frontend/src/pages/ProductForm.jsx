@@ -80,7 +80,7 @@ export default function ProductForm() {
             <Select label="Unit" value={f.unit} options={UNITS} onChange={set('unit')} />
             <div className="sm:col-span-2">
               <label htmlFor="desc" className="block text-sm font-medium text-slate-700">Description</label>
-              <textarea id="desc" rows={3} value={f.description} onChange={set('description')} className="mt-1 block w-full rounded-lg border-0 px-3 py-2 text-sm ring-1 ring-slate-300 focus:ring-2 focus:ring-brand-500 focus:outline-none" />
+              <textarea id="desc" rows={3} value={f.description} onChange={set('description')} className="mt-1 block w-full rounded-lg border-0 px-3 py-2 text-sm ring-1 ring-slate-300 placeholder:text-slate-500 focus:ring-2 focus:ring-brand-500 focus:outline-none" />
             </div>
           </div>
         </Card>

@@ -180,7 +180,7 @@ export function POForm() {
             <tr key={l.variant_id}>
               <Td>
                 <span className="font-medium">{l.name}</span> <span className="text-slate-500">{l.label}</span>
-                <span className="block font-mono text-xs text-slate-400">{l.sku}</span>
+                <span className="block font-mono text-xs text-slate-500">{l.sku}</span>
               </Td>
               <Td right>
                 <input aria-label={`Quantity ${l.sku}`} type="number" min="0" value={l.quantity} onChange={(e) => update(l.variant_id, 'quantity', e.target.value)} className="w-20 rounded-lg border-0 px-2 py-1 text-right ring-1 ring-slate-300" />
@@ -190,7 +190,7 @@ export function POForm() {
               </Td>
               <Td right>{formatINR(toNumber(l.quantity) * toNumber(l.unit_cost))}</Td>
               <Td right>
-                <button type="button" aria-label={`Remove ${l.sku}`} onClick={() => setLines(lines.filter((x) => x !== l))} className="p-1 text-slate-400 hover:text-red-600">
+                <button type="button" aria-label={`Remove ${l.sku}`} onClick={() => setLines(lines.filter((x) => x !== l))} className="p-1 text-slate-500 hover:text-red-600">
                   <Trash2 className="size-4" />
                 </button>
               </Td>
@@ -322,7 +322,7 @@ export function PODetail() {
               <tr key={i.id}>
                 <Td>
                   <span className="font-medium">{i.product_name}</span> <span className="text-slate-500">{i.size} · {i.color}</span>
-                  <span className="block font-mono text-xs text-slate-400">{i.sku}</span>
+                  <span className="block font-mono text-xs text-slate-500">{i.sku}</span>
                   <span className="block text-xs text-slate-500 md:hidden">
                     {formatINR(i.unit_cost)} each{toNumber(i.short_closed_qty) > 0 ? ` · closed short ${qty(i.short_closed_qty)}` : ''}
                   </span>

@@ -25,7 +25,7 @@ function Sidebar({ onNavigate }) {
         {navFor(user.role).map(({ to, label, icon: Icon, section }, i, arr) => (
           <div key={to}>
           {section && section !== arr[i - 1]?.section && (
-            <p className="px-3 pb-1 pt-4 text-[11px] font-semibold uppercase tracking-wider text-ink-500">{section}</p>
+            <p className="px-3 pb-1 pt-4 text-[11px] font-semibold uppercase tracking-wider text-ink-400">{section}</p>
           )}
           <NavLink
             to={to}

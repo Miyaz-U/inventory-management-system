@@ -17,7 +17,7 @@ export function SearchBox({ value, onChange, placeholder = 'Search…', label = 
   }, [debounced]) // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div className="relative w-full sm:max-w-xs">
-      <Search className="pointer-events-none absolute left-3 top-2.5 size-4 text-slate-400" aria-hidden />
+      <Search className="pointer-events-none absolute left-3 top-2.5 size-4 text-slate-500" aria-hidden />
       <input
         type="search"
         aria-label={label}
@@ -121,7 +121,7 @@ export function VariantPicker({ onPick, placeholder = 'Scan barcode or search pr
 
   return (
     <div className="relative">
-      <Search className="pointer-events-none absolute left-3 top-2.5 size-4 text-slate-400" aria-hidden />
+      <Search className="pointer-events-none absolute left-3 top-2.5 size-4 text-slate-500" aria-hidden />
       <input
         aria-label="Find product variant"
         value={q}
@@ -152,7 +152,7 @@ export function VariantPicker({ onPick, placeholder = 'Scan barcode or search pr
                 <span>
                   <span className="font-medium text-slate-900">{v.product_name}</span>{' '}
                   <span className="text-slate-500">{variantLabel(v)}</span>
-                  <span className="block text-xs text-slate-400">{v.sku}</span>
+                  <span className="block text-xs text-slate-500">{v.sku}</span>
                 </span>
                 <span className="text-right text-xs text-slate-500">
                   {formatINR(v.price)}

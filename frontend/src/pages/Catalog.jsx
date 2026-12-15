@@ -49,7 +49,7 @@ function NamedList({ path, title }) {
                 </>
               ) : (
                 <>
-                  <span className={`flex-1 text-sm ${item.is_active ? '' : 'text-slate-400'}`}>{item.name}</span>
+                  <span className={`flex-1 text-sm ${item.is_active ? '' : 'text-slate-500'}`}>{item.name}</span>
                   {!item.is_active && <Badge color="red">Inactive</Badge>}
                   <button aria-label={`Rename ${item.name}`} onClick={() => setEdit(item)} className="p-1 text-slate-500 hover:text-slate-800"><Pencil className="size-4" /></button>
                   <button onClick={() => save(item, { is_active: !item.is_active })} className="text-xs font-medium text-brand-600 hover:underline">{item.is_active ? 'Deactivate' : 'Activate'}</button>

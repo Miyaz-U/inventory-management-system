@@ -36,7 +36,7 @@ export default function Movements() {
                   <tr key={m.id}>
                     <Td className="whitespace-nowrap text-slate-500">{formatDateTime(m.created_at)}</Td>
                     <Td><Badge color={color}>{label}</Badge></Td>
-                    <Td><span className="font-medium">{m.product_name}</span> <span className="text-slate-500">{m.size} · {m.color}</span><span className="block font-mono text-xs text-slate-400">{m.sku}</span></Td>
+                    <Td><span className="font-medium">{m.product_name}</span> <span className="text-slate-500">{m.size} · {m.color}</span><span className="block font-mono text-xs text-slate-500">{m.sku}</span></Td>
                     <Td right className={q > 0 ? 'text-emerald-700' : 'text-red-700'}>{q > 0 ? '+' : ''}{formatNumber(q)}</Td>
                     <Td right>{formatNumber(m.balance_after)}</Td>
                     <Td right className="hidden md:table-cell">{formatINR(m.unit_cost)}</Td>
