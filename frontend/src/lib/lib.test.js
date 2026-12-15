@@ -85,3 +85,11 @@ describe('api client', () => {
     await expect(api('/x', { method: 'POST', body: {} })).resolves.toBeNull()
   })
 })
+
+describe('global text area rule', () => {
+  it('makes every textarea non-resizable in the base styles (applied by the browser; checked in Playwright)', async () => {
+    const { readFileSync } = await import('node:fs')
+    const css = readFileSync(`${process.cwd()}/src/index.css`, 'utf8')
+    expect(css).toMatch(/@layer base\s*{[\s\S]*textarea\s*{\s*resize:\s*none\s*!important;\s*overflow-y:\s*auto;\s*}/)
+  })
+})

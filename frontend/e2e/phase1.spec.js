@@ -134,3 +134,41 @@ test('number inputs hide the spinner but still accept typing and arrow-key steps
   await page.goto('/sales')
   await expect(page.getByLabel('From date')).toHaveCSS('appearance', 'auto')
 })
+
+test('text areas cannot be resized but still type, select and scroll', async ({ page }) => {
+  await login(page, 'admin', 'admin12345')
+  await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible()
+  await page.goto('/products/new')
+  const desc = page.getByLabel('Description')
+  await expect(desc).toHaveCSS('resize', 'none')
+  await expect(desc).toHaveCSS('overflow-y', 'auto')
+  await expect(desc).toHaveAttribute('rows', '3')
+  const before = await desc.boundingBox()
+  // drag the bottom-right corner (where the resize handle would be): size must not change
+  await page.mouse.move(before.x + before.width - 3, before.y + before.height - 3)
+  await page.mouse.down()
+  await page.mouse.move(before.x + before.width + 150, before.y + before.height + 150, { steps: 5 })
+  await page.mouse.up()
+  expect(await desc.boundingBox()).toEqual(before)
+  // typing, selecting and internal scrolling still work
+  const long = Array.from({ length: 30 }, (_, i) => `Line ${i + 1}`).join('\n')
+  await desc.fill(long)
+  await expect(desc).toHaveValue(long)
+  expect(await desc.boundingBox()).toEqual(before)
+  const scroll = await desc.evaluate((el) => { el.select(); el.scrollTop = 1e6; return { top: el.scrollTop, sel: el.selectionEnd - el.selectionStart } })
+  expect(scroll.top).toBeGreaterThan(0)
+  expect(scroll.sel).toBe(long.length)
+  // the AI question box too, and any future textarea even if it asks to be resizable
+  await page.goto('/assistant')
+  await expect(page.getByLabel('Your question')).toHaveCSS('resize', 'none')
+  const future = await page.evaluate(() => {
+    const t = document.createElement('textarea')
+    t.className = 'resize-y'
+    t.style.resize = 'both'
+    document.body.append(t)
+    const r = getComputedStyle(t).resize
+    t.remove()
+    return r
+  })
+  expect(future).toBe('none')
+})

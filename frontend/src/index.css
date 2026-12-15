@@ -18,4 +18,9 @@
   input[type='number']::-webkit-inner-spin-button,
   input[type='number']::-webkit-outer-spin-button { -webkit-appearance: none; appearance: none; margin: 0; }
   input[type='number'] { -moz-appearance: textfield; appearance: textfield; }
+
+  /* Text areas keep their size (rows / width classes) and cannot be resized by dragging in any
+     direction. Long text scrolls inside the box. !important in this base layer also outranks any
+     resize-* utility, so the rule holds for every current and future textarea. */
+  textarea { resize: none !important; overflow-y: auto; }
 }
