@@ -336,6 +336,9 @@ received, closed-short, rejected and cancelled orders contribute nothing.
   fallback share = 90 d units (equal split if none); a second seasonal window only if it also has ≥ 10 valid
   months; spike rows use the settings in force when frozen; selection is by unit price (total cost shown only
   when every eligible supplier has an order charge).
+* Simulated (fictional demo) festival entries: never historical festival evidence (in any data); visible to
+  calendar exclusions, spike rows and future uplift only while the data known at T is purely simulated (data
+  label evaluated at T), labelled "configured assumption (simulated demo entry)"; ignored for actual or mixed data.
 
 ### 12.4 Agents (R3)
 Supervisor routes replenishment questions to Sales Intelligence (velocity, spikes) and Inventory Intelligence

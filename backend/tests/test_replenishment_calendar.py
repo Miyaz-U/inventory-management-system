@@ -258,3 +258,134 @@ def test_seasonal_index_ignores_calendar_days_known_at_t():
     si = seasonal_index(context(hist, at(T0, 9)), 1)
     assert si["applied"] and all(v == 1 for v in si["si"].values())
     assert si["evidence"]["windows_used"] == 1 and _rate_for is not None
+
+
+# ---------- simulated (fictional demo) festival entries: never evidence, never in actual or mixed data ----------
+
+SIM_ONLY = {"simulated": True}  # demo data with no real sales recorded since seeding
+
+
+def _mixed(real_from: date) -> dict:
+    """Demo data seeded at midnight before `real_from`; every sale from then on is real business data."""
+    return {"simulated": True, "seeded_at": midnight(real_from).isoformat()}
+
+
+def _pongal_history(past_simulated: bool, future_simulated: bool = False) -> Builder:
+    """Same sales as `test_historical_evidence_beats_configured_assumption` (a past occurrence that would give 2.0)."""
+    start = T0 - timedelta(days=400)
+    b = Builder().variant(1)
+    b.stock(1, start, 100000, hour=6)
+    prev = T0 - timedelta(days=360)
+    for d in days(start, 400):
+        b.sell(1, d, 20 if prev <= d <= prev + timedelta(days=2) else 10)
+    b.festival("Pongal", prev, prev + timedelta(days=2), at(prev - timedelta(days=30)), pct=10,
+               simulated=past_simulated)
+    b.festival("Pongal", T0 + timedelta(days=5), T0 + timedelta(days=7), at(T0 - timedelta(days=10)), pct=50,
+               simulated=future_simulated)
+    return b
+
+
+def _effect(hist, t=None):
+    fc = forecast_variant(context(hist, t or at(T0, 9)), 1)
+    hit = fc.u_by_day.get(T0 + timedelta(days=5))
+    return (hit[0], hit[1][0]) if hit else (None, None)
+
+
+def test_simulated_past_festival_is_never_historical_evidence():
+    """The same sales give 2.0 from a real past entry; from a simulated past entry they never do, in simulated-only,
+    mixed or actual data — the real future entry falls back to its configured +50 %."""
+    real = _pongal_history(past_simulated=False).build()
+    assert _effect(real)[1]["source"] == "historical evidence" and _effect(real)[0] == D(2)
+    for demo in (None, SIM_ONLY, _mixed(T0 - timedelta(days=5))):
+        hist = _pongal_history(past_simulated=True).build()
+        hist.demo_info = demo
+        u, eff = _effect(hist)
+        assert (u, eff["source"], eff["evidence"]) == (D("1.5"), "configured assumption", None), demo
+
+
+def test_simulated_future_festival_applies_only_to_purely_simulated_data():
+    """A fictional +90 % demo entry: applied (and labelled simulated) only while the data is purely simulated."""
+    def build(demo):
+        b = _steady(T0)
+        b.festival("Demo festival (simulated)", T0 + timedelta(days=5), T0 + timedelta(days=5),
+                   at(T0 - timedelta(days=20)), pct=90, simulated=True)
+        hist = b.build()
+        hist.demo_info = demo
+        return hist
+
+    u, eff = _effect(build(SIM_ONLY))
+    assert u == D("1.9") and eff["simulated"] is True
+    assert eff["source"] == "configured assumption (simulated demo entry)"
+    for demo in (None, _mixed(T0 - timedelta(days=5))):  # actual, mixed
+        hist = build(demo)
+        assert _effect(hist) == (None, None)
+        assert forecast_variant(context(hist, at(T0, 9)), 1).evidence["festivals"] == []
+    # A real entry is unaffected by the data label.
+    for demo in (None, SIM_ONLY, _mixed(T0 - timedelta(days=5))):
+        b = _steady(T0)
+        b.festival("Holi", T0 + timedelta(days=5), T0 + timedelta(days=5), at(T0 - timedelta(days=20)), pct=40)
+        hist = b.build()
+        hist.demo_info = demo
+        assert _effect(hist)[0] == D("1.4")
+
+
+def test_simulated_past_festival_days_excluded_only_from_simulated_rates():
+    """View B: simulated festival days are removed from the base rate only when the data is purely simulated;
+    in actual or mixed data they are ordinary days."""
+    def rate(demo):
+        b = _steady(T0, rate=10)
+        for d in days(T0 - timedelta(days=10), 2):
+            b.sell(1, d, 30)  # 2 extra-busy days (40 that day)
+        b.festival("Demo fair (simulated)", T0 - timedelta(days=10), T0 - timedelta(days=9),
+                   at(T0 - timedelta(days=60)), pct=100, simulated=True)
+        hist = b.build()
+        hist.demo_info = demo
+        return forecast_variant(context(hist, at(T0, 9), spikes={}), 1).evidence["rate"]["recent"]
+
+    sim = rate(SIM_ONLY)
+    assert (sim["units"], sim["days_in_stock"]) == (D(260), D(26))  # festival days excluded → 10 a day
+    for demo in (None, _mixed(T0 - timedelta(days=5))):
+        r = rate(demo)
+        assert (r["units"], r["days_in_stock"]) == (D(340), D(28)), demo  # 280 + 60 extra, all 28 days
+
+
+def test_mixed_data_label_is_point_in_time():
+    """Real sales start on T0−5. A forecast at T0−8 (data still purely simulated) uses the simulated entry; one at T0
+    (mixed) does not. Adding real sales after T0−8 never changes the earlier forecast."""
+    def build(extra_real_sale: bool):
+        b = _steady(T0)
+        b.festival("Demo festival (simulated)", T0 + timedelta(days=5), T0 + timedelta(days=5),
+                   at(T0 - timedelta(days=20)), pct=90, simulated=True)
+        if extra_real_sale:
+            b.sell(1, T0 - timedelta(days=6), 1, hour=18)  # real (after seeding), still after the earlier T
+        hist = b.build()
+        hist.demo_info = _mixed(T0 - timedelta(days=5))
+        return hist
+
+    early = at(T0 - timedelta(days=8), 9)
+    hist = build(False)
+    assert hist.data_label(early) == "simulated" and hist.data_label(at(T0, 9)) == "mixed"
+    assert _effect(hist, early)[0] == D("1.9")
+    assert _effect(hist, at(T0, 9)) == (None, None)
+    before = jsonable(analyse_variant(context(hist, early), 1, historical=True))
+    hist2 = build(True)
+    hist2.demo_info = {"simulated": True, "seeded_at": midnight(T0 - timedelta(days=7)).isoformat()}
+    assert hist2.data_label(early) == "simulated"
+    assert jsonable(analyse_variant(context(hist2, early), 1, historical=True)) == before
+
+
+def test_spike_rows_treat_simulated_festival_as_calendar_only_while_data_is_simulated():
+    """Frozen rows: a simulated festival day classified while the data was purely simulated is 'calendar' and stays
+    so; once real sales exist, a later simulated festival day is classified like any other day."""
+    b = _steady(T0, n=120)
+    sim_day, real_day = T0 - timedelta(days=20), T0 - timedelta(days=3)
+    for d in (sim_day, real_day):
+        b.festival("Demo fair (simulated)", d, d, at(T0 - timedelta(days=60)), simulated=True)
+    hist = b.build()
+    hist.demo_info = _mixed(T0 - timedelta(days=5))
+    rows = compute_all(hist, CFG, T0 - timedelta(days=1))[1]
+    assert rows[sim_day].classification == "calendar"
+    assert rows[real_day].classification == "normal"
+    hist.demo_info = None  # actual data: never calendar
+    rows = compute_all(hist, CFG, T0 - timedelta(days=1))[1]
+    assert rows[sim_day].classification == rows[real_day].classification == "normal"

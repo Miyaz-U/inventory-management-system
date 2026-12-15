@@ -151,18 +151,29 @@ class History:
     def data_is_simulated(self) -> bool:
         return bool(self.demo_info and self.demo_info.get("simulated"))
 
+    def _first_real_sale(self) -> datetime | None:
+        """Time of the first sale recorded after demo seeding (i.e. real business data), if any."""
+        seeded = self.demo_info.get("seeded_at") if self.demo_info else None
+        cached = self.__dict__.get("_first_real")
+        if cached is None or cached[0] != seeded:
+            cut = as_utc(datetime.fromisoformat(seeded)) if seeded else None
+            first = next((ts for ts, _, _ in self.sales if ts >= cut), None) if cut else None
+            self.__dict__["_first_real"] = cached = (seeded, first)
+        return cached[1]
+
     def data_label(self, t: datetime) -> str:
+        """What the data known at t is: "actual", "simulated" (demo only) or "mixed" (demo + real sales)."""
         if not self.data_is_simulated:
             return "actual"
-        seeded = self.demo_info.get("seeded_at")
-        if seeded and any(ts >= as_utc(datetime.fromisoformat(seeded)) for ts, _, _ in self.sales if ts < t):
-            return "mixed"
-        return "simulated"
+        first_real = self._first_real_sale()
+        return "mixed" if first_real is not None and first_real < t else "simulated"
 
     def festivals_known(self, t: datetime) -> list[Festival]:
-        """Calendar versions known at t. Simulated entries count only when the data itself is simulated."""
+        """Calendar versions known at t. Simulated (fictional demo) entries are included only while the data known
+        at t is purely simulated; with actual or mixed data they are ignored entirely."""
+        simulated_ok = self.data_label(t) == "simulated"
         return [f for f in self.festivals if known_at(f.recorded_at, f.superseded_at, t)
-                and (not f.is_simulated or self.data_is_simulated)]
+                and (not f.is_simulated or simulated_ok)]
 
     def calendar_days(self, category_key: int, t: datetime) -> dict[date, list[Festival]]:
         out: dict[date, list[Festival]] = defaultdict(list)

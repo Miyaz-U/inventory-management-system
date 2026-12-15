@@ -295,11 +295,13 @@ def trend(ctx: Context, series: Series, si: dict[int, Decimal]) -> dict:
 
 
 def festival_effect(ctx: Context, cat: int, f: Festival, si: dict[int, Decimal]) -> dict:
-    """Historical evidence from the most recent earlier occurrence with the same name (known at T, non-simulated
-    unless the data is simulated), else the configured %, else nothing."""
+    """Historical evidence from the most recent earlier occurrence with the same name (known at T; never a simulated
+    demo entry, whatever the data), else the configured %, else nothing. A simulated entry's own configured % is
+    reported as a simulated assumption (it is only visible at all when the data is purely simulated)."""
     cfg = ctx.cfg
     past = [p for p in ctx.hist.festivals_known(ctx.calendar_t)
-            if p.name.lower() == f.name.lower() and p.end_date < ctx.d0 and p.applies(cat, ctx.hist.state_code)]
+            if not p.is_simulated and p.name.lower() == f.name.lower() and p.end_date < ctx.d0
+            and p.applies(cat, ctx.hist.state_code)]
     out = {"festival": f.name, "lineage_id": f.lineage_id, "recorded_at": f.recorded_at.isoformat(),
            "simulated": f.is_simulated, "u": None, "source": None, "evidence": None}
     if past:
@@ -328,7 +330,8 @@ def festival_effect(ctx: Context, cat: int, f: Festival, si: dict[int, Decimal])
         out["evidence"] = {"occurrence": f"{p.start_date}–{p.end_date}", "units": occ_units,
                            "note": f"previous occurrence below the evidence threshold ({cfg.evidence_units} units)"}
     if f.expected_change_pct is not None:
-        out.update(u=ONE + f.expected_change_pct / 100, source="configured assumption")
+        out.update(u=ONE + f.expected_change_pct / 100,
+                   source="configured assumption (simulated demo entry)" if f.is_simulated else "configured assumption")
     else:
         out["source"] = "no adjustment – no historical evidence and no configured change"
     return out
