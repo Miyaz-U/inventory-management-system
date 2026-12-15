@@ -17,6 +17,7 @@ from app.api import (
     purchase_orders,
     purchasing,
     replenishment,
+    replenishment_plans,
     reports,
 )
 from app.core.config import get_settings
@@ -53,7 +54,8 @@ def create_app() -> FastAPI:
         return {"status": "ok"}
 
     for r in (auth.router, admin.router, dashboard.router, catalog.router, inventory.router, purchasing.router,
-              purchase_orders.router, replenishment.router, pos.router, reports.router, ai.router):
+              purchase_orders.router, replenishment.router, replenishment_plans.router, pos.router, reports.router,
+              ai.router):
         api.include_router(r)
     app.include_router(api)
 

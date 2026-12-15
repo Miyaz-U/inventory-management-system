@@ -298,3 +298,16 @@ class ReceiveResult(ORM):
     replayed: bool
     receipt: ReceiptOut
     purchase_order: PODetail
+
+
+# ---------- Replenishment plans (R2) ----------
+
+
+class RecommendationApproveIn(In):
+    supplier_id: int | None = None  # default: the recommended supplier; must be eligible in the comparison
+    accept_moq: bool | None = None  # required when the chosen supplier's minimum order exceeds the quantity
+    reason: str = Field("", max_length=300)
+
+
+class RecommendationDismissIn(In):
+    reason: str = Field(min_length=1, max_length=300)

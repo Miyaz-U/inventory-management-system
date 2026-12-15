@@ -1,0 +1,183 @@
+"""R2: supplier price comparison, lowest-price selection, MOQ, lead time and delivery feasibility (plan §4)."""
+
+from datetime import date, timedelta
+from decimal import Decimal
+
+from app.schemas.replenishment import ReplenishmentConfig
+from app.services.supplier_pricing import compare, round_up, supplier_prices
+from tests.rp_builder import Builder, at, midnight
+
+D = Decimal
+CFG = ReplenishmentConfig()
+T0 = date(2026, 3, 2)
+T = midnight(T0)
+
+
+def base() -> Builder:
+    b = Builder().variant(1, product=10, cat=1).variant(2, product=10, cat=1)
+    return b
+
+
+def run(b, qty=100, required=None, cfg=CFG, historical=False, t=T):
+    return compare(b.build(), 1, t, cfg, lambda lead: D(qty), required, historical)
+
+
+def row(res, sid):
+    return next(r for r in res["suppliers"] if r["supplier_id"] == sid)
+
+
+def test_round_up_to_pack():
+    assert (round_up(D(130), D(12)), round_up(D(132), D(12)), round_up(D("0.2"), D(1)), round_up(D(-5), D(6))) == (
+        D(132), D(132), D(1), D(0))
+
+
+def test_lowest_price_wins_and_both_sources_are_shown():
+    """Alpha: list 50 and history 45 → list preferred (50). Beta: history only 48 → recommended at 48."""
+    b = base().supplier(1, "Alpha", lead=5).supplier(2, "Beta", lead=5)
+    b.price(1, "50", T0 - timedelta(days=10), variant=1).purchase(1, 1, T0 - timedelta(days=20), "45")
+    b.purchase(2, 1, T0 - timedelta(days=30), "48")
+    res = run(b)
+    a = row(res, 1)
+    assert a["used"]["source"] == "price_list_variant" and a["used"]["unit_price"] == D(50)
+    assert a["purchase_history"]["unit_price"] == D(45) and a["purchase_history"]["date"] == T0 - timedelta(days=20)
+    beta = row(res, 2)
+    assert beta["used"] == {"source": "purchase_history", "unit_price": D(48), "date": T0 - timedelta(days=30),
+                            "age_days": 30, "min_order_qty": D(1), "pack_size": D(1)}
+    assert res["recommended"] == res["lowest_price"] == res["lowest_feasible"] == 2
+    assert res["arrives_late"] is False and res["no_supplier_reason"] is None
+
+
+def test_variant_price_beats_product_price_for_the_same_supplier():
+    b = base().supplier(1, "Alpha")
+    b.price(1, "40", T0 - timedelta(days=10), product=10).price(1, "55", T0 - timedelta(days=10), variant=1)
+    assert row(run(b), 1)["used"]["unit_price"] == D(55)
+    # Product-level price applies to a variant with no variant price.
+    res = compare(b.build(), 2, T, CFG, lambda lead: D(10), None)
+    assert row(res, 1)["used"] == row(res, 1)["price_list"] and row(res, 1)["used"]["source"] == "price_list_product"
+
+
+def test_purchase_history_age_limit():
+    """180 days old: eligible; 181 days: excluded with the reason. `price_max_age_days` moves the limit."""
+    b = base().supplier(1, "Alpha").supplier(2, "Beta")
+    b.purchase(1, 1, T0 - timedelta(days=180), "40").purchase(2, 1, T0 - timedelta(days=181), "30")
+    res = run(b)
+    assert row(res, 1)["eligible"] and not row(res, 2)["eligible"]
+    assert row(res, 2)["exclusion_reasons"] == [f"purchase history from {T0 - timedelta(days=181)} is 181 days old "
+                                                "(max 180)"]
+    assert res["recommended"] == 1
+    res = run(b, cfg=CFG.model_copy(update={"price_max_age_days": 200}))
+    assert res["recommended"] == 2
+
+
+def test_inactive_supplier_expired_and_future_prices_excluded():
+    b = base().supplier(1, "Alpha", active=False).supplier(2, "Beta").supplier(3, "Gamma")
+    b.price(1, "10", T0 - timedelta(days=5), variant=1)
+    b.price(2, "20", T0 - timedelta(days=50), variant=1, valid_until=T0 - timedelta(days=1))
+    b.price(3, "25", T0 + timedelta(days=3), variant=1, recorded=at(T0 - timedelta(days=1)))  # known, not yet valid
+    res = run(b)
+    assert row(res, 1)["exclusion_reasons"] == ["supplier inactive"]
+    assert row(res, 2)["exclusion_reasons"][0].startswith("variant price list expired")
+    assert row(res, 3)["exclusion_reasons"][0].startswith("variant price list not yet valid")
+    assert res["recommended"] is None and res["no_supplier_reason"].startswith("No supplier can be recommended: Alpha")
+    assert compare(base().build(), 1, T, CFG, lambda lead: D(1), None)["no_supplier_reason"].endswith(
+        "no price information for this item")
+
+
+def test_price_versions_recorded_after_t_are_unknown():
+    b = base().supplier(1, "Alpha")
+    b.price(1, "50", T0 - timedelta(days=10), variant=1, recorded=at(T0, 9))  # entered later the same day
+    assert run(b)["recommended"] is None
+    assert run(b, t=at(T0, 10))["recommended"] == 1
+
+
+def test_tie_breaks_in_order():
+    """Equal prices: shorter lead time → better on-time rate (only with ≥ min_on_time_orders) → more recent price → name."""
+    b = base().supplier(1, "Beta", lead=7).supplier(2, "Alpha", lead=5)
+    for sid in (1, 2):
+        b.price(sid, "50", T0 - timedelta(days=10), variant=1)
+    res = run(b)
+    assert res["recommended"] == 2 and res["tie_notes"]  # 1. lead time
+    b = base().supplier(1, "Beta", lead=5).supplier(2, "Alpha", lead=5)
+    for sid in (1, 2):
+        b.price(sid, "50", T0 - timedelta(days=10), variant=1)
+    assert run(b)["recommended"] == 2  # 4. name (no on-time evidence, same price date)
+    # 2. on-time: Beta 3 of 3 on time vs Alpha 1 of 3 → Beta.
+    for i in range(3):
+        for sid, late in ((1, False), (2, i > 0)):
+            exp = T0 - timedelta(days=40 + i)
+            got = exp + timedelta(days=2 if late else 0)
+            b.order(100 + 10 * sid + i, sid, {1: (5, 0)}, approved=at(exp - timedelta(days=10)), expected=exp,
+                    receipts=[(at(got), got, {1: 5})])
+    res = run(b)
+    assert res["recommended"] == 1
+    assert row(res, 1)["on_time"] == {"completed_orders": 3, "on_time": 3, "rate": D("1.000"), "used": True,
+                                      "note": None}
+    res = run(b, cfg=CFG.model_copy(update={"min_on_time_orders": 4}))  # insufficient evidence → name decides
+    assert res["recommended"] == 2 and row(res, 2)["on_time"]["note"] == "insufficient evidence (n=3)"
+    # 3. more recent price information.
+    b = base().supplier(1, "Alpha", lead=5).supplier(2, "Beta", lead=5)
+    b.price(1, "50", T0 - timedelta(days=30), variant=1).price(2, "50", T0 - timedelta(days=3), variant=1)
+    assert run(b)["recommended"] == 2
+
+
+def test_moq_shows_adjusted_quantity_and_extra_cost():
+    """Need 30, MOQ 50, pack 12: order 36 → adjusted to 60 (MOQ rounded up to the pack): 24 extra × ₹40 = ₹960."""
+    b = base().supplier(1, "Alpha").price(1, "40", T0 - timedelta(days=5), variant=1, moq="50", pack="12")
+    r = row(run(b, qty=30), 1)
+    assert r["eligible"] and r["quantity"] == D(36)
+    assert r["moq"] == {"min_order_qty": D(50), "adjusted_qty": D(60), "extra_units": D(24), "extra_cost": D("960.00"),
+                        "decision": "needs manager decision"}
+    assert row(run(b, qty=55), 1)["moq"] is None
+
+
+def test_order_charge_total_cost_only_when_comparable():
+    b = base().supplier(1, "Alpha", charge="200").supplier(2, "Beta", charge="0")
+    b.price(1, "10", T0 - timedelta(days=5), variant=1).price(2, "11", T0 - timedelta(days=5), variant=1)
+    res = run(b, qty=100)
+    assert (row(res, 1)["total_cost"], row(res, 2)["total_cost"]) == (D("1200.00"), D("1100.00"))
+    assert res["recommended"] == 1  # selection stays on unit price (the agreed rule); totals are shown
+    b.supplier(2, "Beta")  # order charge unknown
+    res = run(b, qty=100)
+    assert row(res, 1)["total_cost"] is None and res["total_cost_note"].endswith("order charge missing for Beta")
+
+
+def test_unknown_lead_time_uses_default_and_is_labelled():
+    b = base().supplier(1, "Alpha").price(1, "10", T0 - timedelta(days=5), variant=1)
+    r = row(run(b), 1)
+    assert (r["lead_time_days"], r["lead_time_source"], r["lead_time_note"]) == (14, "default",
+                                                                                 "assumed (configured default)")
+    assert r["arrival_date"] == T0 + timedelta(days=14)
+
+
+def test_cheapest_cannot_meet_date_so_feasible_one_is_recommended():
+    """Alpha ₹40 arrives day 20; Beta ₹45 arrives day 6; required by day 10 → Beta, Alpha still shown."""
+    b = base().supplier(1, "Alpha", lead=20).supplier(2, "Beta", lead=6)
+    b.price(1, "40", T0 - timedelta(days=5), variant=1).price(2, "45", T0 - timedelta(days=5), variant=1)
+    res = run(b, required=T0 + timedelta(days=10))
+    assert (res["lowest_price"], res["lowest_feasible"], res["recommended"], res["arrives_late"]) == (1, 2, 2, False)
+    assert row(res, 1)["feasibility"] == "can't meet date" and row(res, 2)["feasibility"] == "can meet date"
+    res = run(b, required=T0 + timedelta(days=3))  # nobody can → cheapest, flagged late
+    assert (res["recommended"], res["lowest_feasible"], res["arrives_late"]) == (1, None, True)
+
+
+def test_quantity_is_calculated_per_supplier_lead_time():
+    b = base().supplier(1, "Alpha", lead=3).supplier(2, "Beta", lead=10)
+    b.price(1, "40", T0 - timedelta(days=5), variant=1).price(2, "45", T0 - timedelta(days=5), variant=1)
+    res = compare(b.build(), 1, T, CFG, lambda lead: D(10 * lead), None)
+    assert (row(res, 1)["quantity"], row(res, 2)["quantity"]) == (D(30), D(100))
+
+
+def test_historical_label():
+    b = base().supplier(1, "Alpha").price(1, "10", T0 - timedelta(days=5), variant=1)
+    res = run(b, historical=True)
+    label = f"Uses current supplier lead time and order charge – not as they were on {T0}"
+    assert res["historical_label"] == label and row(res, 1)["supplier_settings_label"] == label
+    assert run(b)["historical_label"] is None
+
+
+def test_supplier_prices_lists_everyone_with_information():
+    b = base().supplier(1, "Alpha").supplier(2, "Beta")
+    b.price(1, "10", T0 - timedelta(days=5), variant=1, active=False).purchase(2, 2, T0 - timedelta(days=5), "9")
+    rows = supplier_prices(b.build(), 1, T, CFG)
+    assert [(r["supplier_id"], r["eligible"], r["exclusion_reasons"]) for r in rows] == [
+        (1, False, ["no price for this item"])]  # inactive price row ignored; Beta's history is for another variant

@@ -1,0 +1,167 @@
+"""Supplier price comparison for one variant at instant T (approved plan §4).
+
+Price per supplier, by precedence: a valid price-list entry for the variant → a valid entry for its product → purchase
+history (that supplier's most recent purchase of the variant, at most `price_max_age_days` old). When a price list and
+purchase history both exist, both are reported with source and date; the one used is marked.
+
+Excluded, with a reason: inactive supplier, price list outside its validity dates, purchase history too old, no price.
+
+Feasibility: arrival = today + lead time (supplier value, else the configured default, labelled an assumption) vs the
+required arrival date. Recommended = lowest price among suppliers that can meet the date; if none can, the lowest-priced
+eligible supplier, flagged "arrives late". Ties: shorter lead time (recorded before assumed) → on-time rate (only with
+≥ `min_on_time_orders` completed orders; sample always shown) → more recent price → name. Never "the most recent
+supplier" by default. Total cost is compared only when every eligible supplier has an order charge.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from datetime import date, datetime, timedelta
+from decimal import ROUND_CEILING, Decimal
+
+from app.schemas.replenishment import ReplenishmentConfig
+from app.services.point_in_time import History
+from app.services.queries import local_date
+
+HISTORICAL_LABEL = "Uses current supplier lead time and order charge – not as they were on {date}"
+
+
+def round_up(qty: Decimal, pack: Decimal) -> Decimal:
+    """Round up to a whole number of packs (pack 1 = whole units)."""
+    if qty <= 0:
+        return Decimal(0)
+    return (qty / pack).to_integral_value(rounding=ROUND_CEILING) * pack
+
+
+def _price_entry(p, source: str) -> dict:
+    return {"source": source, "unit_price": p.unit_price, "date": p.valid_from, "recorded_at": p.recorded_at,
+            "valid_until": p.valid_until, "min_order_qty": p.min_order_qty, "pack_size": p.pack_size,
+            "price_id": p.id}
+
+
+def supplier_prices(hist: History, variant_id: int, t: datetime, cfg: ReplenishmentConfig) -> list[dict]:
+    """Every supplier with any known price information for the variant at t, eligible or not."""
+    d0 = local_date(t)
+    product_id = hist.variants[variant_id].product_id
+    lists: dict[int, dict[str, list]] = {}
+    for p in hist.prices_known(t):
+        if p.variant_id == variant_id or (p.variant_id is None and p.product_id == product_id):
+            lists.setdefault(p.supplier_id, {"variant": [], "product": []})[
+                "variant" if p.variant_id == variant_id else "product"].append(p)
+    history: dict[int, tuple] = {}
+    for ts, pdate, s, v, cost in hist.purchases:
+        if ts >= t:
+            break
+        if v == variant_id and (s not in history or pdate >= history[s][0]):
+            history[s] = (pdate, cost)
+    out = []
+    for sid in sorted(set(lists) | set(history)):
+        sup = hist.suppliers.get(sid)
+        reasons, valid_list = [], None
+        for level in ("variant", "product"):
+            entries = [p for p in lists.get(sid, {}).get(level, []) if p.is_active]
+            ok = [p for p in entries if p.valid_from <= d0 and (p.valid_until is None or p.valid_until >= d0)]
+            if ok:
+                valid_list = _price_entry(max(ok, key=lambda p: (p.valid_from, p.id)), f"price_list_{level}")
+                break
+            for p in entries:
+                reasons.append(f"{level} price list {'not yet valid' if p.valid_from > d0 else 'expired'} "
+                               f"(valid {p.valid_from} to {p.valid_until or 'open'})")
+        hist_entry = None
+        if sid in history:
+            pdate, cost = history[sid]
+            age = (d0 - pdate).days
+            entry = {"source": "purchase_history", "unit_price": cost, "date": pdate, "age_days": age,
+                     "min_order_qty": Decimal(1), "pack_size": Decimal(1)}
+            if age <= cfg.price_max_age_days:
+                hist_entry = entry
+            else:
+                reasons.append(f"purchase history from {pdate} is {age} days old (max {cfg.price_max_age_days})")
+        used = valid_list or hist_entry
+        row = {"supplier_id": sid, "supplier_name": sup.name if sup else f"#{sid}",
+               "price_list": valid_list, "purchase_history": hist_entry, "used": used, "eligible": False,
+               "exclusion_reasons": reasons}
+        if sup is None or not sup.is_active:
+            row["exclusion_reasons"] = ["supplier inactive"] + reasons
+        elif used is None:
+            row["exclusion_reasons"] = reasons or ["no price for this item"]
+        else:
+            row["eligible"] = True
+        out.append(row)
+    return out
+
+
+def compare(hist: History, variant_id: int, t: datetime, cfg: ReplenishmentConfig,
+            qty_for_lead_time: Callable[[int], Decimal], required_date: date | None,
+            historical: bool = False) -> dict:
+    d0 = local_date(t)
+    rows = supplier_prices(hist, variant_id, t, cfg)
+    eligible = [r for r in rows if r["eligible"]]
+    for r in eligible:
+        sup = hist.suppliers[r["supplier_id"]]
+        if sup.lead_time_days is not None:
+            r["lead_time_days"], r["lead_time_source"] = sup.lead_time_days, "supplier"
+        else:
+            r["lead_time_days"], r["lead_time_source"] = cfg.default_lead_time_days, "default"
+        r["lead_time_note"] = "assumed (configured default)" if r["lead_time_source"] == "default" else "recorded"
+        r["arrival_date"] = d0 + timedelta(days=r["lead_time_days"])
+        r["feasibility"] = ("can meet date" if required_date is None or r["arrival_date"] <= required_date
+                            else "can't meet date")
+        n, on_time = hist.on_time_record(r["supplier_id"], t)
+        r["on_time"] = {"completed_orders": n, "on_time": on_time,
+                        "rate": (Decimal(on_time) / n).quantize(Decimal("0.001")) if n else None,
+                        "used": n >= cfg.min_on_time_orders,
+                        "note": None if n >= cfg.min_on_time_orders else f"insufficient evidence (n={n})"}
+        price = r["used"]["unit_price"]
+        pack = r["used"]["pack_size"]
+        moq = r["used"]["min_order_qty"]
+        need = qty_for_lead_time(r["lead_time_days"])
+        qty = round_up(need, pack)
+        r["required_qty"] = need
+        r["quantity"] = qty
+        r["moq"] = None
+        if qty > 0 and moq > qty:
+            adjusted = round_up(moq, pack)
+            r["moq"] = {"min_order_qty": moq, "adjusted_qty": adjusted, "extra_units": adjusted - qty,
+                        "extra_cost": ((adjusted - qty) * price).quantize(Decimal("0.01")),
+                        "decision": "needs manager decision"}
+        r["order_charge"] = sup.order_charge
+        r["goods_cost"] = (qty * price).quantize(Decimal("0.01"))
+        if historical:
+            r["supplier_settings_label"] = HISTORICAL_LABEL.format(date=d0)
+
+    missing_charge = [r["supplier_name"] for r in eligible if r["order_charge"] is None]
+    comparable = bool(eligible) and not missing_charge
+    for r in eligible:
+        r["total_cost"] = (r["goods_cost"] + r["order_charge"]) if comparable else None
+
+    def key(r):
+        ot = r["on_time"]
+        return (r["used"]["unit_price"], r["lead_time_days"], r["lead_time_source"] == "default",
+                (0, -ot["rate"]) if ot["used"] else (1, Decimal(0)),
+                -r["used"]["date"].toordinal(), r["supplier_name"].lower())
+
+    ranked = sorted(eligible, key=key)
+    feasible = [r for r in ranked if r["feasibility"] == "can meet date"]
+    recommended = feasible[0] if feasible else (ranked[0] if ranked else None)
+    tie_notes = []
+    if recommended:
+        same = [r for r in (feasible or ranked) if r["used"]["unit_price"] == recommended["used"]["unit_price"]]
+        if len(same) > 1:
+            tie_notes.append(f"{len(same)} suppliers share the lowest price; tie broken by lead time → on-time rate "
+                             "(≥ {0} orders) → more recent price → name".format(cfg.min_on_time_orders))
+    return {
+        "suppliers": rows,
+        "lowest_price": ranked[0]["supplier_id"] if ranked else None,
+        "lowest_feasible": feasible[0]["supplier_id"] if feasible else None,
+        "recommended": recommended["supplier_id"] if recommended else None,
+        "arrives_late": bool(recommended) and not feasible,
+        "required_date": required_date,
+        "total_cost_note": None if comparable or not eligible else
+        "total cost not comparable – order charge missing for " + ", ".join(missing_charge),
+        "tie_notes": tie_notes,
+        "no_supplier_reason": None if recommended else "No supplier can be recommended: " + "; ".join(
+            f"{r['supplier_name']}: {', '.join(r['exclusion_reasons'])}" for r in rows) if rows else
+        "No supplier can be recommended: no price information for this item",
+        "historical_label": HISTORICAL_LABEL.format(date=d0) if historical else None,
+    }

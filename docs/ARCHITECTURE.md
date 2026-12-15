@@ -298,7 +298,7 @@ received, closed-short, rejected and cancelled orders contribute nothing.
   timestamps, stock movements, prices and calendar by `recorded_at`). Live plans and backtests share the code.
 * **Returns** count on their processing date; history is never rewritten.
 * **Rate:** net daily units over in-stock days (partial stock-out day weight 0.5); 28 d / 90 d blend 60/40;
-  < 14 d history ⇒ category fallback, flagged.
+  < 14 in-stock days ⇒ product, then category rate × the variant's share, flagged "weak support".
 * **Spikes:** trailing 56-day median/MAD per category; cap = max(median + 3.5·MAD·1.4826, 3×median, median+5),
   zero-MAD falls back to the multiple/units floor. Calendar view **A**: each day is classified with calendar
   data known at the end of that day and **frozen** (later edits never rewrite it). 3 exceedances in 7 days
@@ -315,9 +315,27 @@ received, closed-short, rejected and cancelled orders contribute nothing.
   expired excluded; lowest price and lowest *feasible-by-stock-out-date* shown side by side; MOQ shortfall shows
   extra units/cost for the manager to decide; ties by lead time, on-time rate (≥ 3 completed POs, sample shown),
   price recency, name. Never "most recent supplier" by default. Order charge compared when recorded.
-* **Separate indicators:** falling demand (recent/long < 0.8) and excess stock (cover > 90 d) with their own evidence.
-* **Backtesting:** rolling origins, MAE and bias, split by sufficient/insufficient history; simulated data is
+* **Separate indicators:** falling demand (28 d / previous 28 d < 0.8), excess stock (position > look-ahead demand
+  + safety, with excess units and days of cover) and dead stock (no sale for 90 d), each with its own evidence.
+* **Backtesting:** rolling origins, MAE, WAPE and bias against a 28-day naive baseline, split by sufficient/insufficient history; simulated data is
   never presented as proof of real accuracy.
+
+### 12.3a R2 implementation notes
+* Code: `services/point_in_time.py` (`History`: everything as known at T), `spike_detection.py` (frozen rows in
+  `spike_day_classifications`, built incrementally, never recomputed), `supplier_pricing.py`, `replenishment.py`
+  (forecast, quantity, indicators, plans, recommendation actions, backtest); API `api/replenishment_plans.py`
+  (`/replenishment/plans`, `/recommendations/{id}/approve|dismiss`, `/plans/{id}/draft-orders`,
+  `/variants/{id}/analysis|suppliers`, `/backtest`), managers/admins only.
+* Incoming stock = ordered − received before T − written off (if closed short before T), approved POs only.
+* Today's remaining demand = max(0, demand(today) − net units sold today before T); on hand already reflects them.
+* Plans are on demand and idempotent per day + input fingerprint; recommendations stored only for quantity > 0;
+  actions allowed on the latest plan only (409 `superseded_plan`). MOQ above the quantity needs an explicit
+  accept/decline (declining leaves it open). Draft POs: one per supplier from approved recommendations, claimed
+  atomically, linked via `purchase_order_items.recommendation_id`; they count as incoming only once approved.
+* Rules chosen where the plan was silent: 28 d window with < 14 in-stock days ⇒ 90 d rate alone; product
+  fallback share = 90 d units (equal split if none); a second seasonal window only if it also has ≥ 10 valid
+  months; spike rows use the settings in force when frozen; selection is by unit price (total cost shown only
+  when every eligible supplier has an order charge).
 
 ### 12.4 Agents (R3)
 Supervisor routes replenishment questions to Sales Intelligence (velocity, spikes) and Inventory Intelligence
@@ -328,3 +346,4 @@ All tools stay read-only; results recorded in `ai_runs`.
 Daily stock-out detection is approximate (closing balances); supplier lead time and order charge are current
 values only (historical feasibility labels say so); first 2 days of a real demand jump stay capped; < 24 months
 mixes growth into seasonality; accuracy unproven until real data; one store; untested on PostgreSQL.
+Re-categorising a product changes rebuilt (not stored) category history; seasonality is per category only.

@@ -4,8 +4,9 @@ Legend: `[x]` done and tested · `[~]` in progress · `[ ]` not started
 
 ## Handoff (update at the end of every session)
 
-- **State:** P1–P5 complete. Stock replenishment extension approved (ARCHITECTURE §12, ROADMAP R1–R5): **R1 done; R2 waits for owner approval.**
+- **State:** P1–P5 complete. Stock replenishment extension approved (ARCHITECTURE §12, ROADMAP R1–R5): **R1 and R2 done; R3 waits for owner approval.**
 - **R1 entry points:** migration `c12437583bba`; `services/purchase_orders.py` (PO lifecycle, `receive_and_commit`), `services/planning_data.py` (settings, calendar, prices), `services/versioning.py`; `api/purchase_orders.py`, `api/replenishment.py`; `schemas/replenishment.py` (`ReplenishmentConfig`). Close short for partially received POs added (migration `71df9dd56d44`).
+- **R2 entry points:** `services/point_in_time.py`, `spike_detection.py`, `supplier_pricing.py`, `replenishment.py`; `api/replenishment_plans.py`; tests `test_replenishment_{spikes,calendar,calc,suppliers,api}.py` with builder `tests/rp_builder.py`. No migration in R2 (tables came in R1).
 - **Setup:** see `README.md` (Windows) and `docs/OLLAMA_WINDOWS.md` (optional local AI). CI: `.github/workflows/ci.yml`.
 - **P4 entry points:** `backend/app/ai/` (`tools.py` read-only tools, `graph.py` LangGraph workflow, `llm.py` provider + budget, `service.py` limits + `ai_runs`), `api/ai.py`; frontend `pages/Assistant.jsx`.
 - **P3 entry points:** `services/pos.py` (quote/checkout/returns/exchange), `api/pos.py`, `api/reports.py`; frontend `lib/pos.js`, `pages/POS.jsx`, `Sales.jsx`, `Invoice.jsx`, `Customers.jsx`, `Reports.jsx`.
@@ -34,6 +35,7 @@ Legend: `[x]` done and tested · `[~]` in progress · `[ ]` not started
 | 2026-12-15 | UI | Number-input spinner arrows hidden app-wide via one global rule in `frontend/src/index.css` (WebKit spin-button pseudo-elements + `appearance: textfield`); inputs stay `type="number"` | Vitest 60, build OK, Playwright 15 (new spinner test; fails without the CSS) | see git log |
 | 2026-12-15 | R1 | Replenishment foundation: migration `c12437583bba` (8 tables + supplier/settings/purchase fields), versioned supplier prices + festival calendar, supplier lead time/order charge, store state (admin), planning settings, PO lifecycle (self-approval audited, partial receiving, delivery-reference replay/conflict, concurrency-safe) | pytest 217 passed (125 existing + 92 new), 0 failed, 0 skipped, coverage 97%, ruff clean; Vitest 60; build OK; Playwright 15 | see git log |
 | 2026-12-15 | R1 follow-up | Close short for partially received POs: mandatory reason, remainder written off per line (`short_closed_qty`), received stock/purchases/movements kept, audit with per-line quantities, no further receiving; migration `71df9dd56d44` (status + received check updated, `closed_at`/`closed_by`) | pytest 228 passed (217 + 11 new), 0 failed, 0 skipped, 97% cov, ruff clean; Vitest 60; build OK; Playwright 15 | see git log |
+| 2026-12-15 | R2 | Deterministic replenishment calculations: point-in-time history layer, frozen forward-safe spike rows (calendar view A), calendar view B at T, rates/seasonality/trend/festival factor, today's remaining demand, incoming = ordered − received − written off, supplier comparison (price lists › history ≤ 180 d, MOQ, lead time, feasibility, ties, order charge), saved idempotent plans, recommendation approve/dismiss/MOQ decision, draft POs, backtest (MAE/WAPE/bias + naive baseline, retrospective report separate). Bug fixed: plan list pagination | pytest 315 passed (228 + 87 new), 0 failed, 0 skipped, coverage 97%, ruff clean; Vitest 60; build OK; Playwright 15 | see git log |
 
 ## P1 — Foundation & dashboard
 - [x] Backend project (uv, Python 3.13.5), config, DB session, error handling, security headers
@@ -96,3 +98,15 @@ Legend: `[x]` done and tested · `[~]` in progress · `[ ]` not started
 - [x] Receiving: unique normalised delivery reference per PO, identical repeat replays (no stock/audit change), differing repeat 409, over-receipt/not-on-order/future-date/duplicate lines rejected, stock via existing purchase service; concurrency tests (4 identical → 1 receipt; 2 competing → 1 succeeds)
 - [x] Direct purchase entry unchanged; managers/admins only (cashier 403)
 - [x] Close short (follow-up): partially received only, reason required, remainder excluded from incoming, audit, receiving blocked afterwards; status handling tested for every other state; migration `71df9dd56d44` round trip
+
+## R2 — Replenishment calculations
+- [x] Point-in-time `History` (sales, returns by processing time, movements, prices/calendar by `recorded_at`, PO approvals/receipts/close short); seeded 50-change no-leakage test
+- [x] Days in stock from movements (1 / partial 0.5 / 0; excluded before first movement)
+- [x] Frozen spike classification (median/MAD, zero-MAD fallback, cap, 3-of-7 confirmation from the confirming day only); incremental = full rebuild; stored rows never recomputed; retrospective festival can't change frozen rows or earlier forecasts (examples 1–3 hand-calculated)
+- [x] Rates (28/90 blend, Ŝ adjustment, fallbacks with weak support), seasonal index with evidence, trend limits, festival factor (max, history beats configured %)
+- [x] Quantity, stock-out date, order-by date, priority, lost sales; today's remaining demand not double counted
+- [x] Supplier comparison: precedence, 180-day history limit, inactive/expired/not-yet-valid, MOQ extra units/cost, order charge, default lead time labelled, feasibility, ties (lead time → on-time ≥ 3 → recency → name), historical label
+- [x] Indicators: falling demand, excess stock, dead stock (independent)
+- [x] Plans on demand, idempotent; approve/dismiss/MOQ decision; draft POs once; superseded plan 409; audit; cashier 403; analysis endpoints read-only
+- [x] Backtest: origins, MAE/WAPE/bias, naive baseline, sufficient/insufficient groups, simulated label, retrospective report separate
+- [x] Every one of the 32 planning settings has an effect test (registry test)

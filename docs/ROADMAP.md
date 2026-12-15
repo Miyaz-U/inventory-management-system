@@ -17,7 +17,7 @@ targeted tests green, CHECKLIST.md updated with real results, and a commit pushe
 | Phase | Depends on | Deliverables | Done when |
 |---|---|---|---|
 | **R1 Foundation & purchasing** | P5 | Migration `c12437583bba`; versioned supplier prices + festival calendar; supplier lead time + order charge; store state; planning settings; PO lifecycle with self-approval audit, partial receiving, delivery-reference idempotency | Backend tests for all of these + migration round trip pass; existing suites unchanged and green |
-| **R2 Calculations** | R1 | Point-in-time queries, frozen spike classification, rates, seasonality, trend, supplier comparison, saved plans, backtesting | Hand-calculated fixtures and leakage tests pass |
+| **R2 Calculations** ✅ | R1 | Point-in-time queries, frozen spike classification, rates, seasonality, trend, supplier comparison, saved plans, backtesting | Hand-calculated fixtures and leakage tests pass |
 | **R3 Fourth agent** | R2 | Stock Replenishment Agent in LangGraph, read-only tools, structured output, deterministic fallback | Fake-LLM orchestration tests pass |
 | **R4 Frontend** | R3 | Inventory → Replenishment page (plans, calendar, settings, supplier comparison), Purchase Orders tab, supplier prices, store state | Vitest + Playwright pass |
 | **R5 Delivery** | R4 | Optional 400-day simulated demo, docs, full regression, CI | All suites green in CI |
