@@ -46,7 +46,7 @@ export function Field({ label, error, hint, children, id }) {
 }
 
 const inputCls =
-  'block w-full rounded-lg border-0 bg-white px-3 py-2 text-sm text-slate-900 ring-1 ring-slate-300 ' +
+  'block w-full rounded-lg border-0 bg-white px-3 py-2 text-sm text-slate-900 ring-1 ring-field ' +
   'placeholder:text-slate-500 focus:ring-2 focus:ring-brand-500 focus:outline-none disabled:bg-slate-100'
 
 /** Text input with label. `trailing` renders a control (e.g. an icon button) inside the field, on the right. */

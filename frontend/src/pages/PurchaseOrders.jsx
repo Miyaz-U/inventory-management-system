@@ -183,10 +183,10 @@ export function POForm() {
                 <span className="block font-mono text-xs text-slate-500">{l.sku}</span>
               </Td>
               <Td right>
-                <input aria-label={`Quantity ${l.sku}`} type="number" min="0" value={l.quantity} onChange={(e) => update(l.variant_id, 'quantity', e.target.value)} className="w-20 rounded-lg border-0 px-2 py-1 text-right ring-1 ring-slate-300" />
+                <input aria-label={`Quantity ${l.sku}`} type="number" min="0" value={l.quantity} onChange={(e) => update(l.variant_id, 'quantity', e.target.value)} className="w-20 rounded-lg border-0 px-2 py-1 text-right ring-1 ring-field" />
               </Td>
               <Td right>
-                <input aria-label={`Unit cost ${l.sku}`} type="number" min="0" step="0.01" value={l.unit_cost} onChange={(e) => update(l.variant_id, 'unit_cost', e.target.value)} className="w-28 rounded-lg border-0 px-2 py-1 text-right ring-1 ring-slate-300" />
+                <input aria-label={`Unit cost ${l.sku}`} type="number" min="0" step="0.01" value={l.unit_cost} onChange={(e) => update(l.variant_id, 'unit_cost', e.target.value)} className="w-28 rounded-lg border-0 px-2 py-1 text-right ring-1 ring-field" />
               </Td>
               <Td right>{formatINR(toNumber(l.quantity) * toNumber(l.unit_cost))}</Td>
               <Td right>
@@ -457,7 +457,7 @@ function ReceiveDialog({ po, onClose, onDone }) {
                   min="0"
                   value={l.quantity}
                   onChange={(e) => setLines(lines.map((x) => (x === l ? { ...x, quantity: e.target.value } : x)))}
-                  className="w-24 rounded-lg border-0 px-2 py-1 text-right ring-1 ring-slate-300"
+                  className="w-24 rounded-lg border-0 px-2 py-1 text-right ring-1 ring-field"
                 />
               </Td>
             </tr>

@@ -24,7 +24,7 @@ export function SearchBox({ value, onChange, placeholder = 'Search…', label = 
         value={text}
         onChange={(e) => setText(e.target.value)}
         placeholder={placeholder}
-        className="block w-full rounded-lg border-0 bg-white py-2 pl-9 pr-3 text-sm ring-1 ring-slate-300 focus:ring-2 focus:ring-brand-500 focus:outline-none"
+        className="block w-full rounded-lg border-0 bg-white py-2 pl-9 pr-3 text-sm ring-1 ring-field focus:ring-2 focus:ring-brand-500 focus:outline-none"
       />
     </div>
   )
@@ -134,7 +134,7 @@ export function VariantPicker({ onPick, placeholder = 'Scan barcode or search pr
         onFocus={() => results.length && setOpen(true)}
         onBlur={() => setTimeout(() => setOpen(false), 150)}
         placeholder={placeholder}
-        className="block w-full rounded-lg border-0 bg-white py-2 pl-9 pr-3 text-sm ring-1 ring-slate-300 focus:ring-2 focus:ring-brand-500 focus:outline-none"
+        className="block w-full rounded-lg border-0 bg-white py-2 pl-9 pr-3 text-sm ring-1 ring-field focus:ring-2 focus:ring-brand-500 focus:outline-none"
       />
       {error && <p className="mt-1 text-xs text-red-600" role="alert">{error}</p>}
       {open && results.length > 0 && (

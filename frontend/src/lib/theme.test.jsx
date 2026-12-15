@@ -140,8 +140,18 @@ describe('T2 exceptions', () => {
     expect(screen.getByTestId('chart')).toHaveTextContent(want('light'))
     await userEvent.click(radio('Dark'))
     expect(screen.getByTestId('chart')).toHaveTextContent(want('dark'))
-    // the light chart colours are exactly the ones used before theming
-    expect(CHART_COLORS.light).toMatchObject({ grid: '#e2e8f0', axis: '#64748b', sales: '#e11d48', cash: '#10b981', upi: '#e11d48', card: '#0ea5e9' })
+    // light chart colours (cash and card darkened in T3 for 3:1 against the white card)
+    expect(CHART_COLORS.light).toMatchObject({ grid: '#e2e8f0', axis: '#64748b', sales: '#e11d48', cash: '#059669', upi: '#e11d48', card: '#0284c7' })
+  })
+
+  it('payment-mix colours reach 3:1 against their chart background in both themes', () => {
+    const lum = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255)
+      .map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))
+      .reduce((a, c, i) => a + c * [0.2126, 0.7152, 0.0722][i], 0)
+    const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05) }
+    for (const [theme, bg] of [['light', '#ffffff'], ['dark', '#0f172a']]) {
+      for (const k of ['cash', 'upi', 'card', 'sales']) expect(ratio(CHART_COLORS[theme][k], bg)).toBeGreaterThanOrEqual(3)
+    }
   })
 
   it('solid buttons use the fixed (never remapped) colours', () => {

@@ -48,7 +48,7 @@ function VariantSwap({ line, onSwap }) {
         const v = variants.find((x) => x.id === Number(e.target.value))
         if (v) onSwap({ ...v, product_name: line.name })
       }}
-      className="rounded-md border-0 py-1 pl-2 pr-7 text-xs ring-1 ring-slate-300 focus:ring-2 focus:ring-brand-500"
+      className="rounded-md border-0 py-1 pl-2 pr-7 text-xs ring-1 ring-field focus:ring-2 focus:ring-brand-500"
     >
       {(variants ?? [{ id: line.variant_id, size: line.size, color: line.color, stock_qty: null }]).map((v) => (
         <option key={v.id} value={v.id}>
@@ -87,7 +87,7 @@ function CartTable({ cart, quote, setCart }) {
                 value={l.quantity}
                 onChange={(e) => set(i, { quantity: e.target.value.replace(/[^0-9.]/g, '') || '' })}
                 onBlur={() => !(Number(l.quantity) > 0) && set(i, { quantity: 1 })}
-                className="w-12 rounded-md border-0 py-1 text-center text-sm ring-1 ring-slate-300"
+                className="w-12 rounded-md border-0 py-1 text-center text-sm ring-1 ring-field"
               />
               <button aria-label={`Increase ${l.sku}`} className="rounded p-1 ring-1 ring-slate-300 hover:bg-slate-50" onClick={() => set(i, { quantity: Number(l.quantity) + 1 })}>
                 <Plus className="size-3.5" />
@@ -100,13 +100,13 @@ function CartTable({ cart, quote, setCart }) {
                 inputMode="decimal"
                 value={l.discount.value}
                 onChange={(e) => set(i, { discount: { ...l.discount, value: e.target.value.replace(/[^0-9.]/g, '') } })}
-                className="w-16 rounded-md border-0 py-1 text-right text-sm ring-1 ring-slate-300"
+                className="w-16 rounded-md border-0 py-1 text-right text-sm ring-1 ring-field"
               />
               <select
                 aria-label={`Discount type ${l.sku}`}
                 value={l.discount.type}
                 onChange={(e) => set(i, { discount: { ...l.discount, type: e.target.value } })}
-                className="rounded-md border-0 py-1 pl-2 pr-6 text-sm ring-1 ring-slate-300"
+                className="rounded-md border-0 py-1 pl-2 pr-6 text-sm ring-1 ring-field"
               >
                 {DISC_TYPES.map((d) => <option key={d.value} value={d.value}>{d.label}</option>)}
               </select>
@@ -184,7 +184,7 @@ export function CustomerBox({ customer, setCustomer }) {
           inputMode="numeric"
           value={phone}
           onChange={(e) => { setPhone(e.target.value.replace(/\D/g, '').slice(0, 10)); setMode('find'); setError('') }}
-          className="block w-full rounded-lg border-0 py-2 px-3 text-sm ring-1 ring-slate-300 focus:ring-2 focus:ring-brand-500"
+          className="block w-full rounded-lg border-0 py-2 px-3 text-sm ring-1 ring-field focus:ring-2 focus:ring-brand-500"
         />
         {mode === 'find' && <Button variant="secondary" type="submit" loading={busy}>Find</Button>}
       </div>
@@ -196,7 +196,7 @@ export function CustomerBox({ customer, setCustomer }) {
             value={name}
             autoFocus
             onChange={(e) => setName(e.target.value)}
-            className="block w-full rounded-lg border-0 py-2 px-3 text-sm ring-1 ring-slate-300 focus:ring-2 focus:ring-brand-500"
+            className="block w-full rounded-lg border-0 py-2 px-3 text-sm ring-1 ring-field focus:ring-2 focus:ring-brand-500"
           />
           <Button type="submit" variant="secondary" loading={busy}><UserPlus className="size-4" aria-hidden /> Add</Button>
         </div>
@@ -301,7 +301,7 @@ export function PaymentPanel({ due, store, note, busy, error, onSubmit, submitLa
               <>
                 <UpiQr store={store} amount={Number(r.amount) || 0} note={note} />
                 <label className="flex items-center gap-2 text-sm font-medium text-slate-800">
-                  <input type="checkbox" checked={r.confirmed} onChange={(e) => set(i, { confirmed: e.target.checked })} className="size-4 rounded border-slate-300 text-brand-600" />
+                  <input type="checkbox" checked={r.confirmed} onChange={(e) => set(i, { confirmed: e.target.checked })} className="size-4 rounded border-field text-brand-600" />
                   Payment received (checked in UPI app)
                 </label>
               </>

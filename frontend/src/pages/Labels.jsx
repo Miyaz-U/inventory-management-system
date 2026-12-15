@@ -22,7 +22,7 @@ export default function Labels() {
           {p.variants.filter((v) => v.is_active).map((v) => (
             <label key={v.id} className="flex items-center gap-2 rounded-lg bg-white px-3 py-2 text-sm ring-1 ring-slate-200">
               {v.size} · {v.color}
-              <input type="number" min="0" max="100" aria-label={`Copies of ${v.sku}`} value={count(v)} onChange={(e) => setCopies({ ...copies, [v.id]: Math.max(0, Math.min(100, Number(e.target.value) || 0)) })} className="w-16 rounded border-0 px-2 py-1 ring-1 ring-slate-300" />
+              <input type="number" min="0" max="100" aria-label={`Copies of ${v.sku}`} value={count(v)} onChange={(e) => setCopies({ ...copies, [v.id]: Math.max(0, Math.min(100, Number(e.target.value) || 0)) })} className="w-16 rounded border-0 px-2 py-1 ring-1 ring-field" />
             </label>
           ))}
         </div>
@@ -30,7 +30,7 @@ export default function Labels() {
       {/* label sheet: always black on white (printing and scanning), in either theme */}
       <div data-theme="light" data-testid="label-sheet" className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 print:grid-cols-4 print:gap-2">
         {labels.map(({ v, key }) => (
-          <div key={key} className="break-inside-avoid rounded-lg bg-white p-3 text-center ring-1 ring-slate-300" data-testid="label">
+          <div key={key} className="break-inside-avoid rounded-lg bg-white p-3 text-center ring-1 ring-field" data-testid="label">
             <p className="truncate text-xs font-semibold">{p.name}</p>
             <p className="text-xs text-slate-600">{v.size} · {v.color}</p>
             <div className="my-1 flex justify-center"><Barcode code={v.barcode} height={40} module={1.3} /></div>

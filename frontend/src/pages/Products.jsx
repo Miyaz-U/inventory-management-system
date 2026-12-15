@@ -17,7 +17,7 @@ export default function Products() {
     `/products${qs({ q: lp.get('q'), brand_id: lp.get('brand'), category_id: lp.get('cat'), page: lp.page, page_size: 20 })}`,
   )
   const canEdit = user.role !== 'cashier'
-  const filterCls = 'rounded-lg border-0 bg-white py-2 pl-3 pr-8 text-sm ring-1 ring-slate-300'
+  const filterCls = 'rounded-lg border-0 bg-white py-2 pl-3 pr-8 text-sm ring-1 ring-field'
 
   return (
     <>

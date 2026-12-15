@@ -202,7 +202,7 @@ export default function Assistant() {
                 onChange={(e) => setQuestion(e.target.value)}
                 onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); ask() } }}
                 placeholder="e.g. Which best sellers are running low on stock?"
-                className="block w-full rounded-lg border-0 px-3 py-2 text-sm ring-1 ring-slate-300 placeholder:text-slate-500 focus:ring-2 focus:ring-brand-500"
+                className="block w-full rounded-lg border-0 px-3 py-2 text-sm ring-1 ring-field placeholder:text-slate-500 focus:ring-2 focus:ring-brand-500"
               />
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs text-slate-500">{question.length}/{max}</span>

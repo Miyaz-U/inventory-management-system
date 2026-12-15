@@ -39,8 +39,8 @@ function DailySales({ lp }) {
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-end gap-2">
-        <label className="text-sm">From <input type="date" aria-label="From date" value={range.start} onChange={(e) => lp.set({ tab: 'daily', ...range, start: e.target.value })} className="ml-1 rounded-lg border-0 py-2 px-3 text-sm ring-1 ring-slate-300" /></label>
-        <label className="text-sm">To <input type="date" aria-label="To date" value={range.end} onChange={(e) => lp.set({ tab: 'daily', ...range, end: e.target.value })} className="ml-1 rounded-lg border-0 py-2 px-3 text-sm ring-1 ring-slate-300" /></label>
+        <label className="text-sm">From <input type="date" aria-label="From date" value={range.start} onChange={(e) => lp.set({ tab: 'daily', ...range, start: e.target.value })} className="ml-1 rounded-lg border-0 py-2 px-3 text-sm ring-1 ring-field" /></label>
+        <label className="text-sm">To <input type="date" aria-label="To date" value={range.end} onChange={(e) => lp.set({ tab: 'daily', ...range, end: e.target.value })} className="ml-1 rounded-lg border-0 py-2 px-3 text-sm ring-1 ring-field" /></label>
         <span className="text-xs text-slate-500">Default: last 7 days</span>
         <span className="ml-auto"><DownloadButton path={`/reports/daily-sales${qs({ ...range, format: 'csv' })}`} /></span>
       </div>

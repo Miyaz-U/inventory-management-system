@@ -33,7 +33,7 @@ function NamedList({ path, title }) {
   return (
     <Card title={title}>
       <form onSubmit={add} className="mb-4 flex gap-2">
-        <input aria-label={`New ${title.toLowerCase()} name`} value={name} onChange={(e) => setName(e.target.value)} placeholder="Add new…" className="block w-full rounded-lg border-0 px-3 py-2 text-sm ring-1 ring-slate-300 focus:ring-2 focus:ring-brand-500 focus:outline-none" />
+        <input aria-label={`New ${title.toLowerCase()} name`} value={name} onChange={(e) => setName(e.target.value)} placeholder="Add new…" className="block w-full rounded-lg border-0 px-3 py-2 text-sm ring-1 ring-field focus:ring-2 focus:ring-brand-500 focus:outline-none" />
         <Button type="submit" aria-label={`Add ${title}`}><Plus className="size-4" aria-hidden /></Button>
       </form>
       {msg && <div className="mb-3"><Alert onClose={() => setMsg('')}>{msg}</Alert></div>}
@@ -43,7 +43,7 @@ function NamedList({ path, title }) {
             <li key={item.id} className="flex items-center gap-2 py-2">
               {edit?.id === item.id ? (
                 <>
-                  <input aria-label="Rename" autoFocus value={edit.name} onChange={(e) => setEdit({ ...edit, name: e.target.value })} className="flex-1 rounded-lg border-0 px-2 py-1 text-sm ring-1 ring-slate-300" />
+                  <input aria-label="Rename" autoFocus value={edit.name} onChange={(e) => setEdit({ ...edit, name: e.target.value })} className="flex-1 rounded-lg border-0 px-2 py-1 text-sm ring-1 ring-field" />
                   <button aria-label="Save name" onClick={() => save(item, { name: edit.name.trim() })} className="p-1 text-emerald-600"><Check className="size-4" /></button>
                   <button aria-label="Cancel rename" onClick={() => setEdit(null)} className="p-1 text-slate-500"><X className="size-4" /></button>
                 </>

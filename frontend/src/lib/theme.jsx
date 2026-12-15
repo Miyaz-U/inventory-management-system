@@ -75,7 +75,7 @@ export function useTheme() {
 // Light values are the ones the charts used before theming; dark ones are lighter so they read on dark cards.
 export const CHART_COLORS = {
   light: {
-    grid: '#e2e8f0', axis: '#64748b', sales: '#e11d48', cash: '#10b981', upi: '#e11d48', card: '#0ea5e9',
+    grid: '#e2e8f0', axis: '#64748b', sales: '#e11d48', cash: '#059669', upi: '#e11d48', card: '#0284c7',
     tooltip: { background: '#ffffff', border: '#e2e8f0', text: '#0f172a' }, cursor: '#f1f5f9',
   },
   dark: {

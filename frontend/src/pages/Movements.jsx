@@ -18,7 +18,7 @@ export default function Movements() {
       <Card>
         <div className="mb-4 flex flex-col gap-2 sm:flex-row">
           <SearchBox value={lp.get('q')} onChange={(q) => lp.set({ q, type: lp.get('type') })} placeholder="Product or SKU" label="Search movements" />
-          <select aria-label="Movement type" value={lp.get('type')} onChange={(e) => lp.set({ type: e.target.value, q: lp.get('q') })} className="rounded-lg border-0 bg-white py-2 pl-3 pr-8 text-sm ring-1 ring-slate-300">
+          <select aria-label="Movement type" value={lp.get('type')} onChange={(e) => lp.set({ type: e.target.value, q: lp.get('q') })} className="rounded-lg border-0 bg-white py-2 pl-3 pr-8 text-sm ring-1 ring-field">
             <option value="">All types</option>
             {Object.entries(MOVEMENT_TYPES).map(([k, [label]]) => <option key={k} value={k}>{label}</option>)}
           </select>

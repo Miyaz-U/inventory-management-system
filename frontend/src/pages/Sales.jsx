@@ -30,9 +30,9 @@ export function SaleList() {
       <Card>
         <div className="mb-4 flex flex-col gap-2 lg:flex-row lg:items-center">
           <SearchBox value={lp.get('q')} onChange={(q) => lp.set({ ...keep, q })} placeholder="Invoice no., customer phone or name" label="Search sales" />
-          <input type="date" aria-label="From date" value={lp.get('start')} onChange={(e) => lp.set({ ...keep, start: e.target.value })} className="rounded-lg border-0 py-2 px-3 text-sm ring-1 ring-slate-300" />
-          <input type="date" aria-label="To date" value={lp.get('end')} onChange={(e) => lp.set({ ...keep, end: e.target.value })} className="rounded-lg border-0 py-2 px-3 text-sm ring-1 ring-slate-300" />
-          <select aria-label="Status" value={lp.get('status')} onChange={(e) => lp.set({ ...keep, status: e.target.value })} className="rounded-lg border-0 py-2 pl-3 pr-8 text-sm ring-1 ring-slate-300">
+          <input type="date" aria-label="From date" value={lp.get('start')} onChange={(e) => lp.set({ ...keep, start: e.target.value })} className="rounded-lg border-0 py-2 px-3 text-sm ring-1 ring-field" />
+          <input type="date" aria-label="To date" value={lp.get('end')} onChange={(e) => lp.set({ ...keep, end: e.target.value })} className="rounded-lg border-0 py-2 px-3 text-sm ring-1 ring-field" />
+          <select aria-label="Status" value={lp.get('status')} onChange={(e) => lp.set({ ...keep, status: e.target.value })} className="rounded-lg border-0 py-2 pl-3 pr-8 text-sm ring-1 ring-field">
             <option value="">All statuses</option>
             {Object.entries(SALE_STATUS).map(([k, [l]]) => <option key={k} value={k}>{l}</option>)}
           </select>
@@ -151,7 +151,7 @@ function ReturnDialog({ sale, mode, onClose, onDone }) {
                 placeholder="0"
                 value={qtys[it.id] ?? ''}
                 onChange={(e) => setQtys({ ...qtys, [it.id]: e.target.value.replace(/[^0-9.]/g, '') })}
-                className={`w-16 rounded-md border-0 py-1 text-center ring-1 ${errors[it.id] ? 'ring-red-400' : 'ring-slate-300'}`}
+                className={`w-16 rounded-md border-0 py-1 text-center ring-1 ${errors[it.id] ? 'ring-red-400' : 'ring-field'}`}
               />
             </div>
           ))}
@@ -168,7 +168,7 @@ function ReturnDialog({ sale, mode, onClose, onDone }) {
               <div key={l.variant_id} className="flex items-center justify-between text-sm">
                 <span>{l.name} <span className="text-slate-500">{variantLabel(l)}</span></span>
                 <span className="flex items-center gap-2">
-                  <input aria-label={`New quantity ${l.sku}`} value={l.quantity} onChange={(e) => setNewCart(newCart.map((x, j) => (j === i ? { ...x, quantity: e.target.value.replace(/[^0-9.]/g, '') } : x)))} className="w-12 rounded-md border-0 py-1 text-center ring-1 ring-slate-300" />
+                  <input aria-label={`New quantity ${l.sku}`} value={l.quantity} onChange={(e) => setNewCart(newCart.map((x, j) => (j === i ? { ...x, quantity: e.target.value.replace(/[^0-9.]/g, '') } : x)))} className="w-12 rounded-md border-0 py-1 text-center ring-1 ring-field" />
                   {formatINR(l.price)}
                   <button className="text-xs text-red-600" onClick={() => setNewCart(newCart.filter((_, j) => j !== i))}>Remove</button>
                 </span>

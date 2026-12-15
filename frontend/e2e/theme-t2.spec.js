@@ -100,7 +100,7 @@ test('charts switch colours immediately with the theme', async ({ page }) => {
   await expect(grid).toBeAttached()
   const read = async () => ({ grid: await grid.getAttribute('stroke'), line: await line.getAttribute('stroke'), cell: await cell.getAttribute('fill'), tick: await tick.getAttribute('fill') })
   await setTheme(page, 'light')
-  expect(await read()).toEqual({ grid: '#e2e8f0', line: '#e11d48', cell: '#10b981', tick: '#64748b' })
+  expect(await read()).toEqual({ grid: '#e2e8f0', line: '#e11d48', cell: '#059669', tick: '#64748b' })
   await page.evaluate(() => { window.__same = true })
   await setTheme(page, 'dark')
   await expect.poll(read).toEqual({ grid: '#334155', line: '#fb7185', cell: '#34d399', tick: '#94a3b8' })
