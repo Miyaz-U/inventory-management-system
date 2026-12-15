@@ -3,6 +3,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { vi } from 'vitest'
 import App from '../App.jsx'
 import { AuthProvider } from '../lib/auth.jsx'
+import { ThemeProvider } from '../lib/theme.jsx'
 
 export const json = (status, body) =>
   Promise.resolve(new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }))
@@ -32,10 +33,12 @@ export const USERS = {
 export function renderApp(path = '/', { as } = {}) {
   if (as) sessionStorage.setItem('retail.token', 'test-token')
   return render(
-    <MemoryRouter initialEntries={[path]}>
-      <AuthProvider>
-        <App />
-      </AuthProvider>
-    </MemoryRouter>,
+    <ThemeProvider>
+      <MemoryRouter initialEntries={[path]}>
+        <AuthProvider>
+          <App />
+        </AuthProvider>
+      </MemoryRouter>
+    </ThemeProvider>,
   )
 }

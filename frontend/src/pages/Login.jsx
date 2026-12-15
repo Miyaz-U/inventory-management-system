@@ -4,6 +4,7 @@ import { Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { Alert, Button, Input } from '../components/ui.jsx'
 import { useAuth } from '../lib/auth.jsx'
 import { canAccess, homeFor } from '../lib/nav.js'
+import { ThemeToggle } from '../lib/theme.jsx'
 
 export default function Login() {
   const { user, login } = useAuth()
@@ -58,7 +59,8 @@ export default function Login() {
           <p className="text-sm text-slate-400">Inventory · POS · Analytics</p>
         </div>
       </div>
-      <div className="flex items-center justify-center p-6">
+      <div className="relative flex items-center justify-center p-6 pt-16 lg:pt-6">
+        <ThemeToggle className="absolute right-4 top-4" />
         <form onSubmit={submit} className="w-full max-w-sm space-y-5" noValidate>
           <div>
             <h1 className="text-2xl font-semibold text-slate-900">Sign in</h1>
