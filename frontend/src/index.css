@@ -11,4 +11,11 @@
 
 @layer base {
   :focus-visible { outline: 2px solid var(--color-brand-500); outline-offset: 2px; }
+
+  /* Hide the browser's up/down spinner on every number input (the input stays type="number":
+     typing, min/max/step validation and arrow-key stepping still work).
+     Chrome, Edge, Safari: the WebKit spin-button pseudo-elements. Firefox: textfield appearance. */
+  input[type='number']::-webkit-inner-spin-button,
+  input[type='number']::-webkit-outer-spin-button { -webkit-appearance: none; appearance: none; margin: 0; }
+  input[type='number'] { -moz-appearance: textfield; appearance: textfield; }
 }

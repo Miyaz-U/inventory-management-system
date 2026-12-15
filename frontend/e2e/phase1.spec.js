@@ -113,3 +113,24 @@ test('mobile layout uses a menu drawer @mobile', async ({ page }) => {
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)
   expect(overflow).toBe(false)
 })
+
+test('number inputs hide the spinner but still accept typing and arrow-key steps', async ({ page }) => {
+  await login(page, 'admin', 'admin12345')
+  await page.getByRole('link', { name: 'Store settings' }).click()
+  const num = page.getByLabel('Slab threshold per unit (₹)')
+  await expect(num).toHaveAttribute('type', 'number')
+  const spinner = await page.evaluate(() => {
+    const rules = [...document.styleSheets].flatMap((s) => { try { return [...s.cssRules] } catch { return [] } })
+    const flat = (list) => list.flatMap((r) => [r, ...(r.cssRules ? flat([...r.cssRules]) : [])])
+    const spin = flat(rules).find((r) => /number.*::-webkit-inner-spin-button/.test(r.selectorText || ''))
+    return spin?.style.appearance
+  })
+  expect(spinner).toBe('none')
+  await expect(page.getByLabel('Store name')).toHaveCSS('appearance', 'auto')
+  await expect(num).toHaveCSS('appearance', 'textfield')
+  await num.fill('2500')
+  await num.press('ArrowUp')
+  await expect(num).toHaveValue('2501')
+  await page.goto('/sales')
+  await expect(page.getByLabel('From date')).toHaveCSS('appearance', 'auto')
+})
