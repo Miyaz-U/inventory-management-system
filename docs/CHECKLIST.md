@@ -4,7 +4,8 @@ Legend: `[x]` done and tested · `[~]` in progress · `[ ]` not started
 
 ## Handoff (update at the end of every session)
 
-- **State:** P1–P5 complete (basic scope delivered). No open tasks; future work only on request.
+- **State:** P1–P5 complete. Stock replenishment extension approved (ARCHITECTURE §12, ROADMAP R1–R5): **R1 done; R2 waits for owner approval.**
+- **R1 entry points:** migration `c12437583bba`; `services/purchase_orders.py` (PO lifecycle, `receive_and_commit`), `services/planning_data.py` (settings, calendar, prices), `services/versioning.py`; `api/purchase_orders.py`, `api/replenishment.py`; `schemas/replenishment.py` (`ReplenishmentConfig`). Open point: no "close short" for partially received POs (remaining qty stays incoming).
 - **Setup:** see `README.md` (Windows) and `docs/OLLAMA_WINDOWS.md` (optional local AI). CI: `.github/workflows/ci.yml`.
 - **P4 entry points:** `backend/app/ai/` (`tools.py` read-only tools, `graph.py` LangGraph workflow, `llm.py` provider + budget, `service.py` limits + `ai_runs`), `api/ai.py`; frontend `pages/Assistant.jsx`.
 - **P3 entry points:** `services/pos.py` (quote/checkout/returns/exchange), `api/pos.py`, `api/reports.py`; frontend `lib/pos.js`, `pages/POS.jsx`, `Sales.jsx`, `Invoice.jsx`, `Customers.jsx`, `Reports.jsx`.
@@ -31,6 +32,7 @@ Legend: `[x]` done and tested · `[~]` in progress · `[ ]` not started
 | 2026-12-15 | Fix | Login show/hide password toggle (74b336c). CI e2e fix: Vite webServer timed out on GitHub runners because it listened on `localhost` (IPv6 `::1`) while Playwright probed `127.0.0.1:5174`; now started with `--host 127.0.0.1` | Vitest 60, build OK, Playwright 14, pytest 125 | see git log |
 | 2026-12-15 | Fix | Vitest `shows daily sales and downloads CSV` failed on Windows: lazy-loaded Reports + Recharts load slowly there, and with React 19's 300 ms Suspense reveal delay this exceeded `findBy`'s 1 s wait. Tests now load lazily-loaded pages (Reports, Dashboard, Assistant) in `beforeAll`; assertions unchanged | Vitest 60, build OK; failure reproduced with simulated slow module load, passes after fix | see git log |
 | 2026-12-15 | UI | Number-input spinner arrows hidden app-wide via one global rule in `frontend/src/index.css` (WebKit spin-button pseudo-elements + `appearance: textfield`); inputs stay `type="number"` | Vitest 60, build OK, Playwright 15 (new spinner test; fails without the CSS) | see git log |
+| 2026-12-15 | R1 | Replenishment foundation: migration `c12437583bba` (8 tables + supplier/settings/purchase fields), versioned supplier prices + festival calendar, supplier lead time/order charge, store state (admin), planning settings, PO lifecycle (self-approval audited, partial receiving, delivery-reference replay/conflict, concurrency-safe) | pytest 217 passed (125 existing + 92 new), 0 failed, 0 skipped, coverage 97%, ruff clean; Vitest 60; build OK; Playwright 15 | see git log |
 
 ## P1 — Foundation & dashboard
 - [x] Backend project (uv, Python 3.13.5), config, DB session, error handling, security headers
@@ -81,3 +83,14 @@ Legend: `[x]` done and tested · `[~]` in progress · `[ ]` not started
 - [x] GitHub Actions workflow `.github/workflows/ci.yml` (backend lint + migrations + seed + pytest/coverage; frontend Vitest + build; Playwright e2e)
 - [x] README: features, Windows install/config/run, demo logins, tests, troubleshooting, limitations; links `docs/OLLAMA_WINDOWS.md`
 - [x] Final report
+
+## R1 — Replenishment foundation & purchasing
+- [x] Migration `c12437583bba`: upgrade, `alembic check` (no drift), downgrade → `b64eed23dfca` → upgrade with data kept (tested)
+- [x] Supplier `lead_time_days` (0–365) and `order_charge` (≥ 0), API + DB checks; existing supplier PATCH contract kept
+- [x] Versioned supplier price lists (variant or product; MOQ, pack size, validity; overlap 409; stale 409; history; no delete)
+- [x] Versioned festival calendar (states, categories, % change, prep days; duplicates 409; simulated entries read-only; history; no delete; point-in-time boundary test)
+- [x] Planning settings (defaults = approved plan, bounds on every value, cross-field rules, customised fields, audit)
+- [x] Store state (ISO 3166-2:IN, admin-only via Store settings; omitted = kept)
+- [x] PO lifecycle draft → pending → approved/rejected → partially received → received, cancel; self-approval audited; expected-date source (manual/supplier/default)
+- [x] Receiving: unique normalised delivery reference per PO, identical repeat replays (no stock/audit change), differing repeat 409, over-receipt/not-on-order/future-date/duplicate lines rejected, stock via existing purchase service; concurrency tests (4 identical → 1 receipt; 2 competing → 1 succeeds)
+- [x] Direct purchase entry unchanged; managers/admins only (cashier 403)

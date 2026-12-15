@@ -182,6 +182,8 @@ class SupplierIn(In):
     gstin: str = Field("", max_length=15, pattern=r"^$|^[0-9]{2}[A-Z0-9]{13}$")
     address: str = Field("", max_length=300)
     is_active: bool = True
+    lead_time_days: int | None = Field(None, ge=0, le=365)
+    order_charge: Decimal | None = Field(None, ge=0, le=10_000_000, decimal_places=2)
 
 
 class SupplierOut(ORM):
@@ -192,6 +194,8 @@ class SupplierOut(ORM):
     gstin: str
     address: str
     is_active: bool
+    lead_time_days: int | None = None
+    order_charge: Decimal | None = None
     created_at: datetime
 
 

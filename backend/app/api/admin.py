@@ -66,9 +66,13 @@ def read_settings(_: CurrentUser, db: DB):
 @router.put("/settings", response_model=SettingsIO)
 def update_settings(body: SettingsIO, admin: AdminUser, db: DB):
     s = get_store_settings(db)
-    for k, v in body.model_dump().items():
+    data = body.model_dump()
+    if data["state_code"] is None:  # not sent: keep the stored state
+        del data["state_code"]
+    for k, v in data.items():
         setattr(s, k, v)
-    audit.log(db, admin.id, "update", "settings", 1, **body.model_dump(mode="json"))
+    audit.log(db, admin.id, "update", "settings", 1,
+              **{k: v for k, v in body.model_dump(mode="json").items() if k in data})
     db.commit()
     db.refresh(s)
     return s

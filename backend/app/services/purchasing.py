@@ -15,6 +15,12 @@ def save_supplier(db: Session, body: SupplierIn, user: User, supplier: Supplier 
     if clash and clash is not supplier:
         raise Conflict("A supplier with this name already exists")
     data = body.model_dump()
+    if supplier is not None:
+        # An update replaces the record, except the replenishment fields added in R1: clients that do not send
+        # them (e.g. the existing supplier form) keep the stored values.
+        for k in ("lead_time_days", "order_charge"):
+            if k not in body.model_fields_set:
+                del data[k]
     if supplier is None:
         supplier = Supplier(**data)
         db.add(supplier)
@@ -27,7 +33,8 @@ def save_supplier(db: Session, body: SupplierIn, user: User, supplier: Supplier 
     return supplier
 
 
-def create_purchase(db: Session, body: PurchaseIn, user: User) -> Purchase:
+def create_purchase(db: Session, body: PurchaseIn, user: User, purchase_order_id: int | None = None) -> Purchase:
+    """Record goods received and add stock. purchase_order_id is set only by purchase-order receiving."""
     supplier = db.get(Supplier, body.supplier_id)
     if supplier is None:
         raise NotFound("Supplier not found")
@@ -43,7 +50,7 @@ def create_purchase(db: Session, body: PurchaseIn, user: User) -> Purchase:
 
     p = Purchase(number=next_number(db, "PUR", body.purchase_date), supplier_id=supplier.id,
                  supplier_invoice_no=body.supplier_invoice_no, purchase_date=body.purchase_date,
-                 notes=body.notes, total=ZERO, user_id=user.id)
+                 notes=body.notes, total=ZERO, user_id=user.id, purchase_order_id=purchase_order_id)
     db.add(p)
     db.flush()
     total = ZERO
@@ -56,5 +63,5 @@ def create_purchase(db: Session, body: PurchaseIn, user: User) -> Purchase:
         total += line
     p.total = money(total)
     audit.log(db, user.id, "create", "purchase", p.id, number=p.number, supplier=supplier.name, total=p.total,
-              items=len(body.items))
+              items=len(body.items), purchase_order_id=purchase_order_id)
     return p

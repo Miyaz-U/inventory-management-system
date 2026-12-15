@@ -254,3 +254,74 @@ Sidebar items are filtered by role; the backend enforces permissions regardless.
 | LLM cost | Default `none` provider; per-user daily limits; max tokens; fake LLM in tests |
 | LLM wrong figures | Figures only from tools, shown alongside the answer |
 | SQLite concurrency | Single store, short transactions, WAL + busy timeout |
+
+## 12. Stock replenishment extension (approved plan; phases R1–R5)
+
+Adds a fourth, read-only **Stock Replenishment Agent** that anticipates demand (festivals, seasonality,
+trend) rather than only reacting to low stock. All figures come from deterministic backend services; the
+agent (deterministic text by default, optional local Ollama) only explains them. Managers and admins only.
+
+### 12.1 Data (migration `c12437583bba`, R1)
+| Table / field | Purpose |
+|---|---|
+| `store_settings.state_code` | ISO 3166-2:IN state (admin-only, Store settings) for regional festivals |
+| `store_settings.replenishment_config` | Planning settings (JSON, validated by `ReplenishmentConfig`; unset = default) |
+| `store_settings.demo_data_info` | Marks seeded demo data as simulated (used in R5) |
+| `suppliers.lead_time_days`, `order_charge` | Optional; missing lead time ⇒ configured default (14 d), labelled an assumption |
+| `supplier_prices` | Versioned price lists per variant or product (+MOQ, pack size, validity) |
+| `festival_events` | Versioned calendar: dates, type, states, categories, expected % change, prep days, `is_simulated` |
+| `purchase_orders`, `purchase_order_items`, `purchase_order_receipts` | PO lifecycle, ordered/received qty, per-delivery receipts |
+| `purchases.purchase_order_id` | Links a receipt's stock-in purchase to its PO (direct purchases: NULL) |
+| `spike_day_classifications` | Frozen per category-day spike classification (filled in R2) |
+| `replenishment_plans`, `replenishment_recommendations` | Saved on-demand plans, unique per (day, input fingerprint) (R2) |
+
+**Versioning (point-in-time).** Prices and calendar entries are append-only: an edit or deactivation
+supersedes the current version (`superseded_at`) and inserts a new one with the same `lineage_id`. A version
+is *known at T* iff `recorded_at < T` and (`superseded_at` IS NULL or `superseded_at ≥ T`). Nothing is deleted.
+
+### 12.2 Purchase orders (R1)
+`draft → pending → approved | rejected → partially_received → received`; `cancelled` from draft/pending/
+approved with nothing received. The creator may approve their own PO (audit records creator, approver,
+`self_approved`, time). Approval fixes the expected date: manual › supplier lead time › default (source stored).
+Receiving needs a **delivery reference** (normalised; unique per PO). An identical repeat (same lines,
+date, invoice no., notes) replays the existing receipt; any difference is 409. Each receipt creates one
+purchase through the existing `create_purchase` → `apply_movement` path (WAC unchanged). Quantity can't exceed
+the remaining amount (API check + DB check). Concurrency: the receipt row is inserted first (unique key) and
+the PO row is version-checked, so simultaneous requests can't double-add stock. Direct purchase entry is unchanged.
+**Incoming stock** = unreceived quantity on approved / partially received POs only (query built in R2).
+
+### 12.3 Planning method (R2, summary)
+* **Information rule:** every forecast for date T uses only data known before T (sales/returns by their own
+  timestamps, stock movements, prices and calendar by `recorded_at`). Live plans and backtests share the code.
+* **Returns** count on their processing date; history is never rewritten.
+* **Rate:** net daily units over in-stock days (partial stock-out day weight 0.5); 28 d / 90 d blend 60/40;
+  < 14 d history ⇒ category fallback, flagged.
+* **Spikes:** trailing 56-day median/MAD per category; cap = max(median + 3.5·MAD·1.4826, 3×median, median+5),
+  zero-MAD falls back to the multiple/units floor. Calendar view **A**: each day is classified with calendar
+  data known at the end of that day and **frozen** (later edits never rewrite it). 3 exceedances in 7 days
+  confirm a demand change, uncapped from the confirming day forward only.
+* **Calendar view B:** demand-rate and seasonal calculations exclude festival days using calendar data known
+  at T. A festival entered retrospectively can only affect later forecasts, never frozen rows or earlier
+  forecasts; retrospective analysis is reported separately and labelled.
+* **Seasonality:** monthly index from ≥ 12 months (≥ 10 valid months, ≥ 15 in-stock days each), clamped 0.5–2.0;
+  otherwise neutral 1.0 with an "insufficient history" note; evidence (valid months, years, windows, clamping,
+  missing months) shown with every factor. **Trend** clamped 0.7–1.3. Overlapping events use the largest change.
+* **Quantity:** demand over (lead time + review 14 d) + safety 7 d − on hand − confirmed incoming, look-ahead 60 d;
+  projected stock-out and order-by dates; priority by urgency (≤ 7 d high).
+* **Suppliers:** valid price list › purchase history (≤ 180 days); variant price › product price; inactive or
+  expired excluded; lowest price and lowest *feasible-by-stock-out-date* shown side by side; MOQ shortfall shows
+  extra units/cost for the manager to decide; ties by lead time, on-time rate (≥ 3 completed POs, sample shown),
+  price recency, name. Never "most recent supplier" by default. Order charge compared when recorded.
+* **Separate indicators:** falling demand (recent/long < 0.8) and excess stock (cover > 90 d) with their own evidence.
+* **Backtesting:** rolling origins, MAE and bias, split by sufficient/insufficient history; simulated data is
+  never presented as proof of real accuracy.
+
+### 12.4 Agents (R3)
+Supervisor routes replenishment questions to Sales Intelligence (velocity, spikes) and Inventory Intelligence
+(stock, incoming), then to the Stock Replenishment Agent, which reads the deterministic plan and explains it.
+All tools stay read-only; results recorded in `ai_runs`.
+
+### 12.5 Known limitations
+Daily stock-out detection is approximate (closing balances); supplier lead time and order charge are current
+values only (historical feasibility labels say so); first 2 days of a real demand jump stay capped; < 24 months
+mixes growth into seasonality; accuracy unproven until real data; one store; untested on PostgreSQL.

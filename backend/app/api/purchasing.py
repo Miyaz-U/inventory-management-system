@@ -27,6 +27,7 @@ def list_suppliers(_: ManagerUser, db: DB, p: PageParams = Depends(), active: bo
 def create_supplier(body: SupplierIn, user: ManagerUser, db: DB):
     s = purchasing.save_supplier(db, body, user)
     db.commit()
+    db.refresh(s)
     return s
 
 
@@ -37,6 +38,7 @@ def update_supplier(supplier_id: int, body: SupplierIn, user: ManagerUser, db: D
         raise HTTPException(404, "Supplier not found")
     purchasing.save_supplier(db, body, user, s)
     db.commit()
+    db.refresh(s)
     return s
 
 

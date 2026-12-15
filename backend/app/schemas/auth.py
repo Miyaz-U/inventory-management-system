@@ -2,9 +2,10 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from app.schemas.common import ORM, In
+from app.schemas.replenishment import STATE_CODES
 
 Role = Literal["admin", "manager", "cashier"]
 
@@ -61,6 +62,19 @@ class SettingsIO(ORM):
     return_window_days: int = Field(ge=0, le=365)
     default_reorder_level: int = Field(ge=0, le=10000)
     upi_id: str = Field("", max_length=60, pattern=r"^$|^[A-Za-z0-9._-]{2,}@[A-Za-z0-9]{2,}$")
+    # Store state for regional festival relevance ("" = not set). Optional so older clients that do not
+    # send it keep the stored value.
+    state_code: str | None = Field(None, max_length=2)
+
+    @field_validator("state_code")
+    @classmethod
+    def _state(cls, v: str | None) -> str | None:
+        if v is None:
+            return v
+        v = v.strip().upper()
+        if v and v not in STATE_CODES:
+            raise ValueError("Unknown Indian state / union territory code")
+        return v
 
 
 class AuditOut(ORM):

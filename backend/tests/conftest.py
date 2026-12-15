@@ -82,3 +82,18 @@ def cashier_h(client):
 @pytest.fixture
 def login(client):
     return lambda u, p="password123": _token(client, u, p)
+
+
+@pytest.fixture
+def retail(client, manager_h):
+    """Category, one product with four variants and two suppliers (replenishment tests)."""
+    api = "/api/v1"
+    cat = client.post(f"{api}/categories", json={"name": "Kurtas"}, headers=manager_h).json()
+    p = client.post(f"{api}/products", headers=manager_h, json={
+        "style_code": "KRT-1", "name": "Cotton Kurta", "category_id": cat["id"], "gender": "women",
+        "mrp": "1499", "selling_price": "1299", "cost_price": "600"}).json()
+    variants = client.post(f"{api}/products/{p['id']}/variants", headers=manager_h,
+                           json={"sizes": ["M", "L"], "colors": ["Red", "Blue"]}).json()
+    sup = [client.post(f"{api}/suppliers", headers=manager_h, json={"name": n}).json()
+           for n in ("Alpha Textiles", "Beta Fabrics")]
+    return {"category": cat, "product": p, "variants": variants, "suppliers": sup}

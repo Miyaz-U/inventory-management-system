@@ -29,6 +29,12 @@ UNITS = ("pcs", "pair", "set", "m")
 GENDERS = ("men", "women", "unisex", "boys", "girls")
 MOVEMENT_TYPES = ("stock_in", "purchase", "sale", "return", "stock_out", "adjustment")
 PAYMENT_METHODS = ("cash", "upi", "card", "exchange")  # exchange = credit from a returned item
+PO_STATUSES = ("draft", "pending", "approved", "rejected", "partially_received", "received", "cancelled")
+FESTIVAL_TYPES = ("festival", "season", "promotion", "other")
+LEAD_TIME_SOURCES = ("supplier", "default", "manual")
+RECOMMENDATION_STATUSES = ("open", "approved", "dismissed", "ordered")
+MOQ_DECISIONS = ("pending", "accepted", "declined")
+SPIKE_CLASSES = ("calendar", "normal", "isolated_spike", "confirmed_change", "skipped")
 
 
 def utcnow() -> datetime:
@@ -69,6 +75,11 @@ class StoreSettings(Base):
     return_window_days: Mapped[int] = mapped_column(Integer, default=30)
     default_reorder_level: Mapped[int] = mapped_column(Integer, default=5)
     upi_id: Mapped[str] = mapped_column(String(60), default="", server_default="")
+    # Replenishment (R1): Indian state for regional festivals; planning values (None = defaults);
+    # marker written by the demo seed so simulated data is never mistaken for real history.
+    state_code: Mapped[str] = mapped_column(String(2), default="", server_default="")
+    replenishment_config: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    demo_data_info: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
 
 class Brand(TimestampMixin, Base):
@@ -85,12 +96,19 @@ class Category(TimestampMixin, Base):
 
 class Supplier(TimestampMixin, Base):
     __tablename__ = "suppliers"
+    __table_args__ = (
+        CheckConstraint("lead_time_days IS NULL OR (lead_time_days >= 0 AND lead_time_days <= 365)",
+                        name="lead_time"),
+        CheckConstraint("order_charge IS NULL OR order_charge >= 0", name="order_charge"),
+    )
     name: Mapped[str] = mapped_column(String(150), unique=True)
     phone: Mapped[str] = mapped_column(String(20), default="")
     email: Mapped[str] = mapped_column(String(120), default="")
     gstin: Mapped[str] = mapped_column(String(15), default="")
     address: Mapped[str] = mapped_column(String(300), default="")
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    lead_time_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    order_charge: Mapped[Decimal | None] = mapped_column(Money, nullable=True)
 
 
 class Product(TimestampMixin, Base):
@@ -177,6 +195,7 @@ class Purchase(TimestampMixin, Base):
     total: Mapped[Decimal] = mapped_column(Money)
     notes: Mapped[str] = mapped_column(String(300), default="")
     user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    purchase_order_id: Mapped[int | None] = mapped_column(ForeignKey("purchase_orders.id"), index=True)
 
     supplier: Mapped[Supplier] = relationship()
     items: Mapped[list["PurchaseItem"]] = relationship(back_populates="purchase", cascade="all, delete-orphan")
@@ -333,3 +352,195 @@ class AIRun(TimestampMixin, Base):
     output_tokens: Mapped[int] = mapped_column(Integer, default=0)
     latency_ms: Mapped[int] = mapped_column(Integer, default=0)
     error: Mapped[str] = mapped_column(String(500), default="")
+
+
+# ---------- Stock replenishment (R1 foundation) ----------
+# Versioned records: an edit never changes a row; it saves a new version (same lineage_id) and stamps the old
+# one superseded_at, so any past date can be reconstructed exactly (point-in-time rule, ARCHITECTURE §7).
+
+
+class SupplierPrice(TimestampMixin, Base):
+    __tablename__ = "supplier_prices"
+    __table_args__ = (
+        CheckConstraint("(product_id IS NULL) <> (variant_id IS NULL)", name="one_target"),
+        CheckConstraint("unit_price >= 0", name="unit_price"),
+        CheckConstraint("min_order_qty > 0 AND pack_size > 0", name="quantities"),
+        CheckConstraint("valid_until IS NULL OR valid_until >= valid_from", name="validity"),
+    )
+    lineage_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    supplier_id: Mapped[int] = mapped_column(ForeignKey("suppliers.id"), index=True)
+    product_id: Mapped[int | None] = mapped_column(ForeignKey("products.id"), index=True)
+    variant_id: Mapped[int | None] = mapped_column(ForeignKey("product_variants.id"), index=True)
+    unit_price: Mapped[Decimal] = mapped_column(Cost)  # excluding GST
+    min_order_qty: Mapped[Decimal] = mapped_column(Qty, default=Decimal("1"))
+    pack_size: Mapped[Decimal] = mapped_column(Qty, default=Decimal("1"))
+    valid_from: Mapped[date] = mapped_column(Date)
+    valid_until: Mapped[date | None] = mapped_column(Date, nullable=True)
+    note: Mapped[str] = mapped_column(String(200), default="")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    superseded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    recorded_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+
+    supplier: Mapped[Supplier] = relationship()
+
+
+class FestivalEvent(TimestampMixin, Base):
+    __tablename__ = "festival_events"
+    __table_args__ = (
+        CheckConstraint(_in("type", FESTIVAL_TYPES), name="type"),
+        CheckConstraint("end_date >= start_date", name="dates"),
+        CheckConstraint("prep_days >= 0", name="prep_days"),
+    )
+    lineage_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    name: Mapped[str] = mapped_column(String(100))
+    type: Mapped[str] = mapped_column(String(10), default="festival")
+    start_date: Mapped[date] = mapped_column(Date, index=True)  # when the occurrence happens
+    end_date: Mapped[date] = mapped_column(Date)
+    states: Mapped[list] = mapped_column(JSON, default=list)  # empty = all India
+    category_ids: Mapped[list] = mapped_column(JSON, default=list)  # empty = all categories
+    expected_change_pct: Mapped[Decimal | None] = mapped_column(Numeric(6, 2), nullable=True)
+    prep_days: Mapped[int] = mapped_column(Integer, default=0)
+    notes: Mapped[str] = mapped_column(String(300), default="")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    is_simulated: Mapped[bool] = mapped_column(Boolean, default=False)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    superseded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    recorded_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+
+
+class PurchaseOrder(TimestampMixin, Base):
+    __tablename__ = "purchase_orders"
+    __table_args__ = (
+        CheckConstraint(_in("status", PO_STATUSES), name="status"),
+        CheckConstraint(f"expected_date_source IS NULL OR {_in('expected_date_source', LEAD_TIME_SOURCES)}",
+                        name="expected_date_source"),
+    )
+    number: Mapped[str] = mapped_column(String(20), unique=True)
+    supplier_id: Mapped[int] = mapped_column(ForeignKey("suppliers.id"), index=True)
+    status: Mapped[str] = mapped_column(String(20), default="draft", index=True)
+    expected_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    expected_date_source: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    notes: Mapped[str] = mapped_column(String(300), default="")
+    total: Mapped[Decimal] = mapped_column(Money, default=Decimal("0"))
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    submitted_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    approved_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    rejected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    rejected_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cancelled_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    status_reason: Mapped[str] = mapped_column(String(300), default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+
+    supplier: Mapped[Supplier] = relationship()
+    items: Mapped[list["PurchaseOrderItem"]] = relationship(
+        back_populates="purchase_order", cascade="all, delete-orphan", order_by="PurchaseOrderItem.id")
+    receipts: Mapped[list["PurchaseOrderReceipt"]] = relationship(
+        back_populates="purchase_order", order_by="PurchaseOrderReceipt.id")
+    __mapper_args__ = {"version_id_col": version}
+
+
+class PurchaseOrderItem(Base):
+    __tablename__ = "purchase_order_items"
+    __table_args__ = (
+        UniqueConstraint("purchase_order_id", "variant_id", name="uq_po_item_variant"),
+        CheckConstraint("quantity > 0 AND unit_cost >= 0", name="positive"),
+        CheckConstraint("received_qty >= 0 AND received_qty <= quantity", name="received_le_ordered"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    purchase_order_id: Mapped[int] = mapped_column(ForeignKey("purchase_orders.id", ondelete="CASCADE"), index=True)
+    variant_id: Mapped[int] = mapped_column(ForeignKey("product_variants.id"), index=True)
+    quantity: Mapped[Decimal] = mapped_column(Qty)
+    unit_cost: Mapped[Decimal] = mapped_column(Cost)
+    received_qty: Mapped[Decimal] = mapped_column(Qty, default=Decimal("0"))
+    recommendation_id: Mapped[int | None] = mapped_column(ForeignKey("replenishment_recommendations.id"),
+                                                          index=True)
+
+    purchase_order: Mapped[PurchaseOrder] = relationship(back_populates="items")
+    variant: Mapped[ProductVariant] = relationship()
+
+    @property
+    def remaining_qty(self) -> Decimal:
+        return Decimal(self.quantity) - Decimal(self.received_qty)
+
+
+class PurchaseOrderReceipt(TimestampMixin, Base):
+    __tablename__ = "purchase_order_receipts"
+    __table_args__ = (UniqueConstraint("purchase_order_id", "delivery_reference", name="uq_po_delivery_reference"),)
+    purchase_order_id: Mapped[int] = mapped_column(ForeignKey("purchase_orders.id"), index=True)
+    delivery_reference: Mapped[str] = mapped_column(String(50))  # normalised: trimmed, upper case
+    request_fingerprint: Mapped[str] = mapped_column(String(64))
+    request: Mapped[dict] = mapped_column(JSON, default=dict)  # canonical request, to explain conflicts
+    purchase_id: Mapped[int | None] = mapped_column(ForeignKey("purchases.id"), unique=True)
+    received_date: Mapped[date] = mapped_column(Date)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+
+    purchase_order: Mapped[PurchaseOrder] = relationship(back_populates="receipts")
+    purchase: Mapped[Purchase | None] = relationship()
+
+
+class SpikeDayClassification(Base):
+    """One frozen row per category-day (filled in R2): depends only on that day and earlier days."""
+    __tablename__ = "spike_day_classifications"
+    __table_args__ = (
+        UniqueConstraint("category_key", "day", name="uq_spike_category_day"),
+        CheckConstraint(_in("classification", SPIKE_CLASSES), name="classification"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    category_key: Mapped[int] = mapped_column(Integer)  # category id, 0 = uncategorised
+    day: Mapped[date] = mapped_column(Date, index=True)
+    gross_units: Mapped[Decimal] = mapped_column(Qty)
+    cap_level: Mapped[Decimal | None] = mapped_column(Qty, nullable=True)
+    exceeded: Mapped[bool] = mapped_column(Boolean, default=False)
+    exceed_count: Mapped[int] = mapped_column(Integer, default=0)
+    classification: Mapped[str] = mapped_column(String(20))
+    adjusted_units: Mapped[Decimal] = mapped_column(Qty)
+    computed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ReplenishmentPlan(TimestampMixin, Base):
+    __tablename__ = "replenishment_plans"
+    __table_args__ = (UniqueConstraint("as_of_date", "input_fingerprint", name="uq_plan_date_fingerprint"),)
+    as_of: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    as_of_date: Mapped[date] = mapped_column(Date, index=True)
+    input_fingerprint: Mapped[str] = mapped_column(String(64))
+    config: Mapped[dict] = mapped_column(JSON, default=dict)
+    summary: Mapped[dict] = mapped_column(JSON, default=dict)
+    backtest: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+
+    recommendations: Mapped[list["ReplenishmentRecommendation"]] = relationship(
+        back_populates="plan", cascade="all, delete-orphan", order_by="ReplenishmentRecommendation.id")
+
+
+class ReplenishmentRecommendation(TimestampMixin, Base):
+    __tablename__ = "replenishment_recommendations"
+    __table_args__ = (
+        UniqueConstraint("plan_id", "variant_id", name="uq_recommendation_plan_variant"),
+        CheckConstraint(_in("status", RECOMMENDATION_STATUSES), name="status"),
+        CheckConstraint(f"moq_decision IS NULL OR {_in('moq_decision', MOQ_DECISIONS)}", name="moq_decision"),
+        CheckConstraint(f"lead_time_source IS NULL OR {_in('lead_time_source', LEAD_TIME_SOURCES)}",
+                        name="lead_time_source"),
+        CheckConstraint("recommended_qty >= 0", name="qty"),
+    )
+    plan_id: Mapped[int] = mapped_column(ForeignKey("replenishment_plans.id", ondelete="CASCADE"), index=True)
+    variant_id: Mapped[int] = mapped_column(ForeignKey("product_variants.id"), index=True)
+    status: Mapped[str] = mapped_column(String(10), default="open")
+    priority: Mapped[str] = mapped_column(String(10), default="low")
+    recommended_qty: Mapped[Decimal] = mapped_column(Qty, default=Decimal("0"))
+    supplier_id: Mapped[int | None] = mapped_column(ForeignKey("suppliers.id"))
+    # Snapshot of the supplier settings used, so past recommendations stay reproducible (§14.3)
+    lead_time_days: Mapped[int | None] = mapped_column(Integer)
+    lead_time_source: Mapped[str | None] = mapped_column(String(10))
+    order_charge: Mapped[Decimal | None] = mapped_column(Money)
+    moq_decision: Mapped[str | None] = mapped_column(String(10))
+    decided_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reason: Mapped[str] = mapped_column(String(300), default="")
+    data: Mapped[dict] = mapped_column(JSON, default=dict)  # figures, evidence, supplier comparison
+
+    plan: Mapped[ReplenishmentPlan] = relationship(back_populates="recommendations")
