@@ -2,7 +2,8 @@ import { ArrowDownToLine, ArrowUpFromLine, SlidersHorizontal } from 'lucide-reac
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Pagination, SearchBox, Table, Td } from '../components/widgets.jsx'
-import { Alert, Badge, Button, Card, EmptyState, Input, Modal, PageHeader, Select, Spinner } from '../components/ui.jsx'
+import { Alert, Badge, Button, Card, EmptyState, Input, Modal, PageHeader, Select } from '../components/ui.jsx'
+import { TableSkeleton } from '../components/Skeleton.jsx'
 import { api } from '../lib/api.js'
 import { formatINR, formatNumber, toNumber } from '../lib/format.js'
 import { qs, useListParams } from '../lib/hooks.js'
@@ -85,6 +86,9 @@ export function StockDialog({ kind, variant, onDone }) {
   )
 }
 
+
+const STOCK_HEAD = ['Product', 'Variant', { label: 'SKU', className: 'hidden md:table-cell' }, { label: 'Avg cost', right: true, className: 'hidden sm:table-cell' }, { label: 'Stock', right: true }, { label: 'Reorder at', right: true, className: 'hidden sm:table-cell' }, '', { label: 'Actions', right: true }]
+
 export default function Inventory() {
   const lp = useListParams()
   const low = lp.get('low') === '1'
@@ -104,10 +108,10 @@ export default function Inventory() {
             Low stock only
           </label>
         </div>
-        {error ? <Alert>{error}</Alert> : loading && !data ? <Spinner /> : (
+        {error ? <Alert>{error}</Alert> : loading ? <TableSkeleton head={STOCK_HEAD} /> : (
           <>
             <Table
-              head={['Product', 'Variant', { label: 'SKU', className: 'hidden md:table-cell' }, { label: 'Avg cost', right: true, className: 'hidden sm:table-cell' }, { label: 'Stock', right: true }, { label: 'Reorder at', right: true, className: 'hidden sm:table-cell' }, '', { label: 'Actions', right: true }]}
+              head={STOCK_HEAD}
               empty={data.items.length === 0 && <EmptyState>{low ? 'No low-stock items.' : 'No stock items found.'}</EmptyState>}
             >
               {data.items.map((v) => {

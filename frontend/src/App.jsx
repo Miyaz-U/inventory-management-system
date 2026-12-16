@@ -1,7 +1,7 @@
 import { lazy, Suspense } from 'react'
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import Layout from './components/Layout.jsx'
-import { Spinner } from './components/ui.jsx'
+import { PageSkeleton } from './components/Skeleton.jsx'
 import { useAuth } from './lib/auth.jsx'
 import { canAccess, homeFor } from './lib/nav.js'
 import Login from './pages/Login.jsx'
@@ -32,7 +32,7 @@ const Replenishment = lazy(() => import('./pages/Replenishment.jsx'))
 export function RequireAuth({ children }) {
   const { user, loading } = useAuth()
   const location = useLocation()
-  if (loading) return <Spinner />
+  if (loading) return <PageSkeleton label="Checking sign-in…" />
   if (!user) return <Navigate to="/login" replace state={{ from: location.pathname }} />
   return children
 }
@@ -51,7 +51,7 @@ function Home() {
 
 const guarded = (path, el) => (
   <RequireRole path={path}>
-    <Suspense fallback={<Spinner />}>{el}</Suspense>
+    <Suspense fallback={<PageSkeleton />}>{el}</Suspense>
   </RequireRole>
 )
 

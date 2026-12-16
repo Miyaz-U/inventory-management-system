@@ -1,5 +1,6 @@
 import { Pagination, SearchBox, Table, Td } from '../components/widgets.jsx'
-import { Alert, Badge, Card, EmptyState, PageHeader, Spinner } from '../components/ui.jsx'
+import { Alert, Badge, Card, EmptyState, PageHeader } from '../components/ui.jsx'
+import { TableSkeleton } from '../components/Skeleton.jsx'
 import { formatDateTime, formatINR, formatNumber, toNumber } from '../lib/format.js'
 import { qs, useListParams } from '../lib/hooks.js'
 import { useApi } from '../lib/useApi.js'
@@ -8,6 +9,9 @@ export const MOVEMENT_TYPES = {
   purchase: ['Purchase', 'green'], stock_in: ['Stock in', 'green'], sale: ['Sale', 'blue'], return: ['Return', 'brand'],
   stock_out: ['Stock out', 'red'], adjustment: ['Adjustment', 'amber'],
 }
+
+
+const MOVEMENT_HEAD = ['Date', 'Type', 'Product', { label: 'Change', right: true }, { label: 'Balance', right: true }, { label: 'Unit cost', right: true, className: 'hidden md:table-cell' }, { label: 'Reason', className: 'hidden lg:table-cell' }, { label: 'By', className: 'hidden md:table-cell' }]
 
 export default function Movements() {
   const lp = useListParams()
@@ -23,10 +27,10 @@ export default function Movements() {
             {Object.entries(MOVEMENT_TYPES).map(([k, [label]]) => <option key={k} value={k}>{label}</option>)}
           </select>
         </div>
-        {error ? <Alert>{error}</Alert> : loading && !data ? <Spinner /> : (
+        {error ? <Alert>{error}</Alert> : loading ? <TableSkeleton head={MOVEMENT_HEAD} /> : (
           <>
             <Table
-              head={['Date', 'Type', 'Product', { label: 'Change', right: true }, { label: 'Balance', right: true }, { label: 'Unit cost', right: true, className: 'hidden md:table-cell' }, { label: 'Reason', className: 'hidden lg:table-cell' }, { label: 'By', className: 'hidden md:table-cell' }]}
+              head={MOVEMENT_HEAD}
               empty={data.items.length === 0 && <EmptyState>No movements.</EmptyState>}
             >
               {data.items.map((m) => {

@@ -1,11 +1,15 @@
 import { Plus } from 'lucide-react'
 import { Link, useNavigate } from 'react-router-dom'
 import { Pagination, SearchBox, Table, Td } from '../components/widgets.jsx'
-import { Alert, Badge, Button, Card, EmptyState, PageHeader, Spinner } from '../components/ui.jsx'
+import { Alert, Badge, Button, Card, EmptyState, PageHeader } from '../components/ui.jsx'
+import { TableSkeleton } from '../components/Skeleton.jsx'
 import { useAuth } from '../lib/auth.jsx'
 import { formatINR, formatNumber } from '../lib/format.js'
 import { qs, useListParams } from '../lib/hooks.js'
 import { useApi } from '../lib/useApi.js'
+
+
+const PRODUCT_HEAD = ['Product', 'Style code', { label: 'Brand', className: 'hidden md:table-cell' }, { label: 'Category', className: 'hidden md:table-cell' }, { label: 'MRP', right: true }, { label: 'Price', right: true }, { label: 'Variants', right: true }, { label: 'Stock', right: true }, '']
 
 export default function Products() {
   const { user } = useAuth()
@@ -38,10 +42,10 @@ export default function Products() {
             {cats.data?.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
           </select>
         </div>
-        {error ? <Alert>{error}</Alert> : loading && !data ? <Spinner /> : (
+        {error ? <Alert>{error}</Alert> : loading ? <TableSkeleton head={PRODUCT_HEAD} /> : (
           <>
             <Table
-              head={['Product', 'Style code', { label: 'Brand', className: 'hidden md:table-cell' }, { label: 'Category', className: 'hidden md:table-cell' }, { label: 'MRP', right: true }, { label: 'Price', right: true }, { label: 'Variants', right: true }, { label: 'Stock', right: true }, '']}
+              head={PRODUCT_HEAD}
               empty={data.items.length === 0 && <EmptyState>No products found.</EmptyState>}
             >
               {data.items.map((p) => (

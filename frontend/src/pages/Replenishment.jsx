@@ -1,7 +1,8 @@
 import { CalendarDays, ChevronDown, ChevronRight, PackagePlus, RefreshCw, Settings2, TrendingDown, Warehouse } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { Alert, Badge, Button, Card, EmptyState, Input, Modal, PageHeader, Select, Spinner, StatCard } from '../components/ui.jsx'
+import { Alert, Badge, Button, Card, EmptyState, Input, Modal, PageHeader, Select, StatCard } from '../components/ui.jsx'
+import { Bone, FormSkeleton, SkeletonCard, SkeletonRegion, SkeletonStatCard, SkeletonTable, TableSkeleton } from '../components/Skeleton.jsx'
 import { Table, Td } from '../components/widgets.jsx'
 import { api } from '../lib/api.js'
 import { formatDate, formatDateTime, formatINR, formatNumber } from '../lib/format.js'
@@ -173,7 +174,7 @@ function PlanTab({ plan, loading, error, generate, generating, notice, setNotice
       .sort((a, b) => order[a.priority] - order[b.priority] || a.data.sku.localeCompare(b.data.sku))
   }, [plan, priority])
 
-  if (loading) return <Spinner />
+  if (loading) return <PlanSkeleton />
   const s = plan?.summary
   const approved = plan?.recommendations?.filter((r) => r.status === 'approved').length ?? 0
 
@@ -679,7 +680,7 @@ function RecActions({ rec, onChanged, onError }) {
 // ---------------------------------------------------------------- indicators
 
 function IndicatorTab({ plan, loading, error, generate, generating, kind }) {
-  if (loading) return <Spinner />
+  if (loading) return <TableSkeleton head={['SKU', 'Product', { label: 'Evidence', className: 'hidden md:table-cell' }, 'Status']} label="Loading plan…" />
   const s = plan?.summary
   const recs = Object.fromEntries((plan?.recommendations ?? []).map((r) => [r.variant_id, r]))
   return (
@@ -769,6 +770,23 @@ function IndicatorTab({ plan, loading, error, generate, generating, kind }) {
 const EMPTY_FEST = { name: '', type: 'festival', start_date: '', end_date: '', states: [], category_ids: [], expected_change_pct: '', prep_days: '0', notes: '', is_active: true }
 const listOf = (d) => (Array.isArray(d) ? d : d?.items ?? [])
 
+// Plan tab while the latest plan loads: summary figures, then the recommendations table.
+function PlanSkeleton() {
+  return (
+    <SkeletonRegion label="Loading replenishment plan…">
+      <div className="space-y-4">
+        <div className="flex flex-wrap gap-2"><Bone className="h-9 w-36" /><Bone className="h-9 w-28" /></div>
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          {Array.from({ length: 4 }, (_, i) => <SkeletonStatCard key={i} />)}
+        </div>
+        <SkeletonCard lines={0}><SkeletonTable head={['SKU', 'Product', 'Priority', { label: 'Order qty', right: true }, { label: 'Supplier', className: 'hidden md:table-cell' }, 'Status']} rows={6} /></SkeletonCard>
+      </div>
+    </SkeletonRegion>
+  )
+}
+
+const FESTIVAL_HEAD = ['Name', { label: 'Dates', className: 'hidden sm:table-cell' }, { label: 'Regions', className: 'hidden md:table-cell' }, { label: 'Categories', className: 'hidden md:table-cell' }, { label: 'Expected change', right: true, className: 'hidden sm:table-cell' }, { label: 'Prep days', right: true, className: 'hidden md:table-cell' }, 'Status', '']
+
 function CalendarTab() {
   const [showInactive, setShowInactive] = useState(false)
   const { data, error, loading, reload } = useApi(`/festivals?page_size=200${showInactive ? '' : '&active=true'}`)
@@ -801,9 +819,9 @@ function CalendarTab() {
       </label>
       {error && <Alert>{error}</Alert>}
       {loading ? (
-        <Spinner />
+        <TableSkeleton head={FESTIVAL_HEAD} label="Loading festival calendar…" />
       ) : (
-        <Table head={['Name', { label: 'Dates', className: 'hidden sm:table-cell' }, { label: 'Regions', className: 'hidden md:table-cell' }, { label: 'Categories', className: 'hidden md:table-cell' }, { label: 'Expected change', right: true, className: 'hidden sm:table-cell' }, { label: 'Prep days', right: true, className: 'hidden md:table-cell' }, 'Status', '']} empty={!data?.items?.length && <EmptyState>No calendar entries.</EmptyState>}>
+        <Table head={FESTIVAL_HEAD} empty={!data?.items?.length && <EmptyState>No calendar entries.</EmptyState>}>
           {data?.items?.map((f) => (
             <tr key={f.id}>
               <Td>
@@ -974,7 +992,7 @@ function SettingsTab() {
   useEffect(() => {
     if (data) setF(Object.fromEntries(Object.entries(data.config).map(([k, v]) => [k, String(v)])))
   }, [data])
-  if (loading || !f) return error ? <Alert>{error}</Alert> : <Spinner />
+  if (loading || !f) return error ? <Alert>{error}</Alert> : <FormSkeleton title="Planning settings" fields={8} label="Loading planning settings…" />
   const custom = new Set(data.customised ?? [])
 
   const save = async (values) => {
@@ -1102,7 +1120,7 @@ function GroupTable({ groups }) {
 
 function BacktestResult() {
   const { data, error, loading } = useApi('/replenishment/backtest')
-  if (loading) return <Spinner label="Checking past forecasts…" />
+  if (loading) return <TableSkeleton head={['Data', { label: 'Forecasts', right: true }, { label: 'MAE', right: true }, { label: 'Bias', right: true }]} rows={3} label="Checking past forecasts…" />
   if (error) return <Alert>{error}</Alert>
   const pit = data.point_in_time
   const retro = data.retrospective

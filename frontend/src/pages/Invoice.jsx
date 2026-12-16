@@ -1,6 +1,7 @@
 import { ArrowLeft, Printer } from 'lucide-react'
 import { Link, useParams } from 'react-router-dom'
-import { Alert, Button, Spinner } from '../components/ui.jsx'
+import { Alert, Button } from '../components/ui.jsx'
+import { DetailSkeleton } from '../components/Skeleton.jsx'
 import { formatDateTime, formatINR, formatNumber, toNumber } from '../lib/format.js'
 import { useApi } from '../lib/useApi.js'
 
@@ -12,7 +13,7 @@ export default function Invoice() {
   const sale = useApi(`/sales/${id}`)
   const store = useApi('/pos/store')
   if (sale.error || store.error) return <Alert>{sale.error || store.error}</Alert>
-  if (!sale.data || !store.data) return <Spinner />
+  if (!sale.data || !store.data) return <DetailSkeleton cards={1} head={['Item', { label: 'Qty', right: true }, { label: 'Rate', right: true }, { label: 'Amount', right: true }]} label="Loading invoice…" />
   const s = sale.data
   const st = store.data
   const byRate = {}

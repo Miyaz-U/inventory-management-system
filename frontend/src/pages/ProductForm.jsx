@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { Alert, Button, Card, Input, PageHeader, Select, Spinner } from '../components/ui.jsx'
+import { Alert, Button, Card, Input, PageHeader, Select } from '../components/ui.jsx'
+import { FormSkeleton } from '../components/Skeleton.jsx'
 import { api } from '../lib/api.js'
 import { useApi } from '../lib/useApi.js'
 
@@ -39,7 +40,7 @@ export default function ProductForm() {
       .catch((e) => setError(e.message))
   }, [id, isNew])
 
-  if (!f) return <><PageHeader title="Edit product" />{error ? <Alert>{error}</Alert> : <Spinner />}</>
+  if (!f) return <><PageHeader title="Edit product" />{error ? <Alert>{error}</Alert> : <FormSkeleton title="Product details" label="Loading product…" />}</>
   const set = (k) => (e) => setF({ ...f, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value })
 
   async function submit(e) {

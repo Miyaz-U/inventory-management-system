@@ -1,7 +1,8 @@
 import { ArrowLeftRight, Printer, Undo2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { Alert, Badge, Button, Card, EmptyState, Input, Modal, PageHeader, Select, Spinner } from '../components/ui.jsx'
+import { Alert, Badge, Button, Card, EmptyState, Input, Modal, PageHeader, Select } from '../components/ui.jsx'
+import { DetailSkeleton, TableSkeleton } from '../components/Skeleton.jsx'
 import { Pagination, SearchBox, Table, Td, VariantPicker, variantLabel } from '../components/widgets.jsx'
 import { api } from '../lib/api.js'
 import { useAuth } from '../lib/auth.jsx'
@@ -17,6 +18,9 @@ export const SALE_STATUS = {
   returned: ['Returned', 'red'],
 }
 const METHOD_LABEL = { cash: 'Cash', upi: 'UPI', card: 'Card', exchange: 'Exchange credit' }
+
+
+const SALE_HEAD = ['Invoice', 'Date', { label: 'Customer', className: 'hidden md:table-cell' }, { label: 'Items', right: true }, { label: 'Paid by', className: 'hidden sm:table-cell' }, { label: 'Total', right: true }, 'Status']
 
 export function SaleList() {
   const lp = useListParams()
@@ -37,10 +41,10 @@ export function SaleList() {
             {Object.entries(SALE_STATUS).map(([k, [l]]) => <option key={k} value={k}>{l}</option>)}
           </select>
         </div>
-        {error ? <Alert>{error}</Alert> : loading && !data ? <Spinner /> : (
+        {error ? <Alert>{error}</Alert> : loading ? <TableSkeleton head={SALE_HEAD} /> : (
           <>
             <Table
-              head={['Invoice', 'Date', { label: 'Customer', className: 'hidden md:table-cell' }, { label: 'Items', right: true }, { label: 'Paid by', className: 'hidden sm:table-cell' }, { label: 'Total', right: true }, 'Status']}
+              head={SALE_HEAD}
               empty={data.items.length === 0 && <EmptyState>No sales found.</EmptyState>}
             >
               {data.items.map((s) => {
@@ -210,7 +214,7 @@ export function SaleDetail() {
   const [dialog, setDialog] = useState(null)
   const [notice, setNotice] = useState('')
   if (error) return <Alert>{error}</Alert>
-  if (loading && !s) return <Spinner />
+  if (loading && !s) return <DetailSkeleton head={['Item', { label: 'Qty', right: true }, { label: 'Price', right: true }, { label: 'Total', right: true }]} label="Loading sale…" />
   const [label, color] = SALE_STATUS[s.status] ?? [s.status, 'slate']
   const canReturn = user.role !== 'cashier' && s.status !== 'returned'
   return (

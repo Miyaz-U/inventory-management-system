@@ -2,7 +2,8 @@ import { Printer } from 'lucide-react'
 import { useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import Barcode from '../components/Barcode.jsx'
-import { Alert, Button, PageHeader, Spinner } from '../components/ui.jsx'
+import { Alert, Button, PageHeader } from '../components/ui.jsx'
+import { TableSkeleton } from '../components/Skeleton.jsx'
 import { formatINR } from '../lib/format.js'
 import { useApi } from '../lib/useApi.js'
 
@@ -10,7 +11,7 @@ export default function Labels() {
   const [params] = useSearchParams()
   const { data: p, error, loading } = useApi(`/products/${params.get('product')}`)
   const [copies, setCopies] = useState({})
-  if (loading) return <Spinner />
+  if (loading) return <TableSkeleton head={['SKU', 'Variant', { label: 'Labels', right: true }]} label="Loading labels…" />
   if (error) return <Alert>{error}</Alert>
   const count = (v) => copies[v.id] ?? 1
   const labels = p.variants.filter((v) => v.is_active).flatMap((v) => Array.from({ length: count(v) }, (_, i) => ({ v, key: `${v.id}-${i}` })))

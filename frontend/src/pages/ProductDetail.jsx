@@ -2,7 +2,8 @@ import { Pencil, Plus, Printer } from 'lucide-react'
 import { useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { Table, Td } from '../components/widgets.jsx'
-import { Alert, Badge, Button, Card, EmptyState, Input, Modal, PageHeader, Spinner } from '../components/ui.jsx'
+import { Alert, Badge, Button, Card, EmptyState, Input, Modal, PageHeader } from '../components/ui.jsx'
+import { DetailSkeleton } from '../components/Skeleton.jsx'
 import { api } from '../lib/api.js'
 import { useAuth } from '../lib/auth.jsx'
 import { formatINR, formatNumber, toNumber } from '../lib/format.js'
@@ -97,7 +98,7 @@ export default function ProductDetail() {
   const [notice, setNotice] = useState(location.state?.notice ?? '')
   const canEdit = user.role !== 'cashier'
 
-  if (loading && !p) return <Spinner />
+  if (loading && !p) return <DetailSkeleton head={['SKU', 'Size', 'Colour', { label: 'Price', right: true }, { label: 'Stock', right: true }]} label="Loading product…" />
   if (error) return <Alert>{error}</Alert>
   const done = (msg) => {
     setModal(null)

@@ -1,7 +1,8 @@
 import { Pencil, Plus } from 'lucide-react'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Alert, Badge, Button, Card, EmptyState, Input, Modal, PageHeader, Spinner } from '../components/ui.jsx'
+import { Alert, Badge, Button, Card, EmptyState, Input, Modal, PageHeader } from '../components/ui.jsx'
+import { ListSkeleton, TableSkeleton } from '../components/Skeleton.jsx'
 import { Pagination, SearchBox, Table, Td } from '../components/widgets.jsx'
 import { api } from '../lib/api.js'
 import { formatDate, formatDateTime, formatINR } from '../lib/format.js'
@@ -57,7 +58,7 @@ function History({ customer, onClose }) {
   const { data, error } = useApi(`/customers/${customer.id}/sales`)
   return (
     <Modal open title={`${customer.name} — purchases`} onClose={onClose}>
-      {error ? <Alert>{error}</Alert> : !data ? <Spinner /> : data.length === 0 ? <EmptyState>No purchases yet.</EmptyState> : (
+      {error ? <Alert>{error}</Alert> : !data ? <ListSkeleton items={4} label="Loading purchases…" /> : data.length === 0 ? <EmptyState>No purchases yet.</EmptyState> : (
         <ul className="divide-y divide-slate-100 text-sm">
           {data.map((s) => {
             const [label, color] = SALE_STATUS[s.status] ?? [s.status, 'slate']
@@ -77,6 +78,9 @@ function History({ customer, onClose }) {
   )
 }
 
+
+const CUSTOMER_HEAD = ['Name', 'Mobile', { label: 'Email', className: 'hidden lg:table-cell' }, { label: 'Visits', right: true }, { label: 'Total spent', right: true }, { label: 'Last visit', className: 'hidden md:table-cell' }, '']
+
 export default function Customers() {
   const lp = useListParams()
   const { data, error, loading, reload } = useApi(`/customers${qs({ q: lp.get('q'), page: lp.page, page_size: 25 })}`)
@@ -87,10 +91,10 @@ export default function Customers() {
       <PageHeader title="Customers" subtitle="Customer profiles and purchase history" actions={<Button onClick={() => setEditing('new')}><Plus className="size-4" aria-hidden /> New customer</Button>} />
       <Card>
         <div className="mb-4"><SearchBox value={lp.get('q')} onChange={(q) => lp.set({ q })} placeholder="Name, phone or email" label="Search customers" /></div>
-        {error ? <Alert>{error}</Alert> : loading && !data ? <Spinner /> : (
+        {error ? <Alert>{error}</Alert> : loading ? <TableSkeleton head={CUSTOMER_HEAD} /> : (
           <>
             <Table
-              head={['Name', 'Mobile', { label: 'Email', className: 'hidden lg:table-cell' }, { label: 'Visits', right: true }, { label: 'Total spent', right: true }, { label: 'Last visit', className: 'hidden md:table-cell' }, '']}
+              head={CUSTOMER_HEAD}
               empty={data.items.length === 0 && <EmptyState>No customers found.</EmptyState>}
             >
               {data.items.map((c) => (

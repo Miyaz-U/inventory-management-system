@@ -1,6 +1,7 @@
 import { Bot, Boxes, ChevronDown, Lightbulb, Loader2, PackagePlus, Send, ShieldCheck, TrendingUp, TriangleAlert } from 'lucide-react'
 import { useState } from 'react'
-import { Alert, Badge, Button, Card, PageHeader, Spinner } from '../components/ui.jsx'
+import { Alert, Badge, Button, Card, PageHeader } from '../components/ui.jsx'
+import { ListSkeleton } from '../components/Skeleton.jsx'
 import { api } from '../lib/api.js'
 import { formatDateTime, formatNumber } from '../lib/format.js'
 import { useApi } from '../lib/useApi.js'
@@ -233,7 +234,7 @@ export default function Assistant() {
         </div>
         <div className="space-y-6">
           <Card title="Assistant status">
-            {status.error ? <Alert>{status.error}</Alert> : !s ? <Spinner /> : (
+            {status.error ? <Alert>{status.error}</Alert> : !s ? <ListSkeleton items={4} label="Loading agent status…" /> : (
               <div className="space-y-3 text-sm">
                 <p className="flex items-center justify-between">
                   <span>Mode</span>

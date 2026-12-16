@@ -3,7 +3,8 @@ import { useState } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { NewPOButton, POList } from './PurchaseOrders.jsx'
 import { Pagination, SearchBox, Table, Td, VariantPicker, variantLabel } from '../components/widgets.jsx'
-import { Alert, Button, Card, EmptyState, Input, PageHeader, Select, Spinner } from '../components/ui.jsx'
+import { Alert, Button, Card, EmptyState, Input, PageHeader, Select } from '../components/ui.jsx'
+import { DetailSkeleton, TableSkeleton } from '../components/Skeleton.jsx'
 import { api } from '../lib/api.js'
 import { formatDate, formatINR, formatNumber, toNumber } from '../lib/format.js'
 import { qs, useListParams } from '../lib/hooks.js'
@@ -35,6 +36,9 @@ export function PurchaseList() {
   )
 }
 
+
+const PURCHASE_HEAD = ['Number', 'Date', 'Supplier', { label: 'Supplier invoice', className: 'hidden md:table-cell' }, { label: 'Items', right: true }, { label: 'Total', right: true }]
+
 function DirectPurchases() {
   const lp = useListParams()
   const { data, error, loading } = useApi(`/purchases${qs({ q: lp.get('q'), page: lp.page, page_size: 25 })}`)
@@ -42,9 +46,9 @@ function DirectPurchases() {
     <>
       <Card>
         <div className="mb-4"><SearchBox value={lp.get('q')} onChange={(q) => lp.set({ q })} placeholder="Number, supplier or invoice" label="Search purchases" /></div>
-        {error ? <Alert>{error}</Alert> : loading && !data ? <Spinner /> : (
+        {error ? <Alert>{error}</Alert> : loading ? <TableSkeleton head={PURCHASE_HEAD} /> : (
           <>
-            <Table head={['Number', 'Date', 'Supplier', { label: 'Supplier invoice', className: 'hidden md:table-cell' }, { label: 'Items', right: true }, { label: 'Total', right: true }]} empty={data.items.length === 0 && <EmptyState>No purchases yet.</EmptyState>}>
+            <Table head={PURCHASE_HEAD} empty={data.items.length === 0 && <EmptyState>No purchases yet.</EmptyState>}>
               {data.items.map((p) => (
                 <tr key={p.id} className="hover:bg-slate-50">
                   <Td><Link className="font-medium hover:text-brand-600" to={`/purchases/${p.id}`}>{p.number}</Link></Td>
@@ -150,7 +154,7 @@ export function PurchaseDetail() {
   const { data: p, error, loading } = useApi(`/purchases/${id}`)
   const location = useLocation()
   const [notice, setNotice] = useState(location.state?.notice ?? '')
-  if (loading) return <Spinner />
+  if (loading) return <DetailSkeleton head={['SKU', { label: 'Qty', right: true }, { label: 'Unit cost', right: true }, { label: 'Amount', right: true }]} label="Loading purchase…" />
   if (error) return <Alert>{error}</Alert>
   return (
     <>

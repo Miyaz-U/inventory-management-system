@@ -1,7 +1,8 @@
 import { History, Pencil, Plus, Tag } from 'lucide-react'
 import { useState } from 'react'
 import { Pagination, SearchBox, Table, Td, VariantPicker, variantLabel } from '../components/widgets.jsx'
-import { Alert, Badge, Button, Card, EmptyState, Input, Modal, PageHeader, Select, Spinner } from '../components/ui.jsx'
+import { Alert, Badge, Button, Card, EmptyState, Input, Modal, PageHeader, Select } from '../components/ui.jsx'
+import { ListSkeleton, TableSkeleton } from '../components/Skeleton.jsx'
 import { api } from '../lib/api.js'
 import { formatDate, formatDateTime, formatINR } from '../lib/format.js'
 import { qs, useListParams } from '../lib/hooks.js'
@@ -69,6 +70,9 @@ function SupplierForm({ supplier, onDone }) {
   )
 }
 
+
+const SUPPLIER_HEAD = ['Name', { label: 'Phone', className: 'hidden sm:table-cell' }, { label: 'Email', className: 'hidden md:table-cell' }, { label: 'GSTIN', className: 'hidden lg:table-cell' }, { label: 'Lead time', right: true, className: 'hidden sm:table-cell' }, { label: 'Order charge', right: true, className: 'hidden sm:table-cell' }, 'Status', '']
+
 export default function Suppliers() {
   const lp = useListParams()
   const { data, error, loading, reload } = useApi(`/suppliers${qs({ q: lp.get('q'), page: lp.page, page_size: 25 })}`)
@@ -81,9 +85,9 @@ export default function Suppliers() {
       {notice && <div className="mb-4"><Alert type="success" onClose={() => setNotice('')}>{notice}</Alert></div>}
       <Card>
         <div className="mb-4"><SearchBox value={lp.get('q')} onChange={(q) => lp.set({ q })} placeholder="Name, phone or GSTIN" label="Search suppliers" /></div>
-        {error ? <Alert>{error}</Alert> : loading && !data ? <Spinner /> : (
+        {error ? <Alert>{error}</Alert> : loading ? <TableSkeleton head={SUPPLIER_HEAD} /> : (
           <>
-            <Table head={['Name', { label: 'Phone', className: 'hidden sm:table-cell' }, { label: 'Email', className: 'hidden md:table-cell' }, { label: 'GSTIN', className: 'hidden lg:table-cell' }, { label: 'Lead time', right: true, className: 'hidden sm:table-cell' }, { label: 'Order charge', right: true, className: 'hidden sm:table-cell' }, 'Status', '']} empty={data.items.length === 0 && <EmptyState>No suppliers yet.</EmptyState>}>
+            <Table head={SUPPLIER_HEAD} empty={data.items.length === 0 && <EmptyState>No suppliers yet.</EmptyState>}>
               {data.items.map((s) => (
                 <tr key={s.id}>
                   <Td className="font-medium">
@@ -148,7 +152,7 @@ function PriceList({ supplier }) {
     <div className="space-y-3">
       <p className="text-sm text-slate-500">Prices this supplier has quoted (excluding GST). Replenishment compares the lowest valid price; when there is none, the last price paid in the past 180 days is used and labelled as purchase history.</p>
       {error && <Alert>{error}</Alert>}
-      {loading && !data ? <Spinner /> : data?.items.length === 0 ? <EmptyState>No prices recorded.</EmptyState> : (
+      {loading ? <ListSkeleton items={3} label="Loading prices…" /> : data?.items.length === 0 ? <EmptyState>No prices recorded.</EmptyState> : (
         <ul className="divide-y divide-slate-100 text-sm" aria-label="Supplier prices">
           {data?.items.map((p) => (
             <li key={p.id} className="flex flex-wrap items-start justify-between gap-2 py-2">

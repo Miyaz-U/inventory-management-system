@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import { Alert, Button, Card, Input, PageHeader, Select, Spinner } from '../components/ui.jsx'
+import { Alert, Button, Card, Input, PageHeader, Select } from '../components/ui.jsx'
+import { FormSkeleton } from '../components/Skeleton.jsx'
 import { api } from '../lib/api.js'
 import { useApi } from '../lib/useApi.js'
 
@@ -36,7 +37,7 @@ export default function Settings() {
     if (data) setF(Object.fromEntries(Object.entries(data).map(([k, v]) => [k, v ?? ''])))
   }, [data])
 
-  if (loading || (!f && !error)) return <><PageHeader title="Store settings" /><Spinner /></>
+  if (loading || (!f && !error)) return <><PageHeader title="Store settings" /><FormSkeleton title="Store details" fields={8} label="Loading settings…" /></>
   if (error) return <><PageHeader title="Store settings" /><Alert>{error}</Alert></>
 
   const set = (k) => (e) => setF({ ...f, [k]: k === 'gstin' || k === 'invoice_prefix' ? e.target.value.toUpperCase() : e.target.value })

@@ -1,6 +1,7 @@
 import { Check, Pencil, Plus, X } from 'lucide-react'
 import { useState } from 'react'
-import { Alert, Badge, Button, Card, EmptyState, Spinner, PageHeader } from '../components/ui.jsx'
+import { Alert, Badge, Button, Card, EmptyState, PageHeader } from '../components/ui.jsx'
+import { ListSkeleton } from '../components/Skeleton.jsx'
 import { api } from '../lib/api.js'
 import { useApi } from '../lib/useApi.js'
 
@@ -37,7 +38,7 @@ function NamedList({ path, title }) {
         <Button type="submit" aria-label={`Add ${title}`}><Plus className="size-4" aria-hidden /></Button>
       </form>
       {msg && <div className="mb-3"><Alert onClose={() => setMsg('')}>{msg}</Alert></div>}
-      {loading && !data ? <Spinner /> : error ? <Alert>{error}</Alert> : data.length === 0 ? <EmptyState>None yet.</EmptyState> : (
+      {loading && !data ? <ListSkeleton items={5} /> : error ? <Alert>{error}</Alert> : data.length === 0 ? <EmptyState>None yet.</EmptyState> : (
         <ul className="divide-y divide-slate-100">
           {data.map((item) => (
             <li key={item.id} className="flex items-center gap-2 py-2">

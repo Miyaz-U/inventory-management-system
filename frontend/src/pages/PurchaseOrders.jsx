@@ -1,7 +1,8 @@
 import { Plus, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
-import { Alert, Badge, Button, Card, EmptyState, Input, Modal, PageHeader, Select, Spinner } from '../components/ui.jsx'
+import { Alert, Badge, Button, Card, EmptyState, Input, Modal, PageHeader, Select } from '../components/ui.jsx'
+import { DetailSkeleton, FormSkeleton, TableSkeleton } from '../components/Skeleton.jsx'
 import { Pagination, Table, Td, VariantPicker, variantLabel } from '../components/widgets.jsx'
 import { api } from '../lib/api.js'
 import { formatDate, formatDateTime, formatINR, formatNumber, toNumber } from '../lib/format.js'
@@ -19,6 +20,9 @@ export function POStatusBadge({ status }) {
 }
 
 /** Purchase orders list — shown in the Purchase orders tab of the Purchases page. */
+
+const PO_HEAD = ['Number', 'Supplier', 'Status', { label: 'Expected', className: 'hidden md:table-cell' }, { label: 'Items', right: true }, { label: 'Total', right: true }]
+
 export function POList() {
   const lp = useListParams()
   const status = lp.get('status')
@@ -38,12 +42,12 @@ export function POList() {
       </div>
       {error ? (
         <Alert>{error}</Alert>
-      ) : loading && !data ? (
-        <Spinner />
+      ) : loading ? (
+        <TableSkeleton head={PO_HEAD} />
       ) : (
         <>
           <Table
-            head={['Number', 'Supplier', 'Status', { label: 'Expected', className: 'hidden md:table-cell' }, { label: 'Items', right: true }, { label: 'Total', right: true }]}
+            head={PO_HEAD}
             empty={data.items.length === 0 && <EmptyState>No purchase orders{status ? ' with this status' : ''}.</EmptyState>}
           >
             {data.items.map((p) => (
@@ -141,7 +145,7 @@ export function POForm() {
     }
   }
 
-  if (!loaded) return <Spinner />
+  if (!loaded) return <FormSkeleton title="Order details" label="Loading purchase order…" />
   const supplierOpts = [{ value: '', label: suppliers.loading ? 'Loading…' : 'Choose supplier' }, ...(suppliers.data?.items ?? []).map((s) => ({ value: String(s.id), label: s.name }))]
   return (
     <form onSubmit={submit} noValidate>
@@ -216,7 +220,7 @@ export function PODetail() {
   const [busy, setBusy] = useState(false)
   const [dialog, setDialog] = useState(null)
 
-  if (loading && !po) return <Spinner />
+  if (loading && !po) return <DetailSkeleton head={['SKU', { label: 'Ordered', right: true }, { label: 'Received', right: true }, { label: 'Remaining', right: true }]} label="Loading purchase order…" />
   if (error) return <Alert>{error}</Alert>
 
   const act = async (path, body, message) => {

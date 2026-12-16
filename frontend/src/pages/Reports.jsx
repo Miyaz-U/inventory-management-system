@@ -1,7 +1,8 @@
 import { Download } from 'lucide-react'
 import { useState } from 'react'
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { Alert, Button, Card, EmptyState, PageHeader, Spinner, StatCard } from '../components/ui.jsx'
+import { Alert, Button, Card, EmptyState, PageHeader, StatCard } from '../components/ui.jsx'
+import { TableSkeleton } from '../components/Skeleton.jsx'
 import { Table, Td } from '../components/widgets.jsx'
 import { download } from '../lib/api.js'
 import { formatCompactINR, formatDate, formatINR, formatNumber, toNumber } from '../lib/format.js'
@@ -32,6 +33,9 @@ function DownloadButton({ path }) {
   )
 }
 
+
+const DAILY_HEAD = ['Date', { label: 'Bills', right: true }, { label: 'Items', right: true }, { label: 'Sales', right: true }, { label: 'Refunds', right: true }, { label: 'Net', right: true }]
+
 function DailySales({ lp }) {
   const range = { start: lp.get('start'), end: lp.get('end') }
   const { data, error, loading } = useApi(`/reports/daily-sales${qs(range)}`)
@@ -44,7 +48,7 @@ function DailySales({ lp }) {
         <span className="text-xs text-slate-500">Default: last 7 days</span>
         <span className="ml-auto"><DownloadButton path={`/reports/daily-sales${qs({ ...range, format: 'csv' })}`} /></span>
       </div>
-      {error ? <Alert>{error}</Alert> : loading && !data ? <Spinner /> : (
+      {error ? <Alert>{error}</Alert> : loading ? <TableSkeleton head={DAILY_HEAD} /> : (
         <>
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <StatCard label="Net sales" value={formatINR(data.totals.net_sales, { whole: true })} sub={`${formatDate(data.start)} – ${formatDate(data.end)}`} />
@@ -67,7 +71,7 @@ function DailySales({ lp }) {
           </Card>
           <div className="grid gap-6 lg:grid-cols-3">
             <Card title="Day by day" className="lg:col-span-2">
-              <Table head={['Date', { label: 'Bills', right: true }, { label: 'Items', right: true }, { label: 'Sales', right: true }, { label: 'Refunds', right: true }, { label: 'Net', right: true }]}>
+              <Table head={DAILY_HEAD}>
                 {data.days.map((d) => (
                   <tr key={d.date}>
                     <Td>{formatDate(d.date, { weekday: 'short', day: '2-digit', month: 'short' })}</Td>
@@ -102,7 +106,7 @@ function StockReport({ low }) {
   const path = low ? '/reports/low-stock' : '/reports/inventory'
   const { data, error, loading } = useApi(path)
   if (error) return <Alert>{error}</Alert>
-  if (loading && !data) return <Spinner />
+  if (loading) return <TableSkeleton head={['SKU', 'Product', { label: 'In stock', right: true }, { label: low ? 'Reorder level' : 'Value', right: true }]} label="Loading report…" />
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center gap-4">

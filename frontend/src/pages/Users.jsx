@@ -1,6 +1,7 @@
 import { Pencil, Plus } from 'lucide-react'
 import { useState } from 'react'
-import { Alert, Badge, Button, Card, Input, Modal, PageHeader, Select, Spinner } from '../components/ui.jsx'
+import { Alert, Badge, Button, Card, Input, Modal, PageHeader, Select } from '../components/ui.jsx'
+import { TableSkeleton } from '../components/Skeleton.jsx'
 import { api } from '../lib/api.js'
 import { useAuth } from '../lib/auth.jsx'
 import { formatDate } from '../lib/format.js'
@@ -89,6 +90,9 @@ function UserForm({ user, onDone, onCancel }) {
   )
 }
 
+// Same columns as the users table below, for its loading skeleton.
+const USER_HEAD = ['Name', 'Username', 'Role', 'Status', { label: 'Created', className: 'hidden sm:table-cell' }, '']
+
 export default function Users() {
   const { data, error, loading, reload } = useApi('/users')
   const [editing, setEditing] = useState(null) // null | 'new' | user
@@ -109,7 +113,7 @@ export default function Users() {
       />
       {notice && <div className="mb-4"><Alert type="success" onClose={() => setNotice('')}>{notice}</Alert></div>}
       <Card>
-        {loading && !data ? <Spinner /> : error ? <Alert>{error}</Alert> : (
+        {loading && !data ? <TableSkeleton head={USER_HEAD} label="Loading users…" /> : error ? <Alert>{error}</Alert> : (
           <div className="overflow-x-auto">
             <table className="min-w-full text-sm">
               <thead>
