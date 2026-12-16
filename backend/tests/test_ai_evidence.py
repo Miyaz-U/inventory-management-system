@@ -229,7 +229,7 @@ def test_unsupported_model_quantity_is_rejected_and_calculated_one_accepted(clie
     use(model({"answer": f"Order {wrong} units of {top['sku']} this week.", "reasoning_summary": "x"}))
     d = ask(client, manager_h)
     assert d["mode"] == "fallback" and f"Order {wrong} units" not in shown_text(d)
-    assert any(f"order quantity {wrong} is not a quantity from the replenishment calculation" in x
+    assert any(f"order quantity {wrong} for '{top['sku']}' is not its calculated quantity" in x
                or "figures that are not in the results" in x for x in d["answer"]["limitations"])
 
     use(model({"answer": f"Order {top['recommended_qty']} units of {top['sku']} first.", "reasoning_summary": "Plan."}))
@@ -290,7 +290,8 @@ def test_internal_evidence_sets_are_not_sent_to_the_model():
     ("Restock AB-2 soon.", "'AB-2' is advised for ordering"),
 ])
 def test_claim_checks(text, problem):
-    ev = Evidence(low={"AB-1"}, dead=set(), falling=set(), order={"AB-1"}, quantities={"12"}, total_recommendations=1)
+    ev = Evidence(low={"AB-1"}, dead=set(), falling=set(), order={"AB-1"}, quantities={"12"},
+                  sku_quantities={"AB-1": {"12"}}, total_recommendations=1)
     assert any(problem in p for p in ev.check(text))
 
 
@@ -299,7 +300,8 @@ def test_claim_checks(text, problem):
     "AB-2 has 25 units on hand.", "Review purchase orders on the Replenishment page.", "Keep 7 days of safety stock.",
 ])
 def test_supported_claims_pass(text):
-    ev = Evidence(low={"AB-1"}, dead=set(), falling=set(), order={"AB-1"}, quantities={"12"}, total_recommendations=1)
+    ev = Evidence(low={"AB-1"}, dead=set(), falling=set(), order={"AB-1"}, quantities={"12"},
+                  sku_quantities={"AB-1": {"12"}}, total_recommendations=1)
     assert ev.check(text) == []
 
 
@@ -314,3 +316,78 @@ def test_ollama_unavailable_falls_back_with_the_same_calculated_result(client, m
     assert any("Ollama is not running" in x for x in d["answer"]["limitations"])
     assert d["answer"]["answer"].startswith("Calculated result: the replenishment calculation currently recommends "
                                             "no orders")
+
+
+# ---------- quantities belong to their own SKU ----------
+
+
+TWO = Evidence(order={"SKU-A", "SKU-B"}, quantities={"10", "25", "35"},
+               sku_quantities={"SKU-A": {"10"}, "SKU-B": {"25", "30"}}, total_recommendations=2)  # 30: SKU-B's MOQ
+
+
+@pytest.mark.parametrize("text", [
+    "Order 10 units of SKU-A.",
+    "Order 25 units of SKU-B.",
+    "Order 30 units of SKU-B to meet the supplier minimum.",
+    "Order 10 units of SKU-A and 25 units of SKU-B.",
+    "Order 10 units of SKU-A, then 25 of SKU-B.",
+    "Calculated: order 25 × SKU-B from Acme by 2026-12-20.",
+    "SKU-A: order 10 units now.",
+    "Order 35 units in total.",
+])
+def test_correct_sku_quantity_pairs_pass(text):
+    assert TWO.check(text) == []
+
+
+@pytest.mark.parametrize("text,problems", [
+    ("Order 25 units of SKU-A.",
+     ["order quantity 25 for 'SKU-A' is not its calculated quantity (10); 25 is the quantity calculated for SKU-B"]),
+    ("Order 25 units of SKU-A and 10 units of SKU-B.",
+     ["order quantity 25 for 'SKU-A' is not its calculated quantity (10); 25 is the quantity calculated for SKU-B",
+      "order quantity 10 for 'SKU-B' is not its calculated quantity (25, 30); 10 is the quantity calculated for "
+      "SKU-A"]),
+    ("Order 10 units of SKU-A, then 10 of SKU-B.",
+     ["order quantity 10 for 'SKU-B' is not its calculated quantity (25, 30); 10 is the quantity calculated for "
+      "SKU-A"]),
+    ("Order 40 units of SKU-B.", ["order quantity 40 for 'SKU-B' is not its calculated quantity (25, 30)"]),
+    ("Order 1,000 units of SKU-A.", ["order quantity 1,000 for 'SKU-A' is not its calculated quantity (10)"]),
+    ("Order 40 units in total.", ["order quantity 40 is not a quantity from the replenishment calculation"]),
+])
+def test_swapped_and_unsupported_quantities_are_rejected(text, problems):
+    assert TWO.check(text) == problems
+
+
+def test_product_names_pair_with_their_own_quantities():
+    ev = Evidence(order={"SCF1-RED-FREE", "TEE1-BLA-S"}, quantities={"4", "9"},
+                  sku_quantities={"SCF1-RED-FREE": {"4"}, "TEE1-BLA-S": {"9"}}, total_recommendations=2,
+                  names={"silk scarf": {"SCF1-RED-FREE"}, "classic tee": {"TEE1-BLA-S"}})
+    assert ev.check("Order 4 units of Silk Scarf and 9 units of Classic Tee.") == []
+    assert ev.check("Order 9 units of Silk Scarf.") == [
+        "order quantity 9 for 'silk scarf' is not its calculated quantity (4); 9 is the quantity calculated for "
+        "TEE1-BLA-S"]
+
+
+def test_sku_quantity_map_matches_the_calculation(client, manager_h, demo, use):
+    rr, _ = _first_rec(client, manager_h, use)
+    pairs = dict(p.rsplit("=", 1) for p in rr["_order_quantities_by_sku"])
+    assert set(pairs) == set(rr["_recommended_skus"]) and len(rr["_recommended_skus"]) == rr["total_recommendations"]
+    for item in rr["recommendations"]:
+        assert f"{item['sku']}={item['recommended_qty']}" in rr["_order_quantities_by_sku"]
+
+
+def test_model_answer_with_swapped_quantities_falls_back(client, manager_h, demo, use):
+    rr, _ = _first_rec(client, manager_h, use)
+    recs = rr["recommendations"]
+    a, b = next((x, y) for x in recs for y in recs if x["recommended_qty"] != y["recommended_qty"])
+    swapped = f"Order {b['recommended_qty']} units of {a['sku']} and {a['recommended_qty']} units of {b['sku']}."
+    use(model({"answer": swapped, "reasoning_summary": "Plan."}))
+    d = ask(client, manager_h)
+    assert d["mode"] == "fallback" and swapped not in shown_text(d)
+    assert any(f"order quantity {b['recommended_qty']} for '{a['sku']}' is not its calculated quantity" in x
+               for x in d["answer"]["limitations"])
+
+    correct = f"Order {a['recommended_qty']} units of {a['sku']} and {b['recommended_qty']} units of {b['sku']}."
+    use(model({"answer": correct, "reasoning_summary": "Plan."}))
+    d = ask(client, manager_h)
+    assert d["mode"] == "llm", d["answer"]["limitations"]
+    assert d["answer"]["answer"].endswith(correct)

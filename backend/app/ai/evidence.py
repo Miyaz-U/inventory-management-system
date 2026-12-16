@@ -3,7 +3,9 @@
 The backend calculations (stock queries, low-stock threshold, dead stock, the replenishment calculation) are the
 source of truth. Text written by a model is checked against them before it is shown:
 
-* order quantities may only be quantities the replenishment calculation produced;
+* an order quantity stated for a SKU (or product) must be that SKU's own calculated quantity (or its
+  supplier-minimum adjusted quantity); a quantity calculated for another SKU is rejected. A quantity stated
+  without any SKU must be one of the calculated quantities or the total;
 * a SKU or product may only be called low stock / dead stock / falling demand / to be ordered if the
   corresponding calculation says so;
 * when the calculation recommends nothing, no order may be advised.
@@ -58,7 +60,8 @@ class Evidence:
     falling: set[str] | None = None
     no_history: set[str] | None = None
     order: set[str] | None = None  # SKUs the replenishment calculation recommends ordering
-    quantities: set[str] | None = None  # the only order quantities that may be stated
+    quantities: set[str] | None = None  # all calculated order quantities + the total (for text naming no SKU)
+    sku_quantities: dict[str, set[str]] = field(default_factory=dict)  # SKU -> its own allowed quantities
     total_recommendations: int | None = None
     names: dict[str, set[str]] = field(default_factory=dict)  # product / item name (lower case) -> SKUs
 
@@ -75,6 +78,11 @@ class Evidence:
             if (rr := data.get("replenishment_recommendations")) is not None:
                 ev.order = set(rr.get("_recommended_skus", []))
                 ev.quantities = {q for x in rr.get("_order_quantities", []) if (q := _norm(x))}
+                ev.sku_quantities = {}
+                for pair in rr.get("_order_quantities_by_sku", []):
+                    sku, _, qty = pair.rpartition("=")
+                    if sku and (q := _norm(qty)):
+                        ev.sku_quantities.setdefault(sku, set()).add(q)
                 ev.total_recommendations = rr.get("total_recommendations")
             for rows in _rows(data):
                 for row in rows:
@@ -119,16 +127,48 @@ class Evidence:
                     if not skus & self.order:
                         problems.append(f"'{label}' is advised for ordering, but the replenishment calculation "
                                         "recommends no order for it")
-            found = [m.group(1) for m in QTY_RE.finditer(sent)
-                     if not STOCK_CONTEXT_RE.match(sent[m.end():])]  # "25 units on hand" is a stock figure
-            found += [m.group(1) for m in QTY_AFTER_ORDER_RE.finditer(sent)]
-            for raw in dict.fromkeys(found):
-                q = _norm(raw)
-                if q is None or not self.quantities or q not in self.quantities:
-                    problems.append(f"order quantity {raw} is not a quantity from the replenishment calculation")
+            problems += self._check_quantities(sent, mentioned)
             if self.total_recommendations == 0:
                 problems.append("advises ordering, but the replenishment calculation currently recommends no orders")
         return problems
+
+    def _check_quantities(self, sent: str, mentioned: list[tuple[str, set[str]]]) -> list[str]:
+        """Pair each stated order quantity with the SKU(s) of its clause ("12 units of A-1 and 30 of B-2" →
+        12↔A-1, 30↔B-2) and require that SKU's own calculated quantity. If the clause names no SKU but the
+        sentence names exactly one, that SKU is used; with none at all, any calculated quantity or the total."""
+        problems = []
+        for clause in CLAUSE_RE.split(sent):
+            if not (found := _quantities(clause)):
+                continue
+            here = self._mentioned(clause) or (mentioned if len(mentioned) == 1 else [])
+            for raw in found:
+                q = _norm(raw)
+                if not here:
+                    if q is None or not self.quantities or q not in self.quantities:
+                        problems.append(f"order quantity {raw} is not a quantity from the replenishment calculation")
+                    continue
+                for label, skus in here:
+                    allowed = set().union(*(self.sku_quantities.get(x, set()) for x in skus))
+                    if q is not None and q in allowed:
+                        continue
+                    others = sorted(x for x, qs in self.sku_quantities.items() if q in qs and x not in skus)
+                    problems.append(
+                        f"order quantity {raw} for '{label}' is not its calculated quantity"
+                        + (f" ({', '.join(sorted(allowed))})" if allowed else " (none is calculated for it)")
+                        + (f"; {raw} is the quantity calculated for {', '.join(others[:3])}" if others else ""))
+        return problems
+
+
+QTY_OF_SKU_RE = re.compile(rf"({_NUM})\s+of\s+(?={SKU_RE.pattern})")
+CLAUSE_RE = re.compile(r";|,(?!\d{3})|\band\b|\bthen\b|\bplus\b", re.I)
+
+
+def _quantities(text: str) -> list[str]:
+    found = [m.group(1) for m in QTY_RE.finditer(text)
+             if not STOCK_CONTEXT_RE.match(text[m.end():])]  # "25 units on hand" is a stock figure
+    found += [m.group(1) for m in QTY_AFTER_ORDER_RE.finditer(text)]
+    found += [m.group(1) for m in QTY_OF_SKU_RE.finditer(text)]  # "… then 25 of SKU-B"
+    return list(dict.fromkeys(found))
 
 
 def _rows(data: dict):

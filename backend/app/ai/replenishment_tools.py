@@ -222,7 +222,13 @@ def replenishment_recommendations(db: Session, a: PickPriority) -> dict:
         "low_stock_not_recommended": low_no_order[:10], "low_stock_not_recommended_total": len(low_no_order),
         # Complete sets for checking model text (not shown as tables): what is recommended, and the only order
         # quantities that may be stated.
-        "_recommended_skus": sorted(r["sku"] for r in all_recs), "_order_quantities": sorted(quantities)}
+        "_recommended_skus": sorted(r["sku"] for r in all_recs), "_order_quantities": sorted(quantities),
+        # Per SKU: its calculated quantity and, where a supplier minimum applies, the MOQ-adjusted quantity
+        # ("SKU=qty"), so a quantity can only be stated for the SKU it was calculated for.
+        "_order_quantities_by_sku": sorted(
+            {f"{r['sku']}={s(r['figures']['recommended_qty'])}" for r in all_recs}
+            | {f"{r['sku']}={s(sup['moq']['adjusted_qty'])}" for r in all_recs
+               if (sup := _supplier(r)) and sup.get("moq")})}
 
 
 def supplier_options(db: Session, a: Sku) -> dict:
