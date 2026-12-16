@@ -10,20 +10,36 @@ const METHOD = { cash: { label: 'Cash' }, upi: { label: 'UPI' }, card: { label: 
 export default function Dashboard() {
   const { data, error, loading, reload } = useApi('/dashboard')
   const chart = useChartColors()
+  // Refresh = a genuine reload: drop the figures on screen, fetch /dashboard again (bypassing the HTTP cache)
+  // and replace the whole state with the response. useApi runs at most one reload at a time.
+  const refresh = () => reload({ clear: true, fresh: true })
 
   const header = (
     <PageHeader
       title="Dashboard"
       subtitle="Today's performance and the last 30 days at a glance"
       actions={
-        <Button variant="secondary" onClick={reload} disabled={loading} aria-label="Refresh dashboard">
-          <RefreshCw className="size-4" aria-hidden /> Refresh
+        <Button variant="secondary" onClick={refresh} loading={loading} aria-busy={loading} aria-label="Refresh dashboard">
+          {!loading && <RefreshCw className="size-4" aria-hidden />} {loading ? 'Refreshing…' : 'Refresh'}
         </Button>
       }
     />
   )
-  if (loading && !data) return <>{header}<Spinner /></>
-  if (error) return <>{header}<Alert>{error}</Alert></>
+  if (loading || (!data && !error)) return <>{header}<Spinner label="Loading the latest figures…" /></>
+  if (error) {
+    return (
+      <>
+        {header}
+        <Alert>{error}</Alert>
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <p className="text-sm text-slate-600">The dashboard could not be loaded, so no figures are shown.</p>
+          <Button variant="secondary" onClick={refresh}>
+            <RefreshCw className="size-4" aria-hidden /> Try again
+          </Button>
+        </div>
+      </>
+    )
+  }
 
   const trend = data.sales_trend.map((d) => ({ ...d, net: toNumber(d.net_sales) }))
   const mix = data.payment_mix.map((m) => ({ ...m, value: toNumber(m.amount), ...METHOD[m.method], color: chart[m.method] }))

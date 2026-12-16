@@ -25,7 +25,7 @@ function messageFrom(status, body) {
   return status >= 500 ? 'Server error. Please try again.' : `Request failed (${status})`
 }
 
-export async function api(path, { method = 'GET', body, signal } = {}) {
+export async function api(path, { method = 'GET', body, signal, cache } = {}) {
   const headers = { Accept: 'application/json' }
   const token = tokenStore.get()
   if (token) headers.Authorization = `Bearer ${token}`
@@ -37,6 +37,7 @@ export async function api(path, { method = 'GET', body, signal } = {}) {
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
       signal,
+      ...(cache ? { cache } : {}),
     })
   } catch (e) {
     if (e.name === 'AbortError') throw e
