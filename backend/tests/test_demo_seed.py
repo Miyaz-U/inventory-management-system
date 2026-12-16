@@ -23,6 +23,7 @@ from app.models import (
     ProductVariant,
     Purchase,
     Sale,
+    SaleItem,
     StockMovement,
     StoreSettings,
     User,
@@ -271,13 +272,39 @@ def test_extended_demo_contents_and_labels(ext):
 def test_extended_demo_supports_seasonal_festival_and_backtest_scenarios(ext):
     db, c, _ = ext
     h = _h(c)
+    # Controlled scenario, independent of the calendar date: which variants need a reorder depends on the
+    # simulated stock on the day the test runs, so empty the best-selling variant in a category of the
+    # upcoming fictional festival (seeded at today + 20 days) through the normal stock-out API.
+    cats = {cat.id for cat in db.scalars(select(Category).where(Category.name.in_(["Kurtis", "Dresses"])))}
+    since = datetime.combine(today_local() - timedelta(days=28), datetime.min.time(), IST)
+    sold = (select(SaleItem.variant_id, func.sum(SaleItem.quantity).label("units"))
+            .join(Sale, Sale.id == SaleItem.sale_id).join(ProductVariant, ProductVariant.id == SaleItem.variant_id)
+            .join(Product, Product.id == ProductVariant.product_id)
+            .where(Product.category_id.in_(cats), Sale.created_at >= as_utc(since))
+            .group_by(SaleItem.variant_id).order_by(func.sum(SaleItem.quantity).desc(), SaleItem.variant_id))
+    vid, units = db.execute(sold).first()
+    assert units > 0
+    stock = db.get(ProductVariant, vid).stock_qty
+    if stock > 0:
+        r = c.post(f"{API}/inventory/stock-out", headers=h, json={"variant_id": vid, "quantity": str(stock), "reason": "other",
+                                                         "note": "test: force a festival-category reorder"})
+        assert r.status_code == 200, r.text
     plan = c.post(f"{API}/replenishment/plans", headers=h).json()["plan"]
     assert plan["summary"]["data"] == "simulated"
     recs = plan["recommendations"]
-    assert recs and any(r["data"]["seasonal"]["status"] == "Applied" for r in recs)
-    uplift = [f for r in recs for f in r["data"]["festivals"]]
-    assert uplift and all(f["simulated"] and f["source"] == "configured assumption (simulated demo entry)"
-                          for f in uplift)
+    rec = next(r for r in recs if r["variant_id"] == vid)
+    assert rec["data"]["category_id"] in cats and rec["recommended_qty"] is not None
+    # seasonal index from 12+ months of simulated history
+    assert rec["data"]["seasonal"]["status"] == "Applied"
+    # the upcoming fictional festival is applied only as a simulated, labelled configured assumption (+60 %);
+    # its fictional past occurrence is never used as historical evidence
+    uplift = rec["data"]["festivals"]
+    assert uplift and all(f["festival"].endswith("(simulated)") and f["simulated"]
+                          and f["source"] == "configured assumption (simulated demo entry)"
+                          and D(str(f["u"])) == D("1.6") and f["evidence"] is None for f in uplift)
+    everywhere = [f for r in recs for f in r["data"]["festivals"]]
+    assert all(f["simulated"] and f["source"] == "configured assumption (simulated demo entry)"
+               for f in everywhere)
     bt = c.get(f"{API}/replenishment/backtest", headers=h).json()
     assert bt["status"] == "ok" and bt["data"] == "simulated" and bt["data_note"] == rp.SIMULATED_LABEL
     assert bt["point_in_time"]["groups"]["all"]["model"]["n"] > 0
