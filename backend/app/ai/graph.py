@@ -159,6 +159,9 @@ def deterministic_plan(agent: str, q: str, route: list[str] | None = None) -> li
                 if agent == "inventory" else [{"name": "demand_signals", "args": pick}])
     if agent == "inventory":
         plan = [{"name": "stock_summary", "args": {}}]
+        if sku or _has(text, ("variant", "sku", "every item", "each item", "all item", "all product",
+                              "every product", "each product", "list all", "list every", "list each")):
+            plan.append({"name": "variant_stock", "args": {"query": sku or "*", "limit": 50}})
         if _has(text, ("low", "reorder", "restock", "replenish", "out of", "shortage")):
             plan.append({"name": "low_stock_items", "args": {"limit": 10}})
         if any(w in text for w in ("dead", "slow", "ageing", "aging", "not sell", "unsold")):
@@ -207,8 +210,6 @@ def inventory_summary(data: dict) -> AgentSummary:
         findings.append(f"Largest stock value is in {top['category']} ({_inr(top['value'])}).")
     if mv := data.get("recent_movements", {}).get("by_type"):
         findings.append("Movements: " + ", ".join(f"{k} {v['count']}" for k, v in sorted(mv.items())) + ".")
-    if hits := data.get("variant_stock", {}).get("variants"):
-        findings += [f"{v['sku']}: {v['stock']} in stock" for v in hits[:5]]
     if pos := data.get("inventory_position", {}):
         findings.append(f"Confirmed incoming stock (approved purchase orders only): {pos['incoming_units_total']} units; "
                         f"{pos['excess_stock_total']} variants hold excess stock, {pos['dead_stock_total']} are dead stock.")
@@ -216,6 +217,14 @@ def inventory_summary(data: dict) -> AgentSummary:
             out = f"stock-out projected {v['stock_out_date']}" if v["stock_out_date"] else "no stock-out in the look-ahead"
             findings.append(f"{v['sku']}: position {v['stock_position']} = {v['on_hand']} on hand + {v['incoming']} "
                             f"incoming; {out}.")
+    if (vs := data.get("variant_stock")) is not None:
+        rows = [f"{v['sku']} ({v['product']}, {v['color']}, {v['size']}): {v['stock']} in stock, "
+                f"reorder level {v['reorder_level']}." for v in vs["variants"]]
+        what = "active variants" if vs["query"] == "*" else f"active variants match '{vs['query']}'"
+        head = (f"{vs['total']} {what} (exact database values)"
+                + (f"; first {vs['listed']} listed in the supporting data." if vs["truncated"] else ".")
+                if vs["total"] else f"No {what.replace('match', 'matching')} were found in the database.")
+        findings = [head, *rows, *findings]
     return AgentSummary(summary=summary or "No inventory data found.", findings=findings[:10], recommendations=recs[:6])
 
 

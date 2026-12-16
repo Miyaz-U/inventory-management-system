@@ -53,10 +53,6 @@ class PeriodLimit(Period, Limit):
     pass
 
 
-class Query(BaseModel):
-    query: str = Field(min_length=1, max_length=60)
-
-
 class NoArgs(BaseModel):
     pass
 
@@ -107,12 +103,28 @@ def stock_by_category(db: Session, _: NoArgs) -> dict:
                            for c, u, v in rows]}
 
 
-def variant_stock(db: Session, a: Query) -> dict:
-    like = f"%{a.query}%"
-    rows = db.scalars(select(ProductVariant).join(Product).where(
-        or_(ProductVariant.sku.ilike(like), ProductVariant.barcode == a.query, Product.name.ilike(like),
-            Product.style_code.ilike(like))).order_by(Product.name, ProductVariant.sku).limit(30)).all()
-    return {"query": a.query, "variants": [_variant_row(v) for v in rows]}
+WILDCARDS = {"", "*", "%", "all", "any", "every", "everything"}
+
+
+class VariantQuery(BaseModel):
+    query: str | None = Field(None, max_length=60)
+    limit: int = Field(50, ge=1, le=100)
+
+
+def variant_stock(db: Session, a: VariantQuery) -> dict:
+    """Active variants, filtered exactly like the Stock page (GET /inventory); a wildcard lists them all."""
+    term = (a.query or "").strip().strip("*%").strip()
+    term = "" if term.lower() in WILDCARDS else term
+    cond = [ProductVariant.is_active.is_(True)]
+    if term:
+        like = f"%{term}%"
+        cond.append(or_(ProductVariant.sku.ilike(like), ProductVariant.barcode == term, Product.name.ilike(like),
+                        Product.style_code.ilike(like)))
+    total = db.scalar(select(func.count()).select_from(ProductVariant).join(Product).where(*cond))
+    rows = db.scalars(select(ProductVariant).join(Product).where(*cond)
+                      .order_by(Product.name, ProductVariant.id).limit(a.limit)).all()
+    return {"query": term or "*", "total": total, "listed": len(rows), "truncated": total > len(rows),
+            "variants": [_variant_row(v) for v in rows]}
 
 
 def recent_movements(db: Session, a: Period) -> dict:
@@ -206,7 +218,8 @@ INVENTORY_TOOLS = {t.name: t for t in (
     _t(stock_summary, NoArgs, "Stock value at cost, units, active/low/out-of-stock variant counts"),
     _t(low_stock_items, Limit, "Variants at or below reorder level (limit ≤ 50)"),
     _t(stock_by_category, NoArgs, "Units and stock value by category"),
-    _t(variant_stock, Query, "Stock for variants matching a product name, style code, SKU or barcode"),
+    _t(variant_stock, VariantQuery, "Active variants with SKU, product, colour, size, stock and reorder level; "
+       "query filters by product name, style code, SKU or barcode, and '*' or no query lists all"),
     _t(recent_movements, Period, "Stock movement counts and quantities by type over the last N days"),
     _t(dead_stock, PeriodLimit, "In-stock variants with no sales in the last N days, highest value first"),
 )}
