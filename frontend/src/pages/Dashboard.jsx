@@ -1,6 +1,7 @@
 import { AlertTriangle, IndianRupee, Package, Receipt, RefreshCw, ShoppingBag } from 'lucide-react'
 import { Area, AreaChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { Alert, Button, Card, EmptyState, PageHeader, Spinner, StatCard } from '../components/ui.jsx'
+import DashboardSkeleton from '../components/DashboardSkeleton.jsx'
+import { Alert, Button, Card, EmptyState, PageHeader, StatCard } from '../components/ui.jsx'
 import { formatCompactINR, formatDate, formatINR, formatNumber, toNumber } from '../lib/format.js'
 import { useChartColors } from '../lib/theme.jsx'
 import { useApi } from '../lib/useApi.js'
@@ -25,7 +26,7 @@ export default function Dashboard() {
       }
     />
   )
-  if (loading || (!data && !error)) return <>{header}<Spinner label="Loading the latest figures…" /></>
+  if (loading || (!data && !error)) return <>{header}<DashboardSkeleton /></>
   if (error) {
     return (
       <>

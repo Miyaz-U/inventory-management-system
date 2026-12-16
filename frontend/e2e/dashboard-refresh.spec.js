@@ -80,9 +80,12 @@ test('Refresh reloads added, changed and removed records from the database', asy
     await expect(refresh).toBeDisabled()
     await expect(refresh).toHaveText(/Refreshing…/)
     await expect(page.getByRole('status').filter({ hasText: 'Loading the latest figures…' })).toBeVisible()
+    await expect(page.getByTestId('dashboard-skeleton')).toBeVisible() // skeleton replaces the content
     await expect(page.getByTestId("stat-Today's sales")).toHaveCount(0) // old figures cleared
+    await expect(page.getByRole('table')).toHaveCount(0)
 
     await expect(page.getByTestId("stat-Today's sales")).toHaveText(inr(after.today.sales))
+    await expect(page.getByTestId('dashboard-skeleton')).toHaveCount(0)
     expect(dashboardRequests - initialRequests).toBe(1)
     await expect(page.getByText(`${after.today.bills} bills`, { exact: true })).toBeVisible()
     await expect(page.getByText(`${after.active_products} active products`, { exact: false })).toBeVisible()
@@ -108,5 +111,76 @@ test('Refresh reloads added, changed and removed records from the database', asy
     // undo the catalogue changes (the extra sale stays: sales are never deleted)
     await admin.patch(`/products/${top.product_id}`, productBody(topProduct, {}))
     await admin.patch(`/products/${other.id}`, productBody(otherProduct, {}))
+  }
+})
+
+// ---------------------------------------------------------------- skeleton: themes, motion, layout
+
+/** Sign in with a theme preference and open the Dashboard with its /dashboard request held back. */
+async function openHeld(page, preference) {
+  let release
+  const held = new Promise((r) => { release = r })
+  await page.route('**/api/v1/dashboard', async (route) => { await held; await route.continue() })
+  await page.goto('/login')
+  await page.evaluate((t) => { localStorage.setItem('trendz.theme', t); sessionStorage.clear() }, preference)
+  await page.goto('/login')
+  await page.getByLabel('Username').fill('admin')
+  await page.getByLabel('Password', { exact: true }).fill('admin12345')
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await expect(page.getByTestId('dashboard-skeleton')).toBeVisible()
+  return release
+}
+
+const skeletonLook = (page) => page.evaluate(() => {
+  const bone = document.querySelector('[data-testid="skeleton-stat"] span[aria-hidden]')
+  const card = document.querySelector('[data-testid="skeleton-stat"]')
+  return {
+    theme: document.documentElement.dataset.theme,
+    bone: getComputedStyle(bone).backgroundColor,
+    card: getComputedStyle(card).backgroundColor,
+    animation: getComputedStyle(bone).animationName,
+    overflow: document.documentElement.scrollWidth > innerWidth + 1,
+  }
+})
+
+test('the skeleton follows Light, Dark and System themes and respects reduced motion', async ({ page }) => {
+  const looks = {}
+  for (const [preference, scheme] of [['light', 'light'], ['dark', 'light'], ['system', 'dark'], ['system', 'light']]) {
+    await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'no-preference' })
+    const release = await openHeld(page, preference)
+    const look = await skeletonLook(page)
+    looks[`${preference}/${scheme}`] = look
+    expect(look.bone, `${preference}: placeholders stand out from the card`).not.toBe(look.card)
+    expect(look.animation).toBe('pulse')
+    expect(look.overflow).toBe(false)
+    release()
+    await expect(page.getByTestId('dashboard-skeleton')).toHaveCount(0)
+    await expect(page.getByTestId("stat-Today's sales")).toBeVisible()
+    await page.unrouteAll({ behavior: 'ignoreErrors' })
+  }
+  expect(looks['light/light'].theme).toBe('light')
+  expect(looks['dark/light'].theme).toBe('dark')
+  expect(looks['dark/light'].bone).not.toBe(looks['light/light'].bone)
+  expect(looks['system/dark']).toMatchObject({ theme: 'dark', bone: looks['dark/light'].bone })
+  expect(looks['system/light']).toMatchObject({ theme: 'light', bone: looks['light/light'].bone })
+
+  await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' })
+  const release = await openHeld(page, 'light')
+  expect((await skeletonLook(page)).animation).toBe('none')
+  release()
+})
+
+test('the skeleton keeps the phone layout @mobile', async ({ page }) => {
+  for (const preference of ['light', 'dark']) {
+    const release = await openHeld(page, preference)
+    const boxes = await page.getByTestId('skeleton-stat').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().toJSON()))
+    expect(boxes).toHaveLength(4)
+    expect(new Set(boxes.map((b) => Math.round(b.x))).size).toBe(1) // one column, as the real cards
+    expect((await skeletonLook(page)).overflow).toBe(false)
+    await expect(page.getByTestId('skeleton-row')).toHaveCount(5)
+    release()
+    await expect(page.getByTestId("stat-Today's sales")).toBeVisible()
+    await expect(page.getByTestId('dashboard-skeleton')).toHaveCount(0)
+    await page.unrouteAll({ behavior: 'ignoreErrors' })
   }
 })

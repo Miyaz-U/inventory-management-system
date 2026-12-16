@@ -54,6 +54,7 @@ const topProducts = () => within(screen.getByRole('table'))
 
 async function openWith(srv, body) {
   renderApp('/dashboard', { as: 'manager' })
+  expect(await screen.findByTestId('dashboard-skeleton')).toBeInTheDocument() // first load uses the skeleton too
   await srv.answer(200, body)
   expect(await screen.findByTestId("stat-Today's sales")).toHaveTextContent('₹1,000.00')
 }
@@ -70,6 +71,15 @@ describe('dashboard refresh', () => {
     expect(screen.queryByTestId("stat-Today's sales")).not.toBeInTheDocument()
     expect(screen.queryByText('Classic Crew T-Shirt')).not.toBeInTheDocument()
     expect(screen.getByRole('status')).toHaveTextContent('Loading the latest figures…')
+    // skeleton in the Dashboard's own layout: 4 stat cards, 2 charts, a 5-row table
+    const skeleton = screen.getByTestId('dashboard-skeleton')
+    expect(skeleton).toHaveAttribute('aria-busy', 'true')
+    expect(within(skeleton).getAllByTestId('skeleton-stat')).toHaveLength(4)
+    expect(within(skeleton).getByTestId('skeleton-chart')).toBeInTheDocument()
+    expect(within(skeleton).getByTestId('skeleton-pie')).toBeInTheDocument()
+    expect(within(skeleton).getAllByTestId('skeleton-row')).toHaveLength(5)
+    expect(skeleton).not.toHaveTextContent(/₹|bills|Classic Crew|Slim Fit/) // no old figures or records
+    expect(screen.queryByRole('table')).not.toBeInTheDocument()
     expect(refreshButton()).toBeDisabled()
     expect(refreshButton()).toHaveAttribute('aria-busy', 'true')
     expect(refreshButton()).toHaveTextContent('Refreshing…')
@@ -77,8 +87,13 @@ describe('dashboard refresh', () => {
     expect(srv.calls).toHaveLength(2)
     expect(srv.calls[1].cache).toBe('no-store')
 
+    // still pending: the skeleton stays
+    await new Promise((r) => setTimeout(r, 50))
+    expect(screen.getByTestId('dashboard-skeleton')).toBeInTheDocument()
     await srv.answer(200, AFTER)
     expect(await screen.findByTestId("stat-Today's sales")).toHaveTextContent('₹3,999.00')
+    expect(screen.queryByTestId('dashboard-skeleton')).not.toBeInTheDocument()
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
     expect(screen.getByText('5 bills')).toBeInTheDocument()
     const rows = topProducts()
     expect(rows.queryByText('Classic Crew T-Shirt')).not.toBeInTheDocument() // deleted
@@ -115,11 +130,13 @@ describe('dashboard refresh', () => {
     expect(screen.queryByTestId("stat-Today's sales")).not.toBeInTheDocument()
     expect(screen.queryByText('Classic Crew T-Shirt')).not.toBeInTheDocument()
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('dashboard-skeleton')).not.toBeInTheDocument()
     expect(refreshButton()).toBeEnabled()
     expect(refreshButton()).toHaveAttribute('aria-busy', 'false')
 
     await userEvent.click(screen.getByRole('button', { name: /Try again/ }))
     expect(srv.calls).toHaveLength(3)
+    expect(screen.getByTestId('dashboard-skeleton')).toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(refreshButton()).toBeDisabled()
     await srv.answer(200, AFTER)
