@@ -9,7 +9,7 @@
   --color-brand-700: #be123c;
   --color-brand-800: oklch(45.5% 0.188 13.697);
 
-  /* Form-control border: >= 3:1 against white / slate-50 in light (WCAG 1.4.11); dark keeps its previous border. */
+  /* Form-control border: >= 3:1 against adjacent backgrounds in both themes (WCAG 1.4.11). */
   --color-field: #7b8799;
 
   /* Fixed colours: identical in light and dark (never remapped by [data-theme]). */
@@ -60,7 +60,7 @@
   --color-slate-100: oklch(27.9% 0.041 260.031);
   --color-slate-200: oklch(37.2% 0.044 257.287);
   --color-slate-300: oklch(44.6% 0.043 257.281);
-  --color-field: var(--color-slate-300);
+  --color-field: #5c6b81;
   --color-slate-400: oklch(55.4% 0.046 257.417);
   --color-slate-500: oklch(70.4% 0.04 256.788);
   --color-slate-600: oklch(86.9% 0.022 252.894);
