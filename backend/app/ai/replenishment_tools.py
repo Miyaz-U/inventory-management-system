@@ -105,7 +105,8 @@ def demand_signals(db: Session, a: Pick) -> dict:
     snap = snapshot(db)
     items = []
     for r in _select(snap, a.query, a.limit):
-        tr, rate = r["trend"], r["rate"]
+        # `rate` is None for a variant with no forecast at any level (e.g. a new product with no sales history yet).
+        tr, rate = r["trend"], r["rate"] or {}
         items.append({
             "sku": r["sku"], "item": r["label"], "units_per_day": s(r["figures"]["r"]), "forecast_level":
             r["forecast_level"], "recent_rate": s((rate.get("recent") or {}).get("rate")),

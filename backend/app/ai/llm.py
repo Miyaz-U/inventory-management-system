@@ -50,7 +50,8 @@ def make_llm(s: Settings) -> tuple[BaseChatModel | None, str]:
         from langchain_ollama import ChatOllama
     except ImportError:
         return None, "The langchain-ollama package is not installed; using built-in analysis"
-    # format="json" asks Ollama for JSON output; no pull/validation happens here (models are never downloaded).
+    # format="json" is the default; structured() sends each schema as `format` per call (constrained output).
+    # No pull/validation happens here (models are never downloaded).
     return ChatOllama(model=s.llm_model.strip(), base_url=url, num_predict=s.llm_max_output_tokens,
                       temperature=0, format="json", validate_model_on_init=False), ""
 
@@ -103,14 +104,68 @@ def _json_block(text: str) -> str:
     return text[start:end + 1]
 
 
+def _field_hint(schema: type[BaseModel]) -> str:
+    """Short plain-text description of the expected fields.
+
+    Small local models given the raw JSON schema often answer with a copy of the schema (``{"properties": ...}``)
+    instead of an instance, which then fails validation with "Field required". A field list avoids that and also
+    keeps the prompt small (it counts against the per-question token budget).
+    """
+    js = schema.model_json_schema()
+    defs, required = js.get("$defs", {}), set(js.get("required", []))
+
+    def kind(p: dict) -> str:
+        if "$ref" in p:
+            sub = defs.get(p["$ref"].split("/")[-1], {})
+            return "object {" + ", ".join(f'"{k}"' for k in sub.get("properties", {})) + "}"
+        if "enum" in p:
+            return " | ".join(json.dumps(v) for v in p["enum"])
+        if "anyOf" in p:
+            return " or ".join(kind(x) for x in p["anyOf"])
+        if p.get("type") == "array":
+            return f"list of {kind(p.get('items', {}))}"
+        return p.get("type", "value")
+
+    return "\n".join(f'- "{name}": {kind(p)}' + (" (required)" if name in required else " (optional)")
+                     for name, p in js.get("properties", {}).items())
+
+
+def _unwrap(obj, schema: type[BaseModel]):
+    """Accept {"Route": {...}} / {"properties": {...}} wrappers some small models add; nothing else is relaxed."""
+    fields = set(schema.model_fields)
+    if isinstance(obj, dict) and len(obj) == 1 and not fields & set(obj):
+        (key, inner), = obj.items()
+        if isinstance(inner, dict) and key.lower() in {schema.__name__.lower(), "properties", "data", "output",
+                                                       "result", "response"}:
+            return inner
+    return obj
+
+
+def _is_ollama(llm: BaseChatModel) -> bool:
+    return type(llm).__name__ == "ChatOllama"
+
+
+def _invoke(llm: BaseChatModel, messages: list, schema: type[BaseModel]):
+    """Call the model. With Ollama, pass the JSON schema as `format` so decoding is constrained to the schema
+    (Ollama 0.5+). Older Ollama versions reject a schema `format`; then plain JSON mode is used instead."""
+    if not _is_ollama(llm):
+        return llm.invoke(messages)
+    try:
+        return llm.invoke(messages, format=schema.model_json_schema())
+    except Exception as e:  # noqa: BLE001 — only a rejected `format` is retried, anything else is re-raised
+        if "format" not in str(e).lower():
+            raise
+        return llm.invoke(messages, format="json")
+
+
 def structured[T: BaseModel](llm: BaseChatModel, budget: Budget, system: str, user: str, schema: type[T]) -> T:
     """Ask the model for a JSON object matching `schema`, within the budget. Raises LLMError."""
     budget.check()
     budget.calls += 1
-    prompt = (f"{system}\n\nReply with ONLY a JSON object (no prose) matching this JSON schema:\n"
-              f"{json.dumps(schema.model_json_schema(), separators=(',', ':'))}")
+    prompt = (f"{system}\n\nReply with ONLY one JSON object (no prose, not a schema) with these fields:\n"
+              f"{_field_hint(schema)}")
     messages = [SystemMessage(prompt), HumanMessage(user)]
-    future = _pool.submit(llm.invoke, messages)
+    future = _pool.submit(_invoke, llm, messages, schema)
     try:
         resp = future.result(timeout=max(0.1, budget.remaining_time()))
     except FutureTimeout:
@@ -124,6 +179,13 @@ def structured[T: BaseModel](llm: BaseChatModel, budget: Budget, system: str, us
     budget.input_tokens += int(usage.get("input_tokens") or (len(prompt) + len(user)) // 4)
     budget.output_tokens += int(usage.get("output_tokens") or len(text) // 4)
     try:
-        return schema.model_validate_json(_json_block(text))
+        obj = json.loads(_json_block(text))
+    except json.JSONDecodeError:
+        raise LLMError(f"Model output for {schema.__name__} was not valid JSON") from None
+    try:
+        return schema.model_validate(_unwrap(obj, schema))
     except ValidationError as e:
-        raise LLMError(f"Model output did not match {schema.__name__}: {e.errors()[0]['msg']}") from None
+        err = e.errors()[0]
+        where = ".".join(str(x) for x in err["loc"])
+        raise LLMError(f"Model output did not match {schema.__name__}: "
+                       f"{where + ': ' if where else ''}{err['msg']}") from None
