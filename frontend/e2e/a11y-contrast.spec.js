@@ -102,6 +102,8 @@ function measure() {
 }
 
 async function check(page, name, { minControls = 0, pie = false } = {}) {
+  // Measure the loaded page, not its skeleton: page headings are already visible while content is loading.
+  await expect(page.locator('[aria-busy="true"]'), `${name}: still loading`).toHaveCount(0)
   // Measure only once CSS transitions have settled (e.g. a button fading in from its disabled opacity).
   await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== 'running'))
   const r = await page.evaluate(measure)
