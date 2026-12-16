@@ -89,7 +89,12 @@ def low_stock_items(db: Session, a: Limit) -> dict:
         ProductVariant.is_active.is_(True), Product.is_active.is_(True),
         ProductVariant.stock_qty <= ProductVariant.reorder_level)
         .order_by(ProductVariant.stock_qty, Product.name).limit(a.limit)).all()
-    return {"items": [_variant_row(v) for v in rows], "total_low": queries.low_stock_count(db)}
+    # `_skus`: every variant at or below its reorder level (the configured threshold) — used to check what the
+    # agents and the model claim is low stock; not shown in the assistant's data tables.
+    all_low = db.scalars(select(ProductVariant.sku).join(Product).where(
+        ProductVariant.is_active.is_(True), Product.is_active.is_(True),
+        ProductVariant.stock_qty <= ProductVariant.reorder_level)).all()
+    return {"items": [_variant_row(v) for v in rows], "total_low": queries.low_stock_count(db), "_skus": list(all_low)}
 
 
 def stock_by_category(db: Session, _: NoArgs) -> dict:
@@ -120,12 +125,13 @@ def recent_movements(db: Session, a: Period) -> dict:
 def dead_stock(db: Session, a: PeriodLimit) -> dict:
     since = day_start_utc(_range(a.days)[0])
     sold = select(SaleItem.variant_id).join(Sale).where(Sale.created_at >= since)
-    rows = db.scalars(select(ProductVariant).join(Product).where(
-        ProductVariant.is_active.is_(True), ProductVariant.stock_qty > 0, ProductVariant.id.not_in(sold))
-        .order_by((ProductVariant.stock_qty * ProductVariant.avg_cost).desc()).limit(a.limit)).all()
+    cond = (ProductVariant.is_active.is_(True), ProductVariant.stock_qty > 0, ProductVariant.id.not_in(sold))
+    rows = db.scalars(select(ProductVariant).join(Product).where(*cond)
+                      .order_by((ProductVariant.stock_qty * ProductVariant.avg_cost).desc()).limit(a.limit)).all()
+    all_skus = db.scalars(select(ProductVariant.sku).where(*cond)).all()
     value = sum((Decimal(v.stock_qty) * Decimal(v.avg_cost) for v in rows), ZERO)
     return {"days": a.days, "items": [_variant_row(v) | {"value": s(money(Decimal(v.stock_qty) * Decimal(v.avg_cost)))}
-                                      for v in rows], "listed_value": s(money(value))}
+                                      for v in rows], "listed_value": s(money(value)), "_skus": list(all_skus)}
 
 
 # ---------------------------------------------------------------- sales tools

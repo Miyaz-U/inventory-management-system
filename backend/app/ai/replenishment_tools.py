@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.models import ReplenishmentPlan, ReplenishmentRecommendation, utcnow
+from app.models import ProductVariant, ReplenishmentPlan, ReplenishmentRecommendation, utcnow
 from app.services import replenishment as rp
 from app.services.queries import local_date
 
@@ -114,9 +114,15 @@ def demand_signals(db: Session, a: Pick) -> dict:
             "trend_raw": s(tr.get("t_raw")),
             "trend_note": tr.get("note"), "falling_demand": r["indicators"]["falling_demand"]["flag"],
             "seasonal": r["seasonal"].get("status"), "spike_days": len(r["spike_evidence"]),
-            "today_sold": s(r["figures"]["today_sold"]), "support": r["support"]["level"]})
+            "today_sold": s(r["figures"]["today_sold"]), "support": r["support"]["level"],
+            # Explicit, so a missing rate is never read as zero demand or as a falling trend.
+            "forecast_status": "forecast" if r["has_forecast"] else "insufficient sales history (no rate; not zero)"})
+    res = snap["results"].values()
     return _header(snap) | {"variants": items, "falling_demand_total": sum(
-        1 for r in snap["results"].values() if r["indicators"]["falling_demand"]["flag"])}
+        1 for r in res if r["indicators"]["falling_demand"]["flag"]),
+        "insufficient_history_total": sum(1 for r in res if not r["has_forecast"]),
+        "_falling_skus": [r["sku"] for r in res if r["indicators"]["falling_demand"]["flag"]],
+        "_no_history_skus": [r["sku"] for r in res if not r["has_forecast"]]}
 
 
 # ---------------------------------------------------------------- Inventory Intelligence
@@ -193,13 +199,30 @@ def replenishment_recommendations(db: Session, a: PickPriority) -> dict:
     units = sum((r["figures"]["recommended_qty"] for r in all_recs), Decimal(0))
     value = sum((r["figures"]["recommended_qty"] * Decimal(_supplier(r)["unit_price"])
                  for r in all_recs if _supplier(r)), Decimal(0))
+    # Variants at or below their reorder level for which the calculation recommends no order, and why — so a
+    # low-stock flag (a configured threshold) and "no order" (the forecast) are explained, not contradictory.
+    levels = dict(db.execute(select(ProductVariant.id, ProductVariant.reorder_level).where(
+        ProductVariant.id.in_(list(snap["results"])))).all())
+    low_no_order = [
+        {"sku": r["sku"], "item": r["label"], "on_hand": s(r["figures"]["on_hand"]),
+         "reorder_level": s(Decimal(levels[vid]).normalize()), "incoming": s(r["figures"]["incoming"]),
+         "reason": ("insufficient sales history: no forecast, so no quantity is calculated" if not r["has_forecast"]
+                    else "forecast demand over lead time + review + safety days is covered by stock and incoming")}
+        for vid, r in sorted(snap["results"].items(), key=lambda x: x[1]["sku"])
+        if r["figures"]["recommended_qty"] <= 0 and vid in levels and r["figures"]["on_hand"] <= levels[vid]]
+    quantities = {s(r["figures"]["recommended_qty"]) for r in all_recs} | {s(units)} | {
+        s(sup["moq"]["adjusted_qty"]) for r in all_recs if (sup := _supplier(r)) and sup.get("moq")}
     return _header(snap) | {
         "settings": {"review_days": cfg.review_days, "safety_days": cfg.safety_days,
                      "lookahead_days": cfg.lookahead_days, "default_lead_time_days": cfg.default_lead_time_days},
         "total_recommendations": len(all_recs), "by_priority": by_priority, "total_units": s(units),
         "estimated_value": s(value), "variants_analysed": len(snap["results"]),
         "no_forecast": sum(1 for r in snap["results"].values() if not r["has_forecast"]),
-        "recommendations": items}
+        "recommendations": items,
+        "low_stock_not_recommended": low_no_order[:10], "low_stock_not_recommended_total": len(low_no_order),
+        # Complete sets for checking model text (not shown as tables): what is recommended, and the only order
+        # quantities that may be stated.
+        "_recommended_skus": sorted(r["sku"] for r in all_recs), "_order_quantities": sorted(quantities)}
 
 
 def supplier_options(db: Session, a: Sku) -> dict:

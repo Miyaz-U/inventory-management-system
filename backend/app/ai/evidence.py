@@ -1,0 +1,174 @@
+"""Authoritative evidence for the assistant's answers.
+
+The backend calculations (stock queries, low-stock threshold, dead stock, the replenishment calculation) are the
+source of truth. Text written by a model is checked against them before it is shown:
+
+* order quantities may only be quantities the replenishment calculation produced;
+* a SKU or product may only be called low stock / dead stock / falling demand / to be ordered if the
+  corresponding calculation says so;
+* when the calculation recommends nothing, no order may be advised.
+
+A text that fails is replaced by the built-in (deterministic) explanation. Nothing here calls a model.
+"""
+
+import re
+from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
+
+SKU_RE = re.compile(r"\b(?=[A-Z0-9-]*[A-Z])[A-Z0-9]{2,}(?:-[A-Z0-9]+)+\b")  # needs a letter: not a date
+_NUM = r"\d[\d,]*(?:\.\d+)?"
+ORDER_RE = re.compile(r"\b(?:re-?order(?:ing)?|order(?:ing)?|re-?stock(?:ing)?|buy(?:ing)?|purchas(?:e|ing)|"
+                      r"replenish(?:ing)?|top[- ]up)\b", re.I)
+NOT_ORDER_RE = re.compile(r"\bpurchase orders?\b|\border[- ]by\b|\breorder (?:levels?|at|points?|thresholds?)\b|"
+                          r"\border value\b|\brecommended orders?\b", re.I)
+NEGATION_RE = re.compile(r"\b(?:no|not|don'?t|do not|never|skip|avoid|without|nothing|none|cannot|can't)\b", re.I)
+QTY_RE = re.compile(rf"({_NUM})\s*(?:(?:more\s+|additional\s+|extra\s+)?(?:units?|pcs|pieces|nos)\b|[×x](?=\s))", re.I)
+# "order 10 of …", "restock about 10" — a number right after the order word (not days, weeks or a percentage)
+QTY_AFTER_ORDER_RE = re.compile(
+    rf"{ORDER_RE.pattern}\s+(?:(?:about|around|roughly|another|an?\s+extra|at\s+least)\s+)?({_NUM})\b"
+    r"(?!\s*(?:days?|weeks?|months?|%|per\s?cent))", re.I)
+STOCK_CONTEXT_RE = re.compile(r"^\s*(?:units?|pcs|pieces)?\s*(?:on hand|in stock|left|incoming|sold|a day|per day|"
+                              r"remaining|available)", re.I)
+CLAIMS = {
+    "low": re.compile(r"\blow[- ]stock\b|\blow on stock\b|\brunning low\b|\bbelow (?:its |the )?reorder\b|"
+                      r"\bat or below (?:its |the )?reorder\b|\bshort(?:age)? of stock\b", re.I),
+    "dead": re.compile(r"\bdead[- ]stock\b|\bno sales in\b|\bnot sold in\b", re.I),
+    "falling": re.compile(r"\b(?:falling|declining|decreasing|dropping)\b", re.I),
+}
+NAMES = {"low": "low stock (at or below the reorder level)", "dead": "dead stock", "falling": "falling demand",
+         "order": "recommended for ordering"}
+
+
+def _norm(n: str) -> str | None:
+    try:
+        return format(Decimal(n.replace(",", "")).normalize(), "f")
+    except InvalidOperation:
+        return None
+
+
+def _sentences(text: str) -> list[str]:
+    return [p for p in re.split(r"(?<=[.!?;])\s+|\n+", text) if p.strip()]
+
+
+@dataclass
+class Evidence:
+    """Complete sets from the calculations; `None` means that calculation was not part of this answer."""
+    low: set[str] | None = None
+    dead: set[str] | None = None
+    falling: set[str] | None = None
+    no_history: set[str] | None = None
+    order: set[str] | None = None  # SKUs the replenishment calculation recommends ordering
+    quantities: set[str] | None = None  # the only order quantities that may be stated
+    total_recommendations: int | None = None
+    names: dict[str, set[str]] = field(default_factory=dict)  # product / item name (lower case) -> SKUs
+
+    @classmethod
+    def from_data(cls, *datas: dict) -> "Evidence":
+        ev = cls()
+        for data in datas:
+            if (low := data.get("low_stock_items")) is not None:
+                ev.low = set(low.get("_skus", []))
+            if (dead := data.get("dead_stock")) is not None:
+                ev.dead = set(dead.get("_skus", []))
+            if (ds := data.get("demand_signals")) is not None:
+                ev.falling, ev.no_history = set(ds.get("_falling_skus", [])), set(ds.get("_no_history_skus", []))
+            if (rr := data.get("replenishment_recommendations")) is not None:
+                ev.order = set(rr.get("_recommended_skus", []))
+                ev.quantities = {q for x in rr.get("_order_quantities", []) if (q := _norm(x))}
+                ev.total_recommendations = rr.get("total_recommendations")
+            for rows in _rows(data):
+                for row in rows:
+                    if isinstance(row, dict) and row.get("sku"):
+                        for key in ("product", "item", "name"):
+                            if isinstance(row.get(key), str) and len(row[key]) >= 4:
+                                ev.names.setdefault(row[key].lower(), set()).add(row["sku"])
+        return ev
+
+    def known(self, kind: str) -> set[str] | None:
+        return {"low": self.low, "dead": self.dead, "falling": self.falling, "order": self.order}[kind]
+
+    def check(self, *texts: str) -> list[str]:
+        """Problems with claims in the texts (empty list = consistent with the calculations)."""
+        problems: list[str] = []
+        for text in texts:
+            for sent in _sentences(text or ""):
+                problems += self._check_sentence(sent)
+        return list(dict.fromkeys(problems))
+
+    def _mentioned(self, sent: str) -> list[tuple[str, set[str]]]:
+        out = [(sku, {sku}) for sku in SKU_RE.findall(sent)]
+        low = sent.lower()
+        out += [(name, skus) for name, skus in self.names.items() if name in low]
+        return out
+
+    def _check_sentence(self, sent: str) -> list[str]:
+        problems = []
+        mentioned = self._mentioned(sent)
+        negated = bool(NEGATION_RE.search(sent))
+        for kind, rx in CLAIMS.items():
+            known = self.known(kind)
+            if known is None or negated or not rx.search(sent):
+                continue
+            for label, skus in mentioned:
+                if not skus & known:
+                    problems.append(f"'{label}' is described as {NAMES[kind]}, but the calculation does not say so")
+        order_claim = bool(ORDER_RE.search(NOT_ORDER_RE.sub(" ", sent))) and not negated
+        if order_claim:
+            if self.order is not None:
+                for label, skus in mentioned:
+                    if not skus & self.order:
+                        problems.append(f"'{label}' is advised for ordering, but the replenishment calculation "
+                                        "recommends no order for it")
+            found = [m.group(1) for m in QTY_RE.finditer(sent)
+                     if not STOCK_CONTEXT_RE.match(sent[m.end():])]  # "25 units on hand" is a stock figure
+            found += [m.group(1) for m in QTY_AFTER_ORDER_RE.finditer(sent)]
+            for raw in dict.fromkeys(found):
+                q = _norm(raw)
+                if q is None or not self.quantities or q not in self.quantities:
+                    problems.append(f"order quantity {raw} is not a quantity from the replenishment calculation")
+            if self.total_recommendations == 0:
+                problems.append("advises ordering, but the replenishment calculation currently recommends no orders")
+        return problems
+
+
+def _rows(data: dict):
+    for tool in data.values():
+        if isinstance(tool, dict):
+            for v in tool.values():
+                if isinstance(v, list):
+                    yield v
+
+
+def public(data):
+    """Tool data without the internal evidence sets (keys starting with '_'), e.g. for a model prompt."""
+    if isinstance(data, dict):
+        return {k: public(v) for k, v in data.items() if not str(k).startswith("_")}
+    if isinstance(data, list):
+        return [public(v) for v in data]
+    return data
+
+
+def dedupe(items: list[str]) -> list[str]:
+    """Drop repeated findings (same words, ignoring case, spacing and the final full stop)."""
+    seen, out = set(), []
+    for x in items:
+        key = re.sub(r"\s+", " ", x).strip().rstrip(".").lower()
+        if key and key not in seen:
+            seen.add(key)
+            out.append(x)
+    return out
+
+
+def calculation_statement(rr: dict | None) -> str | None:
+    """The replenishment calculation's result in one sentence (always shown on replenishment answers)."""
+    if rr is None:
+        return None
+    no_fc = rr.get("no_forecast", 0)
+    history = (f" {no_fc} of them have too little sales history for a forecast, so no quantity is calculated "
+               "for those (missing history is not treated as zero demand).") if no_fc else ""
+    if not rr.get("total_recommendations"):
+        return ("Calculated result: the replenishment calculation currently recommends no orders "
+                f"(0 of {rr.get('variants_analysed', 0)} variants analysed on {rr.get('as_of_date')}).{history}")
+    return (f"Calculated result: the replenishment calculation recommends ordering {rr['total_units']} units across "
+            f"{rr['total_recommendations']} of {rr.get('variants_analysed', 0)} variants (as of "
+            f"{rr.get('as_of_date')}).{history}")

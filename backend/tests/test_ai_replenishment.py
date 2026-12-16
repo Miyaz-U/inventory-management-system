@@ -144,7 +144,12 @@ def test_four_agent_workflow_order_state_and_record(client, manager_h, demo):
     a = d["answer"]
     assert [r["agent"] for r in a["agent_results"]] == ["inventory", "replenishment", "sales"]
     assert "Stock Replenishment Agent used the Sales and Inventory results" in a["reasoning_summary"]
-    assert a["answer"].split(" ")[1:4] == ["of", "73", "variants"]  # the replenishment summary leads
+    # The calculation's own result leads, then the replenishment agent's summary.
+    rr = next(r for r in a["agent_results"] if r["agent"] == "replenishment")["data"]["replenishment_recommendations"]
+    assert a["answer"].startswith(f"Calculated result: the replenishment calculation recommends ordering "
+                                  f"{rr['total_units']} units across {rr['total_recommendations']} of 73 variants")
+    repl_summary = next(r for r in a["agent_results"] if r["agent"] == "replenishment")["summary"]
+    assert repl_summary.split(" ")[1:4] == ["of", "73", "variants"] and repl_summary in a["answer"]
     run = demo.get(AIRun, d["id"])
     assert run.agents == ["inventory", "sales", "replenishment"] and run.status == "ok"
     assert any(t.get("tool") == "replenishment_recommendations" for t in run.trace)
