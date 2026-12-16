@@ -53,7 +53,7 @@ const inputCls =
 export function Input({ label, error, hint, className, trailing, ...props }) {
   const id = useId()
   const input = (
-    <input id={id} className={cx(inputCls, error && 'ring-red-400', trailing && 'pr-10', className)} aria-invalid={!!error} {...props} />
+    <input id={id} className={cx(inputCls, error && 'ring-red-600', trailing && 'pr-10', className)} aria-invalid={!!error} {...props} />
   )
   return (
     <Field label={label} error={error} hint={hint} id={id}>

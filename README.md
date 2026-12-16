@@ -27,6 +27,7 @@ purchases and purchase orders, customers, returns/exchanges, reports, stock repl
 | Customers | Profiles, phone lookup and quick-add at the till, purchase history |
 | Reports | Daily sales (refunds, payment mix, top products), inventory valuation, low stock — all with CSV download |
 | AI assistant | Four agents (see below); answers show the agents used, key figures, findings, advice-only recommendations and the supporting data; usage limits and a run history |
+| Themes | Light, Dark and System (default) themes, saved per browser; see [Themes and accessibility](#themes-and-accessibility) |
 | Administration | Users and roles (admin, manager, cashier), store settings (GST slabs, discount limit, return window, invoice prefix, UPI ID, store state), audit log |
 
 **Roles:** *admin* — everything; *manager* — everything except users and store settings;
@@ -45,6 +46,30 @@ replenishment or AI). Purchase-order approval and replenishment are for managers
 All four agents are **read-only**: they cannot change stock, prices, sales, payments or purchase orders,
 and cannot approve anything. Every quantity comes from deterministic backend calculations; the agents
 only explain them.
+
+## Themes and accessibility
+
+The app has **Light**, **Dark** and **System** themes. **System is the default**: it follows the
+device's light/dark setting and switches live when that setting changes. An explicit Light or Dark
+choice overrides it.
+
+* **Where to switch:** the Theme switch (three buttons: Light, System, Dark) is in the sidebar footer
+  on desktop, in the top bar and the slide-out menu on phones, and in the top-right corner of the
+  sign-in page. It works with the mouse, touch and keyboard (arrow keys), and changes the theme at
+  once, without reloading the page.
+* **Saved per browser:** the choice is stored in the browser's `localStorage` under the key
+  `trendz.theme` (`light`, `dark` or `system`), so it survives refreshes and restarts and is shared by
+  open tabs. Nothing is saved on the server; another browser or computer has its own choice.
+* **No flash of the wrong theme:** a small script in `frontend\index.html` applies the saved theme
+  before the page is first drawn.
+* **Always light where it must be:** printed or on-screen invoices, barcode label sheets and the POS
+  UPI QR code stay black on white in both themes, so they print and scan reliably. Printing from any
+  page always uses light colours.
+* **Contrast:** both themes target WCAG 2.1 AA — 4.5:1 for normal text, 3:1 for large text, and 3:1
+  for form-control borders and the payment-mix chart colours. Disabled controls are deliberately
+  faded, as the standard allows. Keyboard focus shows a rose outline or ring in both themes. The
+  end-to-end suite checks this on every main page in both themes
+  (`frontend\e2e\a11y-contrast.spec.js`).
 
 ## Zero-cost AI
 
@@ -293,3 +318,9 @@ and festival factors), not a statistical or machine-learning model. Its limits:
 **AI:** the agents' explanations are checked so they cannot invent numbers, but the check cannot catch a
 wrong statement that reuses a correct figure. With Ollama, long explanations on large stores may hit
 the per-question token limit; the built-in explanation is then shown.
+
+**Themes:** contrast and layout were checked automatically in Chromium only (desktop and an emulated
+Pixel 7 phone); Firefox, Safari and real phones and tablets have not been tried. The browser's own
+controls (date pickers, open select menus, scroll bars) use the browser's light/dark styling, which
+the app does not control. The contrast tests measure computed colours, so they cannot
+judge colour-blind distinguishability or the readability of anti-aliased text.

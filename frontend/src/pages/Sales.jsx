@@ -151,7 +151,7 @@ function ReturnDialog({ sale, mode, onClose, onDone }) {
                 placeholder="0"
                 value={qtys[it.id] ?? ''}
                 onChange={(e) => setQtys({ ...qtys, [it.id]: e.target.value.replace(/[^0-9.]/g, '') })}
-                className={`w-16 rounded-md border-0 py-1 text-center ring-1 ${errors[it.id] ? 'ring-red-400' : 'ring-field'}`}
+                className={`w-16 rounded-md border-0 py-1 text-center ring-1 ${errors[it.id] ? 'ring-red-600' : 'ring-field'}`}
               />
             </div>
           ))}
