@@ -172,10 +172,9 @@ def test_mixed_variants_model_cannot_add_equal_or_above(client, manager_h, tees,
     """The reported case: the model recommends reordering the variant at exactly its reorder level."""
     model_inventory_run(use_llm, [f"Reorder {EQUAL}", f"Reorder {ABOVE}", f"Reorder {BELOW}"])
     a = ask(client, manager_h, STRICT_Q).json()["answer"]
-    # The model's summary recommended reordering EQUAL/ABOVE, so it is rejected and the built-in text is shown.
-    assert a["mode"] == "fallback"
-    assert any(f"'{EQUAL}' is advised for reordering, but it is not strictly below its reorder level" in x
-               for x in a["limitations"])
+    # The model's recommendations are discarded (inventory advice is built from the records), so they cannot
+    # reach the answer and do not force a fallback of the model's otherwise valid explanation.
+    assert a["mode"] == "llm", a["limitations"]
     inv = inventory_of(a)
     assert [i["sku"] for i in inv["data"]["low_stock_items"]["items"]] == [BELOW]
     recs = all_recs(a)
@@ -198,10 +197,7 @@ def test_no_qualifying_variants_means_no_recommendations(client, manager_h, use_
         if model:
             model_inventory_run(use_llm, [f"Reorder {EQUAL}", f"Restock {ABOVE} soon"])
         a = ask(client, manager_h, STRICT_Q).json()["answer"]
-        assert a["mode"] == ("fallback" if model else "deterministic")
-        if model:
-            # Rejected either by the figure check (no tool returned these SKUs) or the reorder-threshold check.
-            assert any("inventory agent summary" in x for x in a["limitations"]), a["limitations"]
+        assert a["mode"] == ("llm" if model else "deterministic"), a["limitations"]
         assert "No product variants are strictly below their reorder level." in a["findings"]
         assert all_recs(a) == []
         assert inventory_of(a)["data"]["low_stock_items"]["total_low"] == 0
@@ -222,3 +218,17 @@ def test_reorder_advice_is_checked_against_the_threshold_set(sku, ok):
     problems = ev.check(f"Reorder {sku}.")
     assert problems == ([] if ok else [f"'{sku}' is advised for reordering, but it is not strictly below its "
                                        "reorder level"])
+
+
+def test_model_findings_advising_equal_or_above_still_fall_back(client, manager_h, tees, use_llm):
+    """Shown model text (summary/findings) that advises reordering a variant not below its level is rejected."""
+    use_llm([{"agents": ["inventory"], "reason": "reorder threshold"},
+             {"calls": [{"name": "low_stock_items", "args": {"limit": 10}}]},
+             {"summary": f"Reorder {EQUAL} now.", "findings": [f"Restock {ABOVE}."], "recommendations": []},
+             {"answer": "Only the listed variants are strictly below their reorder level.", "reasoning_summary": "x"}])
+    a = ask(client, manager_h, STRICT_Q).json()["answer"]
+    assert a["mode"] == "fallback"
+    assert any(f"'{EQUAL}' is advised for reordering, but it is not strictly below its reorder level" in x
+               for x in a["limitations"])
+    shown = " ".join([a["answer"], *a["findings"], *all_recs(a), *(r["summary"] for r in a["agent_results"])])
+    assert EQUAL not in shown and ABOVE not in shown

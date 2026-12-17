@@ -231,3 +231,99 @@ def calculation_statement(rr: dict | None) -> str | None:
     return (f"Calculated result: the replenishment calculation recommends ordering {rr['total_units']} units across "
             f"{rr['total_recommendations']} of {rr.get('variants_analysed', 0)} variants (as of "
             f"{rr.get('as_of_date')}).{history}")
+
+
+# ---------------------------------------------------------------- figures in model text
+# Every number a model states must be a figure the tools returned (or the question / verified results contain).
+# What is NOT a figure claim: digits inside identifiers (SKU "TSH100-BLA-S", style code "TSH100") and list
+# numbering ("1. …"). Dates are checked as whole dates, not as loose day/month numbers. Everything else —
+# quantities, prices, percentages, totals — must match a value in the evidence exactly (after removing grouping
+# commas and trailing zeros). Rounded, converted ("5.1 lakh") or calculated values are rejected.
+FIGURE_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
+_MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+           "november", "december")
+_MONTH_NO = {m: i for i, m in enumerate(_MONTHS, 1)} | {m[:3]: i for i, m in enumerate(_MONTHS, 1)} | {"sept": 9}
+_MON = r"(" + "|".join(sorted(_MONTH_NO, key=len, reverse=True)) + r")\.?"
+ISO_DATE_RE = re.compile(r"\b(\d{4})-(\d{1,2})-(\d{1,2})"
+                         r"(?:[T ]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?")
+DMY_RE = re.compile(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b")
+D_MON_RE = re.compile(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+{_MON}\b(?:,?\s+(\d{{4}})\b)?", re.I)
+MON_D_RE = re.compile(rf"\b{_MON}\s+(\d{{1,2}})(?:st|nd|rd|th)?\b(?:,?\s+(\d{{4}})\b)?", re.I)
+# Identifiers: SKUs, or a word of 2+ letters followed by digits ("TSH100", "JNS32W"); not "Rs450"/"INR450".
+IDENT_RE = re.compile(rf"{SKU_RE.pattern}|\b(?!(?:rs|inr)\d)[A-Za-z]{{2,}}\d[A-Za-z0-9]*(?:-[A-Za-z0-9]+)*\b", re.I)
+LIST_MARK_RE = re.compile(r"(?m)^\s*(?:\(?\d{1,2}[.)]|#\d{1,2}[.:]?|step\s+\d{1,2}[.:])\s+", re.I)
+
+
+def _date_key(y, m, d) -> str | None:
+    m, d = int(m), int(d)
+    if not (1 <= m <= 12 and 1 <= d <= 31):
+        return None
+    return f"{int(y):04d}-{m:02d}-{d:02d}" if y else f"{m:02d}-{d:02d}"
+
+
+def figures(text: str) -> tuple[set[str], set[str]]:
+    """(numbers, dates) stated in a text. Dates are 'YYYY-MM-DD' or, without a year, 'MM-DD'."""
+    dates: set[str] = set()
+
+    def grab(key: str | None, m: re.Match) -> str:
+        if key is None:
+            return m.group(0)  # not a real date: leave the digits to be checked as numbers
+        dates.add(key)
+        return " "
+
+    text = ISO_DATE_RE.sub(lambda m: grab(_date_key(*m.groups()[:3]), m), text or "")
+    text = DMY_RE.sub(lambda m: grab(_date_key(m[3], m[2], m[1]), m), text)
+    text = D_MON_RE.sub(lambda m: grab(_date_key(m[3], _MONTH_NO[m[2].lower()], m[1]), m), text)
+    text = MON_D_RE.sub(lambda m: grab(_date_key(m[3], _MONTH_NO[m[1].lower()], m[2]), m), text)
+    text = IDENT_RE.sub(" ", text)
+    text = LIST_MARK_RE.sub(" ", text)
+    return {n for x in FIGURE_RE.findall(text) if (n := _norm(x)) is not None}, dates
+
+
+def evidence_figures(*sources) -> tuple[set[str], set[str]]:
+    """Numbers and dates the evidence contains: numeric values, plus figures in its text (names, notes)."""
+    nums: set[str] = set()
+    dates: set[str] = set()
+
+    def walk(v) -> None:
+        if v is None or isinstance(v, bool):
+            return
+        if isinstance(v, (int, float, Decimal)):
+            if (n := _norm(str(v))) is not None:
+                nums.add(n)
+        elif isinstance(v, str):
+            if FIGURE_RE.fullmatch(v.strip()) and (n := _norm(v.strip())) is not None:
+                nums.add(n)
+            else:
+                a, b = figures(v)
+                nums.update(a)
+                dates.update(b)
+        elif isinstance(v, dict):
+            for k, x in v.items():
+                walk(k)
+                walk(x)
+        elif isinstance(v, (list, tuple, set)):
+            for x in v:
+                walk(x)
+        else:
+            walk(str(v))
+
+    for src in sources:
+        walk(src)
+    # A full date also supports the same date without its year, and its year on its own ("in 2026").
+    for d in [d for d in dates if len(d) == 10]:
+        dates.add(d[5:])
+        nums.add(str(int(d[:4])))
+    return nums, dates
+
+
+def unsupported(texts, *sources) -> list[str]:
+    """Figures in model texts that the evidence does not contain (empty list = every figure is supported)."""
+    allowed_nums, allowed_dates = evidence_figures(*sources)
+    used_nums, used_dates = set(), set()
+    for t in texts:
+        a, b = figures(t)
+        used_nums |= a
+        used_dates |= b
+    bad_dates = {d for d in used_dates if d not in allowed_dates}
+    return sorted(used_nums - allowed_nums) + sorted(bad_dates)

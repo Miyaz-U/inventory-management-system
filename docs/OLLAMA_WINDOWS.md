@@ -110,3 +110,11 @@ Agent.
   model stays loaded. Long replenishment explanations on a large store may exceed the per-question
   token limit (`AI_MAX_RUN_TOKENS`, default 6000); the built-in explanation is then shown. Usage limits
   (`AI_DAILY_REQUEST_LIMIT`, `AI_DAILY_TOKEN_LIMIT`, …) still apply.
+* `used figures that are not in the calculation (…)` / `not in the results (…)`: the model wrote a number
+  or date that the store data does not contain, so its text was replaced by the built-in explanation
+  (this is the safety check working). The rejected model text is saved in the run's trace as `rejected`;
+  to see it, run this in the `backend` folder:
+
+  ```bat
+  uv run python -c "import json,sqlite3; r=sqlite3.connect('retail.db').execute('select trace from ai_runs order by id desc limit 1').fetchone(); [print(t['step'], '->', t['rejected']) for t in json.loads(r[0]) if t.get('rejected')]"
+  ```

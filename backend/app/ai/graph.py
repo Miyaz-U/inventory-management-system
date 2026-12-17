@@ -21,9 +21,19 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 
 from app.ai import tools as T
-from app.ai.evidence import NOT_ORDER_RE, ORDER_RE, SKU_RE, Evidence, calculation_statement, dedupe, public
+from app.ai.evidence import (
+    NOT_ORDER_RE,
+    ORDER_RE,
+    SKU_RE,
+    Evidence,
+    calculation_statement,
+    dedupe,
+    public,
+    unsupported,
+)
 from app.ai.llm import LLMError, structured
 from app.ai.schemas import AgentResult, AgentSummary, FinalAnswer, Route, ToolPlan
+from app.services.queries import today_local
 
 NODE = {"inventory": "inventory_agent", "sales": "sales_agent", "replenishment": "replenishment_agent"}
 SPECIALISTS = ("inventory", "sales")
@@ -36,13 +46,20 @@ SUPERVISOR_PROMPT = (
     "demand forecasts, festivals and suppliers; it always works with both 'inventory' and 'sales'."
 )
 EVIDENCE_RULES = (
-    " Rules: use ONLY figures present in the data; never invent numbers. Never state an order or restock quantity "
+    " Rules for numbers: copy every number exactly as it appears in the data (stock, reorder level, price, value, "
+    "percentage, date, count); never estimate, round, convert (no lakh/thousand), add up, subtract, average or "
+    "work out percentages; if a number is not in the data, describe it in words or leave it out. Copy SKUs and "
+    "product names exactly. Do not number your sentences or list items. Plain sentences without numbers are fine. "
+    "Keep it short: a summary of at most 3 sentences and at most 5 findings."
+    " Never state an order or restock quantity "
     "unless it is a recommended_qty from replenishment_recommendations; if total_recommendations is 0, say that the "
     "replenishment calculation recommends no orders. Only call an item low stock if it is in low_stock_items, dead "
     "stock if it is in dead_stock, falling demand if falling_demand is true. A null or missing value (e.g. no "
     "units_per_day because of insufficient sales history) means unknown: never treat it as zero demand or as a "
     "falling trend. Label general suggestions as advice. Amounts are in INR."
 )
+INVENTORY_RECS_NOTE = (" Leave recommendations as an empty list: they are generated from the stock records by the "
+                       "backend.")
 AGENT_PROMPTS = {
     "inventory": "You are the Inventory Intelligence Agent. You analyse stock using read-only tools only.",
     "sales": "You are the Sales Intelligence Agent. You analyse sales using read-only tools only.",
@@ -407,24 +424,14 @@ def key_figures(agent: str, data: dict) -> dict[str, str]:
     return {}
 
 
-NUMBER_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
-
-
-def _numbers(text: str) -> set[str]:
-    out = set()
-    for n in NUMBER_RE.findall(text):
-        try:
-            out.add(format(Decimal(n.replace(",", "")).normalize(), "f"))
-        except ArithmeticError:
-            continue
-    return out
+def _model_text(s: AgentSummary) -> str:
+    """The model's own text, kept in the trace when it is rejected (for diagnosis; never shown as an answer)."""
+    return " | ".join(x for x in [s.summary, *s.findings, *s.recommendations] if x)
 
 
 def unsupported_figures(summary: AgentSummary, *sources: Any) -> list[str]:
-    """Numbers in an LLM explanation that appear in none of the calculated data (or the question)."""
-    allowed = set().union(*(_numbers(_compact(src, 10 ** 7)) for src in sources))
-    used = _numbers(" ".join([summary.summary, *summary.findings, *summary.recommendations]))
-    return sorted(used - allowed)
+    """Figures (numbers, dates) in an LLM explanation that appear in none of the evidence (or the question)."""
+    return unsupported([summary.summary, *summary.findings, *summary.recommendations], *sources)
 
 
 # ---------------------------------------------------------------- nodes
@@ -518,18 +525,23 @@ def make_agent(agent: str):
             peers = {a: {k: got[a][k] for k in ("summary", "findings")} for a in SPECIALISTS if a in got}
             if missing := [a for a in SPECIALISTS if a not in got]:
                 limitations.append(f"replenishment agent: no input from {', '.join(missing)} agent")
-        summary, summary_mode = None, "deterministic"
+        summary, summary_mode, rejected = None, "deterministic", ""
         if mode == "llm" or (planning_route and ctx["llm"] is not None):
             try:
                 summary = structured(
                     ctx["llm"], ctx["budget"],
                     f"{AGENT_PROMPTS[agent]} Write a short summary, findings and text-only recommendations from the "
-                    "tool data." + EVIDENCE_RULES,
+                    "tool data." + (INVENTORY_RECS_NOTE if agent == "inventory" else "") + EVIDENCE_RULES,
                     f"Question: {q}\nTool data: {_compact(public(data))}"
                     + (f"\nSpecialist results: {_compact(peers)}" if peers else ""), AgentSummary)
                 summary_mode = "llm"
+                if agent == "inventory":
+                    # Inventory advice always comes from the filtered records, so the model's recommendations are
+                    # discarded before validation (text that is never shown cannot cause a fallback).
+                    summary.recommendations = []
                 peer_data = [r["data"] for r in state.get("results", [])] if agent == "replenishment" else []
-                if bad := unsupported_figures(summary, data, peers, q):
+                rejected = _model_text(summary)
+                if bad := unsupported_figures(summary, data, peers, q, today_local().isoformat()):
                     summary, summary_mode = None, "deterministic"
                     fallbacks.append(f"{agent} agent summary: the explanation used figures that are not in the "
                                      f"calculation ({', '.join(bad[:5])}), so the built-in explanation is shown")
@@ -538,6 +550,8 @@ def make_agent(agent: str):
                     summary, summary_mode = None, "deterministic"
                     fallbacks.append(f"{agent} agent summary contradicted the calculated evidence ({wrong[0]}), "
                                      "so the built-in explanation is shown")
+                if summary is not None:
+                    rejected = ""
             except LLMError as e:
                 fallbacks.append(f"{agent} agent summary: {e}")
         if summary is None:
@@ -554,7 +568,8 @@ def make_agent(agent: str):
         result = AgentResult(agent=agent, key_figures=key_figures(agent, data), data=data,
                              summary=summary.summary, findings=dedupe(summary.findings)[:10],
                              recommendations=dedupe(summary.recommendations)[:6])
-        trace.append({"step": f"{agent}_agent", "plan": mode, "summary": summary_mode})
+        trace.append({"step": f"{agent}_agent", "plan": mode, "summary": summary_mode}
+                     | ({"rejected": rejected[:400]} if rejected else {}))
         return {"results": [result.model_dump()], "trace": trace, "fallbacks": fallbacks, "limitations": limitations}
 
     node.__name__ = NODE[agent]
@@ -626,13 +641,14 @@ def finalize(state: State, config: RunnableConfig) -> dict:
     if "replenishment" in state["route"]:
         reasoning += (" The Stock Replenishment Agent used the Sales and Inventory results and the deterministic "
                       "replenishment calculation; quantities are calculated, not generated, and nothing was ordered.")
-    mode = "deterministic"
+    mode, final_rejected = "deterministic", ""
     if ctx["llm"] is not None:
         try:
             fa = structured(ctx["llm"], ctx["budget"],
                             "You are the Retail Supervisor. Combine the specialists' results into one clear answer for "
-                            "the store manager. Recommendations are advice only; you cannot change any data."
-                            + EVIDENCE_RULES,
+                            "the store manager. Recommendations are advice only; you cannot change any data. Use only "
+                            "figures shown in the Results or the replenishment calculation; do not count items "
+                            "yourself." + EVIDENCE_RULES,
                             f"Question: {state['question']}\n"
                             + (f"Replenishment calculation: {statement}\n" if statement else "")
                             + "Results: " + _compact([{k: r[k] for k in ('agent', 'summary', 'key_figures', 'findings')}
@@ -642,16 +658,23 @@ def finalize(state: State, config: RunnableConfig) -> dict:
             # Counts of the run itself ("used 2 queries", "3 agents") are facts too, not invented figures.
             run_facts = (f"{len(tools_used)} {len(state['route'])} "
                          f"{sum(1 for t in state.get('trace', []) if t.get('tool'))}")
-            if bad := unsupported_figures(as_summary, public(by_agent), statement or "", state["question"], run_facts):
+            # Evidence: the tool data, the calculation statement, the question, facts about this run, and the
+            # specialists' results the model was shown (built-in text or model text that already passed these checks).
+            verified = [{k: r[k] for k in ("summary", "key_figures", "findings", "recommendations")} for r in results]
+            if bad := unsupported_figures(as_summary, public(by_agent), statement or "", state["question"], run_facts,
+                                          verified, today_local().isoformat()):
+                final_rejected = _model_text(as_summary)
                 raise LLMError(f"the final answer used figures that are not in the results ({', '.join(bad[:5])})")
             if wrong := Evidence.from_data(*by_agent.values()).check(fa.answer, fa.reasoning_summary):
+                final_rejected = _model_text(as_summary)
                 raise LLMError(f"the final answer contradicted the calculated evidence ({wrong[0]})")
             answer = " ".join(dedupe(([statement] if statement else []) + [fa.answer]))
             reasoning, mode = fa.reasoning_summary, "llm"
         except LLMError as e:
             return {"answer": _answer(answer, reasoning, figures, findings, recs, results, state),
                     "fallbacks": [f"supervisor summary: {e}"], "limitations": dropped_notes,
-                    "trace": [{"step": "finalize", "mode": "deterministic"}]}
+                    "trace": [{"step": "finalize", "mode": "deterministic"}
+                              | ({"rejected": final_rejected[:400]} if final_rejected else {})]}
     return {"answer": _answer(answer, reasoning, figures, findings, recs, results, state),
             "limitations": dropped_notes, "trace": [{"step": "finalize", "mode": mode}]}
 
