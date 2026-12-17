@@ -9,6 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timedelta
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import event, func, or_, select
@@ -51,6 +52,10 @@ class Limit(BaseModel):
 
 class PeriodLimit(Period, Limit):
     pass
+
+
+class TopProductsArgs(PeriodLimit):
+    by: Literal["quantity", "revenue"] = "quantity"
 
 
 class NoArgs(BaseModel):
@@ -162,10 +167,12 @@ def sales_summary(db: Session, a: Period) -> dict:
             "first_half_net": s(first), "second_half_net": s(second)}
 
 
-def top_products(db: Session, a: PeriodLimit) -> dict:
-    rows = queries.top_products(db, *_range(a.days), limit=a.limit)
-    return {"days": a.days, "products": [{"name": r["name"], "quantity": s(r["quantity"].normalize()),
-                                          "revenue": s(r["revenue"])} for r in rows]}
+def top_products(db: Session, a: TopProductsArgs) -> dict:
+    rows = queries.top_products(db, *_range(a.days), limit=a.limit, by=a.by)
+    return {"days": a.days, "ranked_by": a.by,
+            "revenue_basis": "value of the product's bill lines after line discounts, before refunds",
+            "products": [{"name": r["name"], "quantity": s(r["quantity"].normalize()),
+                          "revenue": s(r["revenue"])} for r in rows]}
 
 
 def _sold(db: Session, days: int, *cols):
@@ -225,8 +232,11 @@ INVENTORY_TOOLS = {t.name: t for t in (
 )}
 
 SALES_TOOLS = {t.name: t for t in (
-    _t(sales_summary, Period, "Net/gross sales, refunds, bills, items, average bill over the last N days"),
-    _t(top_products, PeriodLimit, "Best-selling products by quantity over the last N days"),
+    _t(sales_summary, Period, "Store-wide totals over the last N days (all products together, never one "
+       "product): gross sales, refunds, net sales (gross minus refunds), bills, items sold, average bill"),
+    _t(top_products, TopProductsArgs, "Products ranked by units sold (by='quantity') or by revenue "
+       "(by='revenue') over the last N days, with each product's own quantity and revenue; the only source of "
+       "product names and product-level sales figures"),
     _t(sales_by_category, Period, "Quantity and revenue by category over the last N days"),
     _t(sales_by_size_color, Period, "Quantity and revenue by size and by colour over the last N days"),
     _t(payment_mix, Period, "Cash/UPI/card collections net of refunds over the last N days"),

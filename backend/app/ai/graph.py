@@ -29,6 +29,7 @@ from app.ai.evidence import (
     calculation_statement,
     dedupe,
     public,
+    ranking_basis,
     unsupported,
 )
 from app.ai.llm import LLMError, structured
@@ -57,6 +58,9 @@ EVIDENCE_RULES = (
     "stock if it is in dead_stock, falling demand if falling_demand is true. A null or missing value (e.g. no "
     "units_per_day because of insufficient sales history) means unknown: never treat it as zero demand or as a "
     "falling trend. Label general suggestions as advice. Amounts are in INR."
+    " sales_summary figures (gross_sales, refunds, net_sales, bills, items_sold) are store-wide totals for all "
+    "products together: never attribute them to one product. Product names and a product's own quantity or revenue "
+    "come only from top_products; if top_products is missing, say that the product ranking cannot be verified."
 )
 INVENTORY_RECS_NOTE = (" Leave recommendations as an empty list: they are generated from the stock records by the "
                        "backend.")
@@ -200,8 +204,39 @@ def deterministic_plan(agent: str, q: str, route: list[str] | None = None) -> li
     if any(w in text for w in ("trend", "daily", "growth", "day by day")):
         plan.append({"name": "daily_trend", "args": {"days": days}})
     if any(w in text for w in ("top", "best", "popular", "selling", "seller")) or len(plan) == 1:
-        plan.append({"name": "top_products", "args": {"days": days, "limit": 5}})
+        plan.append({"name": "top_products", "args": {"days": days, "limit": 5}
+                     | ({"by": basis} if (basis := ranking_basis(q)) else {})})
     return plan
+
+
+def ensure_ranking_call(plan: list[dict], basis: str, days: int) -> list[dict]:
+    """A product-ranking question is answered from the top_products records, ranked on the basis the question asks
+    for; the call is added (first, so a tool-call limit cannot drop it) when a plan left it out."""
+    calls = [c for c in plan if c["name"] == "top_products"]
+    rest = [c for c in plan if c["name"] != "top_products"]
+    call = calls[0] if calls else {"name": "top_products", "args": {"days": days, "limit": 5}}
+    return [{"name": "top_products", "args": dict(call.get("args") or {}) | {"by": basis}}] + rest
+
+
+def product_ranking_statement(data: dict | None, basis: str) -> str:
+    """The calculated answer to a product-ranking question (or why it cannot be given)."""
+    tp = (data or {}).get("top_products")
+    if tp is None:
+        return "Product-level sales data is not available, so the requested product ranking cannot be verified."
+    rows, days = tp.get("products", []), tp.get("days")
+    if not rows:
+        return f"No product sales were recorded in the last {days} day(s), so there is no product ranking."
+    key = "revenue" if tp.get("ranked_by") == "revenue" else "quantity"
+    best = Decimal(str(rows[0][key]))
+    top = [r for r in rows if Decimal(str(r[key])) == best]
+    tie = len(top) > 1
+    if key == "revenue":
+        items = "; ".join(f"{r['name']} ({_inr(r['revenue'])} revenue from {r['quantity']} unit(s) sold)" for r in top)
+        return (f"{'Tied for highest' if tie else 'Highest'} revenue from a single product in the last {days} "
+                f"day(s): {items}. Product revenue is the value of its bill lines after line discounts, before "
+                "refunds; store-wide totals are reported separately.")
+    items = "; ".join(f"{r['name']} ({r['quantity']} unit(s) sold, {_inr(r['revenue'])} revenue)" for r in top)
+    return f"{'Tied best-selling products' if tie else 'Best-selling product'} by units in the last {days} day(s): {items}."
 
 
 def inventory_summary(data: dict) -> AgentSummary:
@@ -285,8 +320,10 @@ def sales_summary_text(data: dict) -> AgentSummary:
     findings, recs = [], []
     summary = ""
     if ss:
-        summary = (f"Net sales over the last {ss['days']} day(s) were {_inr(ss['net_sales'])} from {ss['bills']} "
-                   f"bills (average {_inr(ss['avg_bill_value'])}); refunds were {_inr(ss['refunds'])}.")
+        summary = (f"Store-wide over the last {ss['days']} day(s): gross sales {_inr(ss['gross_sales'])}, refunds "
+                   f"{_inr(ss['refunds'])}, net sales (gross minus refunds) {_inr(ss['net_sales'])}, from "
+                   f"{ss['bills']} bills and {ss['items_sold']} items sold before returns (average bill "
+                   f"{_inr(ss['avg_bill_value'])}).")
         first, second = Decimal(ss["first_half_net"]), Decimal(ss["second_half_net"])
         if ss["days"] >= 7 and first > 0:
             change = (second - first) * 100 / first
@@ -294,7 +331,11 @@ def sales_summary_text(data: dict) -> AgentSummary:
                             "the first half.")
             if change < -10:
                 recs.append("Advice: sales are slowing; review window displays and consider a short promotion.")
-    if top := data.get("top_products", {}).get("products"):
+    if (top := data.get("top_products", {}).get("products")) and data["top_products"].get("ranked_by") == "revenue":
+        findings.append("Top products by revenue: " + "; ".join(f"{p['name']} ({_inr(p['revenue'])}, {p['quantity']} "
+                                                                 "sold)" for p in top[:5]) + ".")
+        recs.append(f"Advice: keep {top[0]['name']} well stocked in its popular sizes.")
+    elif top:
         findings.append("Best sellers: " + "; ".join(f"{p['name']} ({p['quantity']} sold)" for p in top[:5]) + ".")
         recs.append(f"Advice: keep {top[0]['name']} well stocked in its popular sizes.")
     if cats := data.get("sales_by_category", {}).get("categories"):
@@ -443,7 +484,7 @@ def supervisor(state: State, config: RunnableConfig) -> dict:
     if ctx["llm"] is not None:
         try:
             r = structured(ctx["llm"], ctx["budget"], SUPERVISOR_PROMPT, q, Route)
-            agents = normalise_route(r.agents)
+            agents = normalise_route(r.agents + (["sales"] if ranking_basis(q) else []))
             return {"route": agents, "route_reason": r.reason,
                     "trace": [{"step": "supervisor", "mode": "llm", "agents": agents, "ms": _ms(t0)}]}
         except LLMError as e:
@@ -506,6 +547,9 @@ def make_agent(agent: str):
                 fallbacks.append(f"{agent} agent planning: {e}")
         if plan is None:
             plan = deterministic_plan(agent, q, state.get("route"))
+        basis = ranking_basis(q) if agent == "sales" else None
+        if basis:  # product rankings come from the product records, whatever the model planned
+            plan = ensure_ranking_call(plan, basis, period_days(q))
         if agent == "replenishment" and not any(c["name"] == "replenishment_recommendations" for c in plan):
             plan.insert(0, {"name": "replenishment_recommendations", "args": {"limit": 8}})  # source of truth
         if len(plan) > max_calls:
@@ -546,7 +590,8 @@ def make_agent(agent: str):
                     fallbacks.append(f"{agent} agent summary: the explanation used figures that are not in the "
                                      f"calculation ({', '.join(bad[:5])}), so the built-in explanation is shown")
                 elif wrong := Evidence.from_data(data, *peer_data).check(
-                        summary.summary, *summary.findings, *summary.recommendations):
+                        summary.summary, *summary.findings, *summary.recommendations) + Evidence.from_data(
+                        data).check_ranking(basis, summary.summary, *summary.findings):
                     summary, summary_mode = None, "deterministic"
                     fallbacks.append(f"{agent} agent summary contradicted the calculated evidence ({wrong[0]}), "
                                      "so the built-in explanation is shown")
@@ -556,6 +601,8 @@ def make_agent(agent: str):
                 fallbacks.append(f"{agent} agent summary: {e}")
         if summary is None:
             summary = TEMPLATES[agent](data)
+        if basis:  # the calculated ranking (or why there is none) always leads the sales findings
+            summary.findings = [product_ranking_statement(data, basis)] + summary.findings
         if agent == "inventory":
             # Threshold facts and advice always come from the filtered records, never from the model.
             summary.findings = low_stock_statement(data) + summary.findings
@@ -634,6 +681,9 @@ def finalize(state: State, config: RunnableConfig) -> dict:
     else:
         dropped_notes = []
     statement = calculation_statement(rr)
+    if basis := ranking_basis(state["question"]):  # product-ranking question: the calculated ranking leads
+        rank = product_ranking_statement(by_agent.get("sales"), basis)
+        statement = f"{statement} {rank}" if statement else rank
     tools_used = sorted({t["tool"] for t in state.get("trace", []) if t.get("status") == "ok"})
     answer = " ".join(dedupe(([statement] if statement else []) + [r["summary"] for r in ordered]))
     reasoning = (f"The supervisor sent this to the {' and '.join(state['route'])} agent(s): {state['route_reason']}. "
@@ -650,7 +700,7 @@ def finalize(state: State, config: RunnableConfig) -> dict:
                             "figures shown in the Results or the replenishment calculation; do not count items "
                             "yourself." + EVIDENCE_RULES,
                             f"Question: {state['question']}\n"
-                            + (f"Replenishment calculation: {statement}\n" if statement else "")
+                            + (f"Calculated results (authoritative): {statement}\n" if statement else "")
                             + "Results: " + _compact([{k: r[k] for k in ('agent', 'summary', 'key_figures', 'findings')}
                                                       for r in results]),
                             FinalAnswer)
@@ -665,7 +715,8 @@ def finalize(state: State, config: RunnableConfig) -> dict:
                                           verified, today_local().isoformat()):
                 final_rejected = _model_text(as_summary)
                 raise LLMError(f"the final answer used figures that are not in the results ({', '.join(bad[:5])})")
-            if wrong := Evidence.from_data(*by_agent.values()).check(fa.answer, fa.reasoning_summary):
+            ev = Evidence.from_data(*by_agent.values())
+            if wrong := ev.check(fa.answer, fa.reasoning_summary) + ev.check_ranking(basis, fa.answer):
                 final_rejected = _model_text(as_summary)
                 raise LLMError(f"the final answer contradicted the calculated evidence ({wrong[0]})")
             answer = " ".join(dedupe(([statement] if statement else []) + [fa.answer]))

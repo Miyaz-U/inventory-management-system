@@ -8,7 +8,11 @@ source of truth. Text written by a model is checked against them before it is sh
   without any SKU must be one of the calculated quantities or the total;
 * a SKU or product may only be called low stock / dead stock / falling demand / to be ordered if the
   corresponding calculation says so;
-* when the calculation recommends nothing, no order may be advised.
+* when the calculation recommends nothing, no order may be advised;
+* product-level sales claims (a product's revenue or units, "top product", "best seller") must come from the
+  top_products records: a sentence naming a product may only use that product's own quantity and revenue, never
+  the store-wide totals of sales_summary, and an answer to a product-ranking question must name a ranked product
+  (or say the ranking cannot be verified when no product data was retrieved).
 
 A text that fails is replaced by the built-in (deterministic) explanation. Nothing here calls a model.
 """
@@ -65,6 +69,9 @@ class Evidence:
     total_recommendations: int | None = None
     names: dict[str, set[str]] = field(default_factory=dict)  # product / item name (lower case) -> SKUs
     records: int | None = None  # inventory records the tools returned (variant_stock total, else active variants)
+    products: dict[str, dict] | None = None  # top_products rows by lower-case name; None = not retrieved
+    ranked_by: str | None = None
+    ranking_days: int | None = None
 
     @classmethod
     def from_data(cls, *datas: dict) -> "Evidence":
@@ -89,6 +96,9 @@ class Evidence:
                 ev.records = vs.get("total", len(vs.get("variants", [])))
             elif (st := data.get("stock_summary")) and ev.records is None:
                 ev.records = st.get("active_variants")
+            if (tp := data.get("top_products")) is not None:
+                ev.products = {p["name"].lower(): p for p in tp.get("products", []) if p.get("name")}
+                ev.ranked_by, ev.ranking_days = tp.get("ranked_by", "quantity"), tp.get("days")
             for rows in _rows(data):
                 for row in rows:
                     if isinstance(row, dict) and row.get("sku"):
@@ -142,7 +152,70 @@ class Evidence:
             problems += self._check_quantities(sent, mentioned)
             if self.total_recommendations == 0:
                 problems.append("advises ordering, but the replenishment calculation currently recommends no orders")
+        if self.products is not None:
+            problems += self._check_products(sent, negated)
         return problems
+
+    def _named_products(self, text: str) -> list[str]:
+        low = text.lower()
+        return [n for n in self.products or {} if n in low]
+
+    def _product_figures(self, names: list[str]) -> set[str]:
+        allowed = {str(self.ranking_days)} if self.ranking_days else set()
+        for n in names:
+            row = self.products[n]
+            for key in ("quantity", "revenue"):
+                if (v := _norm(str(row.get(key, "")))) is not None:
+                    allowed |= {v, format(Decimal(v).quantize(Decimal("1")).normalize(), "f")}  # ₹ shown rounded
+        return allowed
+
+    def _check_products(self, sent: str, negated: bool) -> list[str]:
+        problems = []
+        named = self._named_products(sent)
+        claim = RANK_CLAIM_RE.search(sent) or (TOP_SALES_RE.search(sent) and (named or PRODUCT_WORD_RE.search(sent)))
+        if claim and not negated:
+            if not named:
+                problems.append("states a product ranking without naming a product from the product-level sales "
+                                "data (top_products)")
+            elif len(named) == 1 and SINGLE_TOP_RE.search(sent):
+                basis = claim_basis(sent) or self.ranked_by
+                if basis == self.ranked_by and self.products:
+                    key = "revenue" if basis == "revenue" else "quantity"
+                    best = max(Decimal(str(r[key])) for r in self.products.values())
+                    top = [r["name"] for r in self.products.values() if Decimal(str(r[key])) == best]
+                    if named[0] not in {t.lower() for t in top}:
+                        problems.append(f"'{self.products[named[0]]['name']}' is described as the top product by "
+                                        f"{'revenue' if key == 'revenue' else 'units sold'}, but the product-level "
+                                        f"sales data shows {' and '.join(top)}")
+        # A sentence (or, with several products, each clause) about a product's sales may only use that product's
+        # own figures: store-wide totals (gross/net sales, refunds, bills, items) must not be attributed to it.
+        parts = [sent] if len(named) <= 1 else CLAUSE_RE.split(sent)
+        for part in parts:
+            here = self._named_products(part) if len(named) > 1 else named
+            if not here or not SALES_CTX_RE.search(part):
+                continue
+            bad = sorted(figures(part)[0] - self._product_figures(here))
+            if bad:
+                label = " and ".join(self.products[n]["name"] for n in here)
+                problems.append(f"figures {', '.join(bad)} are stated for '{label}', but they are not that product's "
+                                "own quantity or revenue in the product-level sales data")
+        return problems
+
+    def check_ranking(self, basis: str | None, *texts: str) -> list[str]:
+        """An answer to a product-ranking question must rest on the top_products records."""
+        if not basis:
+            return []
+        joined = " ".join(t for t in texts if t)
+        if not self.products:
+            if UNVERIFIED_RE.search(joined):
+                return []
+            return ["the question asks for a product ranking, but " + (
+                "no product-level sales data was retrieved" if self.products is None
+                else "no product sales were recorded in the period") + ", and the answer does not say so"]
+        if not self._named_products(joined):
+            return ["the answer to a product-ranking question names no product from the product-level sales data "
+                    "(top_products)"]
+        return []
 
     def _check_quantities(self, sent: str, mentioned: list[tuple[str, set[str]]]) -> list[str]:
         """Pair each stated order quantity with the SKU(s) of its clause ("12 units of A-1 and 30 of B-2" →
@@ -169,6 +242,45 @@ class Evidence:
                         + (f" ({', '.join(sorted(allowed))})" if allowed else " (none is calculated for it)")
                         + (f"; {raw} is the quantity calculated for {', '.join(others[:3])}" if others else ""))
         return problems
+
+
+# --- product-level sales -------------------------------------------------------------------------------------
+_TOP = r"(?:top|best|leading|highest|biggest|largest|number one|#1)"
+RANK_CLAIM_RE = re.compile(
+    rf"\b(?:best|top)[- ]sell(?:er|ers|ing)\b|\b{_TOP}[- ](?:[\w-]+\s+){{0,2}}?(?:products?|items?|styles?|sellers?)\b|"
+    r"\b(?:most|least)[- ](?:sold|popular)\b", re.I)
+TOP_SALES_RE = re.compile(r"\b(?:highest|most|largest|biggest|top)\s+(?:net\s+|gross\s+)?(?:sales|revenue)\b", re.I)
+SINGLE_TOP_RE = re.compile(r"\b(?:highest|most|largest|biggest|number one|#1)\b|"
+                           r"\b(?:top|best|leading)[- ](?:[\w-]+\s+){0,2}?(?:product|item|style|seller)\b(?!s)|"
+                           r"\bbest[- ]selling\b", re.I)
+PRODUCT_WORD_RE = re.compile(r"\b(?:products?|items?|styles?|articles?)\b", re.I)
+SALES_CTX_RE = re.compile(r"\b(?:revenue|sales?|sold|sell(?:s|ing)?|earn\w*|generat\w*|income|turnover|units?|"
+                          r"bills?|rs\.?|inr)\b|₹", re.I)
+UNVERIFIED_RE = re.compile(r"\bcannot be verified\b|\bcan't be verified\b|\bnot (?:be )?verif\w*\b|"
+                           r"\b(?:not available|unavailable)\b|\bno product(?:-level)? (?:sales|data)\b|"
+                           r"\bno (?:product )?sales (?:were|was) recorded\b", re.I)
+_RANK_Q_SALES_RE = re.compile(r"\b(?:sales?|sold|sell(?:s|ing|ers?)?|revenue|earn\w*|income|turnover|popular)\b", re.I)
+_RANK_Q_TOP_RE = re.compile(r"\b(?:highest|top|best|most|largest|biggest|leading|number one|rank(?:ing|ed)?)\b", re.I)
+_RANK_Q_PRODUCT_RE = re.compile(r"\b(?:products?|items?|styles?|articles?|sellers?)\b|\bbest[- ]selling\b", re.I)
+_REVENUE_RE = re.compile(r"\b(?:revenue|earn\w*|income|turnover|value|amount|money|rupees?|inr)\b|₹|"
+                         r"\b(?:highest|most|largest|biggest|top)\s+(?:net\s+|gross\s+)?sales\b|"
+                         r"\bby (?:net |gross )?sales\b", re.I)
+
+
+def ranking_basis(question: str) -> str | None:
+    """'revenue' or 'quantity' when the question asks which product(s) sell best; None otherwise."""
+    q = question or ""
+    if not (_RANK_Q_TOP_RE.search(q) and _RANK_Q_PRODUCT_RE.search(q) and _RANK_Q_SALES_RE.search(q)):
+        return None
+    return "revenue" if _REVENUE_RE.search(q) else "quantity"
+
+
+def claim_basis(sent: str) -> str | None:
+    if _REVENUE_RE.search(sent):
+        return "revenue"
+    if re.search(r"\b(?:sold|units?|selling|sellers?|quantity|popular)\b", sent, re.I):
+        return "quantity"
+    return None
 
 
 EMPTY_CLAIM_RE = re.compile(

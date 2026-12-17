@@ -80,8 +80,12 @@ def daily_sales(db: Session, start: date, end: date) -> list[dict]:
     ]
 
 
-def top_products(db: Session, start: date, end: date, limit: int = 5) -> list[dict]:
+def top_products(db: Session, start: date, end: date, limit: int = 5, by: str = "quantity") -> list[dict]:
+    """Products ranked by units sold (net of returns) or, with by="revenue", by the value of their bill lines
+    (after line discounts, before refunds). Ties are broken by product name."""
     lo, hi = day_start_utc(start), day_start_utc(end + timedelta(days=1))
+    qty = func.sum(SaleItem.quantity - SaleItem.returned_qty)
+    revenue = func.sum(SaleItem.net_amount)
     rows = db.execute(
         select(Product.id, Product.name, func.sum(SaleItem.quantity - SaleItem.returned_qty).label("qty"),
                func.sum(SaleItem.net_amount).label("revenue"))
@@ -90,7 +94,7 @@ def top_products(db: Session, start: date, end: date, limit: int = 5) -> list[di
         .join(Sale, Sale.id == SaleItem.sale_id)
         .where(Sale.created_at >= lo, Sale.created_at < hi)
         .group_by(Product.id, Product.name)
-        .order_by(func.sum(SaleItem.quantity - SaleItem.returned_qty).desc())
+        .order_by(*((revenue.desc(), qty.desc()) if by == "revenue" else (qty.desc(),)), Product.name)
         .limit(limit)
     ).all()
     return [{"product_id": r.id, "name": r.name, "quantity": Decimal(r.qty), "revenue": money(r.revenue)} for r in rows]
