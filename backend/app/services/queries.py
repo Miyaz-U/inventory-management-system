@@ -39,10 +39,15 @@ def stock_value(db: Session) -> Decimal:
     return money(v or 0)
 
 
+def low_stock_condition():
+    """Low stock is strictly below the reorder level; stock equal to the reorder level is not low."""
+    return ProductVariant.stock_qty < ProductVariant.reorder_level
+
+
 def low_stock_count(db: Session) -> int:
     return db.scalar(
         select(func.count()).select_from(ProductVariant).where(
-            ProductVariant.is_active.is_(True), ProductVariant.stock_qty <= ProductVariant.reorder_level
+            ProductVariant.is_active.is_(True), low_stock_condition()
         )
     ) or 0
 

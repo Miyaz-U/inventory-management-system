@@ -132,7 +132,7 @@ export default function ProductDetail() {
           empty={!p.variants.length && <EmptyState>No variants yet. Use “Add variants” to create sizes and colours.</EmptyState>}
         >
           {p.variants.map((v) => {
-            const low = toNumber(v.stock_qty) <= toNumber(v.reorder_level)
+            const low = toNumber(v.stock_qty) < toNumber(v.reorder_level)
             return (
               <tr key={v.id}>
                 <Td className="font-medium">{v.size}</Td>

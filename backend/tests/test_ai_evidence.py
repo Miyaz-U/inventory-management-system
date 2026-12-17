@@ -91,7 +91,7 @@ def counts(db):
 
 @pytest.fixture
 def new_store(client, manager_h):
-    """A store with no sales history: one variant at/below its reorder level (2 ≤ 5), one well stocked (25)."""
+    """A store with no sales history: one variant below its reorder level (2 < 5), one well stocked (25)."""
     c = client.post(f"{API}/categories", json={"name": "Scarves"}, headers=manager_h).json()
     p = client.post(f"{API}/products", headers=manager_h, json={
         "style_code": "SCF1", "name": "Silk Scarf", "mrp": "500", "selling_price": "450", "category_id": c["id"]}).json()
@@ -122,7 +122,7 @@ def test_zero_recommendations_are_stated_and_low_stock_is_explained(client, mana
     assert rr["low_stock_not_recommended"] == [{
         "sku": LOW, "item": rr["low_stock_not_recommended"][0]["item"], "on_hand": "2", "reorder_level": "5",
         "incoming": "0", "reason": "insufficient sales history: no forecast, so no quantity is calculated"}]
-    assert any(f.startswith("1 variant(s) are at or below their reorder level but the calculation recommends no "
+    assert any(f.startswith("1 variant(s) are below their reorder level but the calculation recommends no "
                             f"order: {LOW} (2 on hand, reorder level 5") for f in a["findings"])
     # No ordering advice anywhere in the answer when the calculation recommends nothing.
     assert not any("order" in r.lower() and "replenishment page" not in r.lower() for r in a["recommendations"])
@@ -158,7 +158,7 @@ def test_model_quantity_is_rejected_when_the_calculation_recommends_no_orders(cl
     # The calculated explanation of low stock without an order is shown even though the model wrote the
     # replenishment summary.
     assert next(t for t in d["trace"] if t.get("step") == "replenishment_agent" and "summary" in t)["summary"] == "llm"
-    assert any(f.startswith("1 variant(s) are at or below their reorder level but the calculation recommends no "
+    assert any(f.startswith("1 variant(s) are below their reorder level but the calculation recommends no "
                             f"order: {LOW}") for f in d["answer"]["findings"])
     assert d["answer"]["answer"].startswith("Calculated result: the replenishment calculation currently recommends "
                                             "no orders")

@@ -111,7 +111,7 @@ function StockReport({ low }) {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center gap-4">
         {low ? (
-          <StatCard label="Variants at or below reorder level" value={formatNumber(data.totals.variants)} tone="amber" />
+          <StatCard label="Variants below reorder level" value={formatNumber(data.totals.variants)} tone="amber" />
         ) : (
           <div className="grid flex-1 gap-4 sm:grid-cols-3">
             <StatCard label="Units in stock" value={formatNumber(data.totals.units)} sub={`${data.totals.variants} variants`} />
@@ -130,7 +130,7 @@ function StockReport({ low }) {
             <tr key={r.sku}>
               <Td><span className="font-medium">{r.product}</span> <span className="text-slate-500">{r.size} · {r.color}</span><span className="block text-xs text-slate-500">{[r.brand, r.category].filter(Boolean).join(' · ')}</span></Td>
               <Td className="font-mono text-xs">{r.sku}</Td>
-              <Td right className={toNumber(r.stock_qty) <= toNumber(r.reorder_level) ? 'font-medium text-red-700' : ''}>{formatNumber(r.stock_qty)}</Td>
+              <Td right className={toNumber(r.stock_qty) < toNumber(r.reorder_level) ? 'font-medium text-red-700' : ''}>{formatNumber(r.stock_qty)}</Td>
               <Td right>{formatNumber(r.reorder_level)}</Td>
               {low ? <Td right>{formatNumber(r.shortfall)}</Td> : <Td right className="hidden md:table-cell">{formatINR(r.avg_cost)}</Td>}
               {!low && <Td right>{formatINR(r.stock_value)}</Td>}

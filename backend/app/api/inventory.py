@@ -9,6 +9,7 @@ from app.models import Product, ProductVariant, StockMovement, User
 from app.schemas.catalog import MovementOut, StockAdjust, StockChange, StockOut, VariantSearchOut
 from app.schemas.common import Page
 from app.services import inventory
+from app.services.queries import low_stock_condition
 
 router = APIRouter(prefix="/inventory", tags=["inventory"])
 
@@ -34,7 +35,7 @@ def stock_list(_: ManagerUser, db: DB, p: PageParams = Depends(), category_id: i
     if brand_id:
         stmt = stmt.where(Product.brand_id == brand_id)
     if low_only:
-        stmt = stmt.where(ProductVariant.stock_qty <= ProductVariant.reorder_level)
+        stmt = stmt.where(low_stock_condition())
     page = paginate(db, stmt, p)
     page["items"] = [to_search_out(v) for v in page["items"]]
     return page
@@ -44,7 +45,7 @@ def stock_list(_: ManagerUser, db: DB, p: PageParams = Depends(), category_id: i
 def low_stock(_: ManagerUser, db: DB):
     stmt = (select(ProductVariant).join(Product).options(*_variant_load)
             .where(ProductVariant.is_active.is_(True), Product.is_active.is_(True),
-                   ProductVariant.stock_qty <= ProductVariant.reorder_level)
+                   low_stock_condition())
             .order_by(ProductVariant.stock_qty, Product.name).limit(500))
     return [to_search_out(v) for v in db.scalars(stmt).unique()]
 

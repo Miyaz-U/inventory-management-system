@@ -83,14 +83,14 @@ def _variant_row(v: ProductVariant) -> dict:
 def low_stock_items(db: Session, a: Limit) -> dict:
     rows = db.scalars(select(ProductVariant).join(Product).where(
         ProductVariant.is_active.is_(True), Product.is_active.is_(True),
-        ProductVariant.stock_qty <= ProductVariant.reorder_level)
+        queries.low_stock_condition())
         .order_by(ProductVariant.stock_qty, Product.name).limit(a.limit)).all()
-    # `_skus`: every variant at or below its reorder level (the configured threshold) — used to check what the
+    # `_skus`: every variant below its reorder level (the configured threshold) — used to check what the
     # agents and the model claim is low stock; not shown in the assistant's data tables.
     all_low = db.scalars(select(ProductVariant.sku).join(Product).where(
         ProductVariant.is_active.is_(True), Product.is_active.is_(True),
-        ProductVariant.stock_qty <= ProductVariant.reorder_level)).all()
-    return {"items": [_variant_row(v) for v in rows], "total_low": queries.low_stock_count(db), "_skus": list(all_low)}
+        queries.low_stock_condition())).all()
+    return {"items": [_variant_row(v) for v in rows], "total_low": len(all_low), "_skus": list(all_low)}
 
 
 def stock_by_category(db: Session, _: NoArgs) -> dict:
@@ -216,7 +216,7 @@ def _t(fn, args, description):
 
 INVENTORY_TOOLS = {t.name: t for t in (
     _t(stock_summary, NoArgs, "Stock value at cost, units, active/low/out-of-stock variant counts"),
-    _t(low_stock_items, Limit, "Variants at or below reorder level (limit ≤ 50)"),
+    _t(low_stock_items, Limit, "Variants below their reorder level (limit ≤ 50)"),
     _t(stock_by_category, NoArgs, "Units and stock value by category"),
     _t(variant_stock, VariantQuery, "Active variants with SKU, product, colour, size, stock and reorder level; "
        "query filters by product name, style code, SKU or barcode, and '*' or no query lists all"),

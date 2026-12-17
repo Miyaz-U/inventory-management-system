@@ -37,7 +37,7 @@ CLAIMS = {
     "dead": re.compile(r"\bdead[- ]stock\b|\bno sales in\b|\bnot sold in\b", re.I),
     "falling": re.compile(r"\b(?:falling|declining|decreasing|dropping)\b", re.I),
 }
-NAMES = {"low": "low stock (at or below the reorder level)", "dead": "dead stock", "falling": "falling demand",
+NAMES = {"low": "low stock (below the reorder level)", "dead": "dead stock", "falling": "falling demand",
          "order": "recommended for ordering"}
 
 

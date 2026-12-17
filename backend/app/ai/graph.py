@@ -192,11 +192,11 @@ def inventory_summary(data: dict) -> AgentSummary:
     findings, recs = [], []
     summary = (f"Stock is worth {_inr(st.get('stock_value', 0))} at cost across {Decimal(st.get('units', '0')):.0f} "
                f"units in {st.get('active_variants', 0)} active variants. {st.get('low_stock_variants', 0)} variants "
-               f"are at or below their reorder level ({st.get('out_of_stock_variants', 0)} out of stock).") if st else ""
+               f"are below their reorder level ({st.get('out_of_stock_variants', 0)} out of stock).") if st else ""
     if low := data.get("low_stock_items", {}).get("items"):
         findings += [f"{i['product']} {i['size']}/{i['color']} ({i['sku']}): {i['stock']} left, reorder at "
                      f"{i['reorder_level']}" for i in low[:5]]
-        recs.append(f"Advice: review the {data['low_stock_items']['total_low']} variants at or below their reorder "
+        recs.append(f"Advice: review the {data['low_stock_items']['total_low']} variants below their reorder "
                     f"level (a configured threshold, not an order quantity), starting with {low[0]['sku']}.")
     if dead := data.get("dead_stock", {}):
         if dead["items"]:
@@ -346,7 +346,7 @@ def low_stock_without_order(data: dict) -> list[str]:
     rr = data.get("replenishment_recommendations") or {}
     if not (lsn := rr.get("low_stock_not_recommended")):
         return []
-    return [f"{rr['low_stock_not_recommended_total']} variant(s) are at or below their reorder level but the "
+    return [f"{rr['low_stock_not_recommended_total']} variant(s) are below their reorder level but the "
             "calculation recommends no order: " + "; ".join(
                 f"{x['sku']} ({x['on_hand']} on hand, reorder level {x['reorder_level']}: {x['reason']})"
                 for x in lsn[:4]) + "."]
@@ -572,12 +572,12 @@ def finalize(state: State, config: RunnableConfig) -> dict:
         findings += r["findings"]
         recs += [x for x in r["recommendations"] if rr is None or r["agent"] == "replenishment"
                  or not (x.startswith("Advice:") and ORDER_RE.search(NOT_ORDER_RE.sub(" ", x)))]
-    # Supervisor-mediated collaboration: best sellers that are at or below their reorder level.
+    # Supervisor-mediated collaboration: best sellers that are below their reorder level.
     top = {p["name"] for p in by_agent.get("sales", {}).get("top_products", {}).get("products", [])}
     low = by_agent.get("inventory", {}).get("low_stock_items", {}).get("items", [])
     clash = sorted({i["product"] for i in low if i["product"] in top})
     if clash:
-        findings.insert(0, f"Best sellers at or below their reorder level: {', '.join(clash)}.")
+        findings.insert(0, f"Best sellers below their reorder level: {', '.join(clash)}.")
         if rr is None:
             recs.insert(0, f"Advice: review restocking {', '.join(clash)} first — they sell fast and stock is at or "
                            "below the reorder level.")

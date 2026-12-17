@@ -115,7 +115,7 @@ export default function Inventory() {
               empty={data.items.length === 0 && <EmptyState>{low ? 'No low-stock items.' : 'No stock items found.'}</EmptyState>}
             >
               {data.items.map((v) => {
-                const isLow = toNumber(v.stock_qty) <= toNumber(v.reorder_level)
+                const isLow = toNumber(v.stock_qty) < toNumber(v.reorder_level)
                 return (
                   <tr key={v.id}>
                     <Td><Link to={`/products/${v.product_id}`} className="font-medium hover:text-brand-600">{v.product_name}</Link></Td>

@@ -15,7 +15,7 @@ reports, and a three-agent AI assistant that answers questions using backend fig
 |---|---|
 | Dashboard | Today's sales, bills, items sold, stock value, low-stock count; 30-day sales chart; top products; payment-method mix |
 | Products | Brands, categories; products (style) with size × colour variants; SKU + barcode per variant; MRP, selling price, cost, GST rate; barcode label printing |
-| Inventory | Single store; stock per variant; stock-in, stock-out (with reason), manual adjustment (set counted quantity); movement history; low-stock list |
+| Inventory | Single store; stock per variant; stock-in, stock-out (with reason), manual adjustment (set counted quantity); movement history; low-stock list (low stock = stock strictly below the reorder level; equal is not low) |
 | Suppliers & purchases | Supplier records; purchase entries (supplier, invoice no., items, cost) that add stock and update average cost |
 | POS | Barcode scan / search, size-colour pick, cart, line and bill discounts, GST, payment recording (cash, UPI, card, split), invoice print |
 | Sales | Sales history, invoice view/reprint, basic returns (refund to cash/UPI/card, restock) |

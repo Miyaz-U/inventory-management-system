@@ -23,7 +23,7 @@ const RUN = {
     { step: 'inventory_agent', tool: 'low_stock_items', args: { limit: 10 }, status: 'ok', ms: 3 },
   ],
   answer: {
-    answer: 'Stock is worth ₹5,15,670 at cost. 17 variants are at or below their reorder level.',
+    answer: 'Stock is worth ₹5,15,670 at cost. 17 variants are below their reorder level.',
     agents_used: ['inventory'], route_reason: 'Stock question (mentions low)',
     key_figures: { 'Low-stock variants': '17' }, findings: ['TSH100-BLA-M: 5 left'],
     recommendations: ['Raise a purchase for the 17 low-stock variants.'],
@@ -50,7 +50,7 @@ describe('AI assistant page', () => {
     expect(screen.getByTestId('ai-usage')).toHaveTextContent('Questions today: 2 / 30')
     await user.type(screen.getByLabelText('Your question'), 'Which items are low on stock?')
     await user.click(screen.getByRole('button', { name: 'Ask' }))
-    expect(await screen.findByTestId('ai-answer')).toHaveTextContent('17 variants are at or below')
+    expect(await screen.findByTestId('ai-answer')).toHaveTextContent('17 variants are below')
     const handled = screen.getByTestId('ai-handled-by')
     expect(within(handled).getByText('Retail Supervisor Agent')).toBeInTheDocument()
     expect(within(handled).getByText('Inventory Intelligence Agent')).toBeInTheDocument()

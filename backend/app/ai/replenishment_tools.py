@@ -199,7 +199,7 @@ def replenishment_recommendations(db: Session, a: PickPriority) -> dict:
     units = sum((r["figures"]["recommended_qty"] for r in all_recs), Decimal(0))
     value = sum((r["figures"]["recommended_qty"] * Decimal(_supplier(r)["unit_price"])
                  for r in all_recs if _supplier(r)), Decimal(0))
-    # Variants at or below their reorder level for which the calculation recommends no order, and why — so a
+    # Variants below their reorder level for which the calculation recommends no order, and why — so a
     # low-stock flag (a configured threshold) and "no order" (the forecast) are explained, not contradictory.
     levels = dict(db.execute(select(ProductVariant.id, ProductVariant.reorder_level).where(
         ProductVariant.id.in_(list(snap["results"])))).all())
@@ -209,7 +209,7 @@ def replenishment_recommendations(db: Session, a: PickPriority) -> dict:
          "reason": ("insufficient sales history: no forecast, so no quantity is calculated" if not r["has_forecast"]
                     else "forecast demand over lead time + review + safety days is covered by stock and incoming")}
         for vid, r in sorted(snap["results"].items(), key=lambda x: x[1]["sku"])
-        if r["figures"]["recommended_qty"] <= 0 and vid in levels and r["figures"]["on_hand"] <= levels[vid]]
+        if r["figures"]["recommended_qty"] <= 0 and vid in levels and r["figures"]["on_hand"] < levels[vid]]
     quantities = {s(r["figures"]["recommended_qty"]) for r in all_recs} | {s(units)} | {
         s(sup["moq"]["adjusted_qty"]) for r in all_recs if (sup := _supplier(r)) and sup.get("moq")}
     return _header(snap) | {

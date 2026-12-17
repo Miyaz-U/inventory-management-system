@@ -23,7 +23,7 @@ test('AI assistant answers from live data with no LLM configured', async ({ page
   // inventory question → supervisor + inventory agent; figure matches the real API
   await page.getByRole('button', { name: 'Which items are low on stock?' }).click()
   const card = page.getByTestId('ai-answer').first()
-  await expect(card).toContainText('at or below their reorder level')
+  await expect(card).toContainText('are below their reorder level')
   const handled = page.getByTestId('ai-handled-by').first()
   await expect(handled).toContainText('Retail Supervisor Agent')
   await expect(handled).toContainText('Inventory Intelligence Agent')

@@ -15,7 +15,7 @@ from app.core.deps import DB, ManagerUser
 from app.core.errors import DomainError
 from app.core.money import ZERO, money, qty
 from app.models import Product, ProductVariant
-from app.services.queries import daily_sales, payment_mix, today_local, top_products
+from app.services.queries import daily_sales, low_stock_condition, payment_mix, today_local, top_products
 
 router = APIRouter(prefix="/reports", tags=["reports"])
 Fmt = Literal["json", "csv"]
@@ -70,7 +70,7 @@ def _inventory_rows(db, low_only: bool) -> list[dict]:
             .where(ProductVariant.is_active.is_(True), Product.is_active.is_(True))
             .order_by(Product.name, ProductVariant.sku))
     if low_only:
-        stmt = stmt.where(ProductVariant.stock_qty <= ProductVariant.reorder_level)
+        stmt = stmt.where(low_stock_condition())
     rows = []
     for v in db.scalars(stmt):
         stock = qty(v.stock_qty)

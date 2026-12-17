@@ -110,7 +110,7 @@ test('POS sale with split payment → idempotent retry → invoice → return �
   await page.getByRole('button', { name: /csv/i }).click()
   expect((await csv).suggestedFilename()).toMatch(/^daily-sales-.*\.csv$/)
   await page.getByRole('tab', { name: 'Low stock' }).click()
-  await expect(page.getByText('Variants at or below reorder level')).toBeVisible()
+  await expect(page.getByText('Variants below reorder level')).toBeVisible()
 })
 
 test('customers page lists seeded customers with purchase history', async ({ page }) => {

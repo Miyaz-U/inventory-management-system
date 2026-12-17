@@ -54,7 +54,7 @@ export default function Dashboard() {
         <StatCard label="Today's sales" value={formatINR(data.today.sales)} sub={`${data.today.bills} bills`} icon={IndianRupee} />
         <StatCard label="Items sold today" value={formatNumber(data.today.items_sold)} sub={`Avg bill (30d) ${formatINR(avgBill, { whole: true })}`} icon={ShoppingBag} tone="blue" />
         <StatCard label="Stock value" value={formatCompactINR(data.stock_value)} sub={`${data.active_products} active products · at cost`} icon={Package} tone="green" />
-        <StatCard label="Low-stock variants" value={formatNumber(data.low_stock_count)} sub="At or below reorder level" icon={AlertTriangle} tone="amber" />
+        <StatCard label="Low-stock variants" value={formatNumber(data.low_stock_count)} sub="Below reorder level" icon={AlertTriangle} tone="amber" />
       </div>
 
       <div className="mt-6 grid grid-cols-1 gap-6 xl:grid-cols-3">
