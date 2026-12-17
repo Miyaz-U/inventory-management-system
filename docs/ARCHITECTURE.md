@@ -358,6 +358,11 @@ received, closed-short, rejected and cancelled orders contribute nothing.
   arrival vs required date, MOQ source and exclusions. The built-in statement (`supplier_comparison_statement`) leads
   the replenishment findings and the answer; model text that says no supplier data exists, calls a historical price
   current, or contradicts a supplier's feasibility is rejected.
+  Supplier questions always include the Stock Replenishment Agent; a missing or unknown SKU (or a failed lookup)
+  is stated instead of a comparison. Incomplete information is listed (no current quotation, prices not
+  like-for-like, lead time or MOQ not recorded); a "cheapest" claim must name the calculated lowest-price supplier,
+  and an excluded supplier is never called eligible or cheapest. The Assistant shows `supplier_options` as a labelled
+  table; every other tool value is formatted (no raw objects or `null`), and table columns cover every row's fields.
 * **Source of truth:** one snapshot per question (`app/ai/replenishment_tools.py`): the R2 engine at one instant T
   with `persist=False` — missing spike rows computed in memory (`read_rows`), nothing saved. All three agents see
   the same T. Quantities, dates, suppliers and key figures always come from it.

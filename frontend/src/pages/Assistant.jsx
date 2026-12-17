@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { Alert, Badge, Button, Card, PageHeader } from '../components/ui.jsx'
 import { ListSkeleton } from '../components/Skeleton.jsx'
 import { api } from '../lib/api.js'
-import { formatDateTime, formatNumber } from '../lib/format.js'
+import { formatDateTime, formatINR, formatNumber } from '../lib/format.js'
 import { useApi } from '../lib/useApi.js'
 
 export const AGENTS = {
@@ -29,33 +29,122 @@ const SUGGESTIONS = [
 
 export const humanize = (k) => k.replaceAll('_', ' ').replace(/^./, (c) => c.toUpperCase())
 
+/** Any tool value as readable text: never "[object Object]", "null" or "undefined". */
+export function formatValue(v) {
+  if (v === null || v === undefined || v === '') return '—'
+  if (typeof v === 'boolean') return v ? 'Yes' : 'No'
+  if (Array.isArray(v)) return v.length ? v.map(formatValue).join('; ') : '—'
+  if (typeof v === 'object') {
+    const parts = Object.entries(v).filter(([, x]) => x !== null && x !== undefined && x !== '')
+    return parts.length ? parts.map(([k, x]) => `${humanize(k)}: ${formatValue(x)}`).join(' · ') : '—'
+  }
+  return String(v)
+}
+
+const SUPPLIER_FACTS = [
+  ['sku', 'SKU'], ['required_date', 'Required arrival'], ['stock_out_date', 'Projected stock-out'],
+  ['order_needed', 'Order needed'], ['recommended_qty', 'Calculated quantity'], ['lowest_price', 'Lowest price'],
+  ['lowest_feasible', 'Lowest that can meet the date'], ['recommended', 'Recommended'],
+]
+
+const priceRef = (p) => (p ? `${formatINR(p.unit_price)} (${p.source === 'purchase_history' ? 'historical purchase' : 'price list'}, ${p.date})` : null)
+
+function moqText(r) {
+  if (r.moq) return `Min ${r.moq.min_order_qty}: order ${r.moq.adjusted_qty} (+${r.moq.extra_units} units, +${formatINR(r.moq.extra_cost)})`
+  if (r.min_order_qty) return `${r.min_order_qty} (price list)`
+  return r.moq_source ? 'Not recorded' : '—'
+}
+
+/** supplier_options: one row per supplier with clearly labelled price type, lead time, feasibility and exclusions. */
+export function SupplierOptions({ data }) {
+  const rows = data.suppliers || []
+  const notes = [data.no_supplier_reason, ...(data.tie_notes || []), data.total_cost_note, data.data_note].filter(Boolean)
+  return (
+    <div className="space-y-2">
+      <p className="font-mono text-xs font-semibold text-slate-700">supplier_options</p>
+      <dl className="grid grid-cols-1 gap-x-4 gap-y-0.5 text-xs sm:grid-cols-2">
+        {SUPPLIER_FACTS.map(([k, label]) => (
+          <div key={k} className="flex justify-between gap-2"><dt className="text-slate-500">{label}</dt><dd className="font-medium">{formatValue(data[k])}</dd></div>
+        ))}
+      </dl>
+      {rows.length === 0 ? (
+        <p className="text-xs text-slate-600">No supplier has price information for this SKU.</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="min-w-full text-xs" aria-label="Supplier comparison">
+            <thead>
+              <tr>{['Supplier', 'Eligible', 'Unit price', 'Price type', 'Price date', 'Other price', 'MOQ', 'Lead time', 'Arrival', 'Feasibility', 'On-time record', 'Exclusion reasons'].map((c) => (
+                <th key={c} scope="col" className="whitespace-nowrap pr-3 text-left font-medium text-slate-500">{c}</th>
+              ))}</tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => {
+                const listed = r.price_source?.startsWith('price_list')
+                const other = listed ? r.purchase_history_price : r.price_list_price
+                return (
+                  <tr key={r.supplier} className="border-t border-slate-100 align-top">
+                    <th scope="row" className="pr-3 py-0.5 text-left font-medium">{r.supplier}</th>
+                    <td className="pr-3">{r.eligible ? 'Yes' : 'No'}</td>
+                    <td className="pr-3 whitespace-nowrap">{r.eligible ? formatINR(r.unit_price) : '—'}</td>
+                    <td className="pr-3">{r.eligible ? (listed ? 'Current price list' : 'Historical purchase price (not a quotation)') : '—'}</td>
+                    <td className="pr-3 whitespace-nowrap">{formatValue(r.price_date)}</td>
+                    <td className="pr-3">{formatValue(priceRef(other))}</td>
+                    <td className="pr-3">{r.eligible ? moqText(r) : '—'}</td>
+                    <td className="pr-3">{r.eligible ? `${r.lead_time_days} days (${r.lead_time_source === 'default' ? 'assumed default' : 'recorded'})` : '—'}</td>
+                    <td className="pr-3 whitespace-nowrap">{formatValue(r.arrival_date)}</td>
+                    <td className="pr-3">{r.eligible ? (r.feasibility === 'can meet date' ? 'Can meet date' : "Can't meet date") : '—'}</td>
+                    <td className="pr-3">{formatValue(r.on_time)}</td>
+                    <td className="pr-3">{formatValue(r.exclusion_reasons)}</td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {notes.length > 0 && <ul className="list-disc pl-5 text-xs text-slate-600">{notes.map((n) => <li key={n}>{n}</li>)}</ul>}
+    </div>
+  )
+}
+
 /** Generic renderer for a tool's read-only output: scalars as a list, arrays of rows as small tables. */
 export function ToolData({ name, data }) {
-  const scalars = Object.entries(data).filter(([, v]) => v === null || typeof v !== 'object')
-  const tables = Object.entries(data).filter(([, v]) => Array.isArray(v) && v.length && typeof v[0] === 'object')
-  const maps = Object.entries(data).filter(([, v]) => v && typeof v === 'object' && !Array.isArray(v))
+  if (name === 'supplier_options' && data && Array.isArray(data.suppliers)) return <SupplierOptions data={data} />
+  const entries = Object.entries(data || {})
+  const scalars = entries.filter(([, v]) => v === null || typeof v !== 'object')
+  const isRows = (v) => v.every((x) => x && typeof x === 'object' && !Array.isArray(x))
+  const tables = entries.filter(([, v]) => Array.isArray(v) && v.length && isRows(v))
+  const lists = entries.filter(([, v]) => Array.isArray(v) && v.length && !isRows(v))
+  const maps = entries.filter(([, v]) => v && typeof v === 'object' && !Array.isArray(v))
   return (
     <div className="space-y-2">
       <p className="font-mono text-xs font-semibold text-slate-700">{name}</p>
       {scalars.length > 0 && (
         <dl className="grid grid-cols-2 gap-x-4 gap-y-0.5 text-xs sm:grid-cols-3">
           {scalars.map(([k, v]) => (
-            <div key={k} className="flex justify-between gap-2"><dt className="text-slate-500">{humanize(k)}</dt><dd className="font-medium">{String(v)}</dd></div>
+            <div key={k} className="flex justify-between gap-2"><dt className="text-slate-500">{humanize(k)}</dt><dd className="font-medium">{formatValue(v)}</dd></div>
           ))}
         </dl>
       )}
       {maps.map(([k, v]) => (
-        <p key={k} className="text-xs text-slate-600">{humanize(k)}: {Object.entries(v).map(([a, b]) => `${a} ${typeof b === 'object' ? Object.values(b).join('/') : b}`).join(' · ')}</p>
+        <p key={k} className="text-xs text-slate-600">{humanize(k)}: {formatValue(v)}</p>
       ))}
-      {tables.map(([k, rows]) => (
-        <div key={k} className="overflow-x-auto">
-          <table className="min-w-full text-xs">
-            <caption className="text-left text-slate-500">{humanize(k)}</caption>
-            <thead><tr>{Object.keys(rows[0]).map((c) => <th key={c} className="pr-3 text-left font-medium text-slate-500">{humanize(c)}</th>)}</tr></thead>
-            <tbody>{rows.slice(0, 15).map((r, i) => <tr key={i} className="border-t border-slate-100">{Object.values(r).map((v, j) => <td key={j} className="pr-3 py-0.5">{String(v)}</td>)}</tr>)}</tbody>
-          </table>
-        </div>
+      {lists.map(([k, v]) => (
+        <p key={k} className="text-xs text-slate-600">{humanize(k)}: {formatValue(v)}</p>
       ))}
+      {tables.map(([k, rows]) => {
+        // Columns are every key in any row (rows may differ); each cell is looked up by its column.
+        const cols = [...new Set(rows.flatMap((r) => Object.keys(r)))]
+        return (
+          <div key={k} className="overflow-x-auto">
+            <table className="min-w-full text-xs">
+              <caption className="text-left text-slate-500">{humanize(k)}{rows.length > 15 ? ` (first 15 of ${rows.length})` : ''}</caption>
+              <thead><tr>{cols.map((c) => <th key={c} scope="col" className="pr-3 text-left font-medium text-slate-500">{humanize(c)}</th>)}</tr></thead>
+              <tbody>{rows.slice(0, 15).map((r, i) => <tr key={i} className="border-t border-slate-100">{cols.map((c) => <td key={c} className="pr-3 py-0.5">{formatValue(r[c])}</td>)}</tr>)}</tbody>
+            </table>
+          </div>
+        )
+      })}
     </div>
   )
 }

@@ -29,6 +29,7 @@ from app.ai.evidence import (
     Evidence,
     calculation_statement,
     dedupe,
+    is_supplier_question,
     public,
     ranking_basis,
     unsupported,
@@ -505,8 +506,24 @@ def supplier_comparison_statement(so: dict | None) -> list[str]:
         else:
             moq = "minimum order none recorded (purchase history)"
         out.append(f"{r['supplier']}: {_price_text(r)}; {lead}; {feas}; {moq}; on-time record {r['on_time']}.")
+    eligible = [r for r in rows if r["eligible"]]
+    listed = [r["supplier"] for r in eligible if r.get("price_list_price")]
+    history_only = [r["supplier"] for r in eligible if not r.get("price_list_price")]
+    if eligible and not listed:
+        out.append("No supplier has a current quotation (price list): every price shown is a historical purchase "
+                   "price, so the lowest price is the lowest past purchase price, not an available offer.")
+    elif listed and history_only:
+        out.append(f"Prices are not like-for-like: {', '.join(listed)} have current price lists; "
+                   f"{', '.join(history_only)} only historical purchase prices.")
+    if assumed := [r for r in eligible if r["lead_time_source"] == "default"]:
+        out.append(f"No lead time is recorded for {', '.join(r['supplier'] for r in assumed)}; the configured "
+                   f"default of {assumed[0]['lead_time_days']} days is assumed.")
+    if no_moq := [r["supplier"] for r in eligible if r.get("min_order_qty") is None]:
+        out.append(f"No minimum order quantity is recorded for {', '.join(no_moq)}.")
     if so.get("recommended"):
-        line = (f"Lowest price: {so['lowest_price']}; lowest that can meet the date: "
+        low = next((r for r in eligible if r["supplier"] == so["lowest_price"]), None)
+        hist = " (historical purchase price)" if low and not low["price_source"].startswith("price_list") else ""
+        line = (f"Lowest price{hist}: {so['lowest_price']}; lowest that can meet the date: "
                 f"{so['lowest_feasible'] or 'none'}; recommended: {so['recommended']}")
         if so.get("arrives_late"):
             line += " (no eligible supplier can meet the required date, so the lowest-priced one is shown)"
@@ -517,6 +534,21 @@ def supplier_comparison_statement(so: dict | None) -> list[str]:
     if so.get("total_cost_note"):
         out.append(f"Total cost is not compared: {so['total_cost_note']}.")
     return out
+
+
+def supplier_request_statement(q: str, so: dict | None, trace: list[dict]) -> str | None:
+    """Why a supplier-comparison question got no comparison: no SKU named, SKU not found, or the lookup failed."""
+    if so is not None or not is_supplier_question(q):
+        return None
+    failed = [t for t in trace if t.get("tool") == "supplier_options" and t.get("status") != "ok"]
+    if failed:
+        return (f"The supplier comparison for {failed[0]['args'].get('sku')} could not be retrieved "
+                f"({failed[0].get('status')}), so no supplier prices, MOQ or lead times are given.")
+    if cands := sku_candidates(q):
+        return (f"SKU {', '.join(cands)} was not found among active variants, so no supplier comparison was made; "
+                "check the SKU on the Stock page.")
+    return ("No SKU was named, so no supplier comparison was made; name one SKU, for example \"Compare suppliers "
+            "for SKU STYLE-COLOUR-SIZE\".")
 
 
 def low_stock_without_order(data: dict) -> list[str]:
@@ -584,7 +616,8 @@ def supervisor(state: State, config: RunnableConfig) -> dict:
     if ctx["llm"] is not None:
         try:
             r = structured(ctx["llm"], ctx["budget"], SUPERVISOR_PROMPT, q, Route)
-            agents = normalise_route(r.agents + (["sales"] if ranking_basis(q) else []))
+            agents = normalise_route(r.agents + (["sales"] if ranking_basis(q) else [])
+                                     + (["replenishment"] if is_supplier_question(q) else []))
             return {"route": agents, "route_reason": r.reason,
                     "trace": [{"step": "supervisor", "mode": "llm", "agents": agents, "ms": _ms(t0)}]}
         except LLMError as e:
@@ -717,7 +750,8 @@ def make_agent(agent: str):
             summary.recommendations = TEMPLATES["inventory"](data).recommendations
         if agent == "replenishment":
             # Calculated facts are added whether the explanation came from the model or the built-in text.
-            summary.findings = (supplier_comparison_statement(data.get("supplier_options"))
+            request = supplier_request_statement(q, data.get("supplier_options"), trace)
+            summary.findings = ([request] if request else []) + (supplier_comparison_statement(data.get("supplier_options"))
                                 + _cross_check(data, state.get("results", [])) + low_stock_without_order(data)
                                 + summary.findings)
             limitations += uncertainty_notes(data)
@@ -790,8 +824,11 @@ def finalize(state: State, config: RunnableConfig) -> dict:
     else:
         dropped_notes = []
     statement = calculation_statement(rr)
-    if so_lines := supplier_comparison_statement(by_agent.get("replenishment", {}).get("supplier_options")):
+    so_data = by_agent.get("replenishment", {}).get("supplier_options")
+    if so_lines := supplier_comparison_statement(so_data):
         statement = " ".join(([statement] if statement else []) + so_lines)
+    if request := supplier_request_statement(state["question"], so_data, state.get("trace", [])):
+        statement = " ".join(([request] if request else []) + ([statement] if statement else []))
     if basis := ranking_basis(state["question"]):  # product-ranking question: the calculated ranking leads
         rank = product_ranking_statement(by_agent.get("sales"), basis)
         statement = f"{statement} {rank}" if statement else rank
@@ -827,7 +864,8 @@ def finalize(state: State, config: RunnableConfig) -> dict:
                 final_rejected = _model_text(as_summary)
                 raise LLMError(f"the final answer used figures that are not in the results ({', '.join(bad[:5])})")
             ev = Evidence.from_data(*by_agent.values())
-            if wrong := ev.check(fa.answer, fa.reasoning_summary) + ev.check_ranking(basis, fa.answer):
+            if wrong := (ev.check(fa.answer, fa.reasoning_summary) + ev.check_ranking(basis, fa.answer)
+                         + ev.check_supplier_request(state["question"], fa.answer)):
                 final_rejected = _model_text(as_summary)
                 raise LLMError(f"the final answer contradicted the calculated evidence ({wrong[0]})")
             answer = " ".join(dedupe(([statement] if statement else []) + [fa.answer]))

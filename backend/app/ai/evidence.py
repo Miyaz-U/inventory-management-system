@@ -75,6 +75,7 @@ class Evidence:
     ranked_by: str | None = None
     ranking_days: int | None = None
     suppliers: dict[str, dict] | None = None  # supplier_options rows by lower-case name; None = not retrieved
+    lowest_price: str | None = None  # supplier with the lowest eligible price (supplier_options)
 
     @classmethod
     def from_data(cls, *datas: dict) -> "Evidence":
@@ -101,6 +102,7 @@ class Evidence:
                 ev.records = st.get("active_variants")
             if (so := data.get("supplier_options")) is not None:
                 ev.suppliers = {r["supplier"].lower(): r for r in so.get("suppliers", []) if r.get("supplier")}
+                ev.lowest_price = so.get("lowest_price")
             if (tp := data.get("top_products")) is not None:
                 ev.products = {p["name"].lower(): p for p in tp.get("products", []) if p.get("name")}
                 ev.ranked_by, ev.ranking_days = tp.get("ranked_by", "quantity"), tp.get("days")
@@ -174,10 +176,19 @@ class Evidence:
                             "gives them")
         for clause in CLAUSE_RE.split(sent):
             low = clause.lower()
+            excluded = [r for n, r in self.suppliers.items() if n in low and not r["eligible"]]
+            if excluded and (CHEAPEST_RE.search(clause) or ELIGIBLE_CLAIM_RE.search(clause)) \
+                    and not NEGATION_RE.search(clause):
+                problems.append(f"'{excluded[0]['supplier']}' is described as eligible or cheapest, but it is excluded "
+                                f"({'; '.join(excluded[0].get('exclusion_reasons', []))})")
             named = [r for n, r in self.suppliers.items() if n in low and r["eligible"]]
             if len(named) != 1:
                 continue
             r = named[0]
+            if CHEAPEST_RE.search(clause) and not NEGATION_RE.search(clause) and self.lowest_price and \
+                    r["supplier"] != self.lowest_price:
+                problems.append(f"'{r['supplier']}' is described as the cheapest supplier, but the lowest eligible "
+                                f"price is {self.lowest_price}'s")
             if (r["price_type"].startswith("historical") and CURRENT_PRICE_RE.search(clause)
                     and not NEGATION_RE.search(clause)):
                 problems.append(f"'{r['supplier']}' has only a historical purchase price (from {r['price_date']}), "
@@ -236,6 +247,15 @@ class Evidence:
                                 "own quantity or revenue in the product-level sales data")
         return problems
 
+    def check_supplier_request(self, question: str, *texts: str) -> list[str]:
+        """A supplier-comparison question answered without a comparison must say so (SKU missing or not found)."""
+        if self.suppliers is not None or not is_supplier_question(question):
+            return []
+        if NO_COMPARISON_RE.search(" ".join(t for t in texts if t)):
+            return []
+        return ["the question asks for a supplier comparison, but none was made (no valid SKU), and the answer "
+                "does not say so"]
+
     def check_ranking(self, basis: str | None, *texts: str) -> list[str]:
         """An answer to a product-ranking question must rest on the top_products records."""
         if not basis:
@@ -293,6 +313,23 @@ NO_PRICE_RE = re.compile(r"\b(?:lowest |available |unit |purchase |supplier )?(?
                          re.I)
 CURRENT_PRICE_RE = re.compile(r"\bcurrent(?:ly)?\b|\bquot(?:e|es|ed|ation|ations)\b|\boffer(?:s|ed|ing)?\b|"
                               r"\bprice[- ]list\b", re.I)
+CHEAPEST_RE = re.compile(r"\bcheapest\b|\blowest[- ](?:unit[- ])?(?:price|priced|cost)\b|\bleast expensive\b|"
+                         r"\bbest price\b", re.I)
+ELIGIBLE_CLAIM_RE = re.compile(r"\beligible\b|\brecommended\b", re.I)
+SUPPLIER_Q_RE = re.compile(r"\b(?:suppliers?|vendors?)\b", re.I)
+SUPPLIER_ASK_RE = re.compile(r"\bcompar\w*|\bcheap\w*|\blowest\b|\bprices?\b|\bmoq\b|\bminimum order\b|"
+                             r"\blead[- ]times?\b|\bquot\w*|\bbest\b|\bwhich\b", re.I)
+NO_COMPARISON_RE = re.compile(r"\bnot found\b|\bno sku\b|\bno supplier comparison\b|\bcould not be retrieved\b|"
+                              r"\bcannot be compared\b|\bnot (?:be )?verif\w*|\b(?:not available|unavailable)\b|"
+                              r"\bname (?:a|one) sku\b", re.I)
+
+
+def is_supplier_question(question: str) -> bool:
+    """Asks to compare suppliers / supplier prices, MOQ or lead times (one SKU's supplier comparison)."""
+    q = question or ""
+    return bool(SUPPLIER_Q_RE.search(q) and SUPPLIER_ASK_RE.search(q))
+
+
 CANNOT_MEET_RE = re.compile(r"\b(?:cannot|can't|can not|unable to|won't|will not|could not|couldn't)\s+"
                             r"(?:meet|deliver|arrive|make)\b|\barrives? (?:too )?late\b|\btoo late\b|"
                             r"\bafter the required\b|\bnot (?:in time|feasible)\b|\binfeasible\b", re.I)

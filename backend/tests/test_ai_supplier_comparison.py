@@ -127,7 +127,7 @@ def test_no_order_needed_is_stated_and_suppliers_still_shown(client, manager_h, 
     head = repl(d)["findings"][0]
     assert "no order is currently needed (calculated quantity 0)" in head
     assert sum(f.startswith(("ABC Fashion Traders:", "Sunrise Garments Pvt Ltd:")) for f in repl(d)["findings"]) == 2
-    assert "Lowest price: Sunrise Garments Pvt Ltd" in d["answer"]["answer"]
+    assert "Lowest price (historical purchase price): Sunrise Garments Pvt Ltd" in d["answer"]["answer"]
 
 
 @pytest.mark.parametrize("where", ["summary", "final"])
@@ -183,7 +183,8 @@ def test_cheaper_supplier_that_is_late_is_shown_separately(client, manager_h, sh
                and "cannot meet the required date" in x for x in f)
     assert any(x.startswith("ABC Fashion Traders: ₹300") and "lead time 1 days (recorded)" in x
                and "can meet the required date" in x for x in f)
-    assert ("Lowest price: Sunrise Garments Pvt Ltd; lowest that can meet the date: ABC Fashion Traders; "
+    assert ("Lowest price (historical purchase price): Sunrise Garments Pvt Ltd; lowest that can meet the date: "
+            "ABC Fashion Traders; "
             "recommended: ABC Fashion Traders.") in f
 
 
