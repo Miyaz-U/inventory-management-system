@@ -231,6 +231,12 @@ def replenishment_recommendations(db: Session, a: PickPriority) -> dict:
                if (sup := _supplier(r)) and sup.get("moq")})}
 
 
+def _price_ref(entry: dict | None) -> dict | None:
+    if not entry:
+        return None
+    return {"unit_price": s(entry["unit_price"]), "source": entry["source"], "date": s(entry["date"])}
+
+
 def supplier_options(db: Session, a: Sku) -> dict:
     """Supplier price comparison for one SKU: lowest price, lowest feasible, MOQ, lead time, sources."""
     snap = snapshot(db)
@@ -242,16 +248,31 @@ def supplier_options(db: Session, a: Sku) -> dict:
     for x in cmp["suppliers"]:
         row = {"supplier": x["supplier_name"], "eligible": x["eligible"], "exclusion_reasons": x["exclusion_reasons"]}
         if x["eligible"]:
-            row |= {"unit_price": s(x["used"]["unit_price"]), "price_source": x["used"]["source"],
-                    "price_date": s(x["used"]["date"]), "lead_time_days": x["lead_time_days"],
-                    "lead_time_source": x["lead_time_source"], "feasibility": x["feasibility"],
-                    "quantity": s(x["quantity"]),
+            used = x["used"]
+            listed = used["source"].startswith("price_list")
+            row |= {"unit_price": s(used["unit_price"]), "price_source": used["source"],
+                    "price_date": s(used["date"]),
+                    # A price list is a current offer; purchase history is what was paid before, not a quotation.
+                    "price_type": "current price list" if listed
+                    else "historical purchase price (not a current quotation)",
+                    "price_list_price": _price_ref(x["price_list"]),
+                    "purchase_history_price": _price_ref(x["purchase_history"]),
+                    "lead_time_days": x["lead_time_days"], "lead_time_source": x["lead_time_source"],
+                    "lead_time_note": x["lead_time_note"], "arrival_date": s(x["arrival_date"]),
+                    "feasibility": x["feasibility"], "quantity": s(x["quantity"]),
+                    # Only a price list records a minimum order; purchase history has none.
+                    "min_order_qty": s(used["min_order_qty"]) if listed else None,
+                    "moq_source": "price list" if listed else "none recorded (purchase history)",
                     "moq": None if not x["moq"] else {k: s(v) for k, v in x["moq"].items()},
                     "on_time": x["on_time"]["note"]
                     or f"{x['on_time']['on_time']} of {x['on_time']['completed_orders']}"}
         rows.append(row)
     names = {x["supplier_id"]: x["supplier_name"] for x in cmp["suppliers"]}
-    return _header(snap) | {"sku": r["sku"], "required_date": s(cmp["required_date"]), "suppliers": rows,
+    so_date = r["stock_out"]["stock_out_date"]
+    return _header(snap) | {"sku": r["sku"], "required_date": s(cmp["required_date"]),
+                            "stock_out_date": s(so_date) if so_date else None,
+                            "recommended_qty": s(r["figures"]["recommended_qty"]),
+                            "order_needed": r["figures"]["recommended_qty"] > 0, "suppliers": rows,
                             "recommended": names.get(cmp["recommended"]),
                             "lowest_price": names.get(cmp["lowest_price"]),
                             "lowest_feasible": names.get(cmp["lowest_feasible"]), "arrives_late": cmp["arrives_late"],

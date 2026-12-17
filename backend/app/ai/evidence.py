@@ -12,7 +12,9 @@ source of truth. Text written by a model is checked against them before it is sh
 * product-level sales claims (a product's revenue or units, "top product", "best seller") must come from the
   top_products records: a sentence naming a product may only use that product's own quantity and revenue, never
   the store-wide totals of sales_summary, and an answer to a product-ranking question must name a ranked product
-  (or say the ranking cannot be verified when no product data was retrieved).
+  (or say the ranking cannot be verified when no product data was retrieved);
+* supplier claims must match supplier_options: no "no supplier data" when suppliers are listed, a historical purchase
+  price is never a current offer or quotation, and a supplier's ability to meet the required date is as calculated.
 
 A text that fails is replaced by the built-in (deterministic) explanation. Nothing here calls a model.
 """
@@ -72,6 +74,7 @@ class Evidence:
     products: dict[str, dict] | None = None  # top_products rows by lower-case name; None = not retrieved
     ranked_by: str | None = None
     ranking_days: int | None = None
+    suppliers: dict[str, dict] | None = None  # supplier_options rows by lower-case name; None = not retrieved
 
     @classmethod
     def from_data(cls, *datas: dict) -> "Evidence":
@@ -96,6 +99,8 @@ class Evidence:
                 ev.records = vs.get("total", len(vs.get("variants", [])))
             elif (st := data.get("stock_summary")) and ev.records is None:
                 ev.records = st.get("active_variants")
+            if (so := data.get("supplier_options")) is not None:
+                ev.suppliers = {r["supplier"].lower(): r for r in so.get("suppliers", []) if r.get("supplier")}
             if (tp := data.get("top_products")) is not None:
                 ev.products = {p["name"].lower(): p for p in tp.get("products", []) if p.get("name")}
                 ev.ranked_by, ev.ranking_days = tp.get("ranked_by", "quantity"), tp.get("days")
@@ -154,6 +159,36 @@ class Evidence:
                 problems.append("advises ordering, but the replenishment calculation currently recommends no orders")
         if self.products is not None:
             problems += self._check_products(sent, negated)
+        if self.suppliers:
+            problems += self._check_suppliers(sent)
+        return problems
+
+    def _check_suppliers(self, sent: str) -> list[str]:
+        problems = []
+        eligible = [r for r in self.suppliers.values() if r["eligible"]]
+        if NO_SUPPLIER_RE.search(sent):
+            problems.append(f"says there is no supplier data, but the supplier comparison lists "
+                            f"{len(self.suppliers)} supplier(s)")
+        elif eligible and NO_PRICE_RE.search(sent):
+            problems.append("says the supplier price or lead time cannot be determined, but the supplier comparison "
+                            "gives them")
+        for clause in CLAUSE_RE.split(sent):
+            low = clause.lower()
+            named = [r for n, r in self.suppliers.items() if n in low and r["eligible"]]
+            if len(named) != 1:
+                continue
+            r = named[0]
+            if (r["price_type"].startswith("historical") and CURRENT_PRICE_RE.search(clause)
+                    and not NEGATION_RE.search(clause)):
+                problems.append(f"'{r['supplier']}' has only a historical purchase price (from {r['price_date']}), "
+                                "but it is described as a current price or quotation")
+            cannot = CANNOT_MEET_RE.search(clause)
+            if cannot and r["feasibility"] == "can meet date":
+                problems.append(f"'{r['supplier']}' is described as unable to meet the date, but the comparison says "
+                                "it can meet the required date")
+            elif not cannot and CAN_MEET_RE.search(clause) and r["feasibility"] != "can meet date":
+                problems.append(f"'{r['supplier']}' is described as able to meet the date, but the comparison says it "
+                                f"arrives {r['arrival_date']}, after the required date")
         return problems
 
     def _named_products(self, text: str) -> list[str]:
@@ -242,6 +277,27 @@ class Evidence:
                         + (f" ({', '.join(sorted(allowed))})" if allowed else " (none is calculated for it)")
                         + (f"; {raw} is the quantity calculated for {', '.join(others[:3])}" if others else ""))
         return problems
+
+
+# --- suppliers -----------------------------------------------------------------------------------------------
+NO_SUPPLIER_RE = re.compile(
+    r"\bno suppliers?\b[^.]{0,20}?\b(?:data|information|records?|details|prices?|pricing)\b|"
+    r"\bsuppliers? (?:data|information|details|records?|pricing) (?:is |are |was |were )?"
+    r"(?:not available|unavailable|missing|empty)\b|"
+    r"\bno suppliers? (?:are |is |were |was )?(?:available|found|listed|recorded)\b", re.I)
+NO_PRICE_RE = re.compile(r"\b(?:lowest |available |unit |purchase |supplier )?(?:price|lead time)s?\b[^.]{0,60}?"
+                         r"\b(?:cannot|can't|could not|couldn't) be (?:determined|found|calculated|given)\b|"
+                         r"\b(?:cannot|can't|unable to) determine (?:the |a |any )?(?:lowest |available |unit )?"
+                         r"(?:price|lead time)|"
+                         r"\bno (?:lowest |available |unit )*(?:price|lead time)\b[^.]{0,60}?\bcan be determined\b",
+                         re.I)
+CURRENT_PRICE_RE = re.compile(r"\bcurrent(?:ly)?\b|\bquot(?:e|es|ed|ation|ations)\b|\boffer(?:s|ed|ing)?\b|"
+                              r"\bprice[- ]list\b", re.I)
+CANNOT_MEET_RE = re.compile(r"\b(?:cannot|can't|can not|unable to|won't|will not|could not|couldn't)\s+"
+                            r"(?:meet|deliver|arrive|make)\b|\barrives? (?:too )?late\b|\btoo late\b|"
+                            r"\bafter the required\b|\bnot (?:in time|feasible)\b|\binfeasible\b", re.I)
+CAN_MEET_RE = re.compile(r"\bcan (?:meet|deliver|arrive|make)\b|\b(?:arrives?|delivers?|deliver) (?:in time|"
+                         r"before the required|by the required)\b|\bfeasible\b|\bon schedule\b", re.I)
 
 
 # --- product-level sales -------------------------------------------------------------------------------------

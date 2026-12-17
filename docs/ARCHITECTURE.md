@@ -353,6 +353,11 @@ received, closed-short, rejected and cancelled orders contribute nothing.
 * **SKUs in questions:** a SKU-shaped word in the question filters the plan or reaches `supplier_options` only if
   it is an active variant's SKU (read-only lookup, `resolve_sku`); durations ("14-day") and ordinary hyphenated
   words ("low-stock") are ignored, so general questions use the all-variant workflow.
+* **Supplier comparisons:** `supplier_options` labels each price (`price_type`: current price list, or historical
+  purchase price – not a current quotation), the lead time (recorded, or the configured default – an assumption),
+  arrival vs required date, MOQ source and exclusions. The built-in statement (`supplier_comparison_statement`) leads
+  the replenishment findings and the answer; model text that says no supplier data exists, calls a historical price
+  current, or contradicts a supplier's feasibility is rejected.
 * **Source of truth:** one snapshot per question (`app/ai/replenishment_tools.py`): the R2 engine at one instant T
   with `persist=False` — missing spike rows computed in memory (`read_rows`), nothing saved. All three agents see
   the same T. Quantities, dates, suppliers and key figures always come from it.
