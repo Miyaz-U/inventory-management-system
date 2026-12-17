@@ -362,7 +362,11 @@ DMY_RE = re.compile(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b")
 D_MON_RE = re.compile(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+{_MON}\b(?:,?\s+(\d{{4}})\b)?", re.I)
 MON_D_RE = re.compile(rf"\b{_MON}\s+(\d{{1,2}})(?:st|nd|rd|th)?\b(?:,?\s+(\d{{4}})\b)?", re.I)
 # Identifiers: SKUs, or a word of 2+ letters followed by digits ("TSH100", "JNS32W"); not "Rs450"/"INR450".
-IDENT_RE = re.compile(rf"{SKU_RE.pattern}|\b(?!(?:rs|inr)\d)[A-Za-z]{{2,}}\d[A-Za-z0-9]*(?:-[A-Za-z0-9]+)*\b", re.I)
+# Identifiers (SKUs, style codes) are not figures; a duration such as "14-day" is not an identifier: its number is
+# checked like any other figure.
+_DURATION_WORD = r"\b\d+-(?:days?|weeks?|months?|years?|hours?|minutes?)\b"
+IDENT_RE = re.compile(rf"(?!{_DURATION_WORD}){SKU_RE.pattern}|"
+                      rf"\b(?!(?:rs|inr)\d)[A-Za-z]{{2,}}\d[A-Za-z0-9]*(?:-[A-Za-z0-9]+)*\b", re.I)
 LIST_MARK_RE = re.compile(r"(?m)^\s*(?:\(?\d{1,2}[.)]|#\d{1,2}[.:]?|step\s+\d{1,2}[.:])\s+", re.I)
 
 

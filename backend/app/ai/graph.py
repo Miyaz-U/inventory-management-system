@@ -19,6 +19,7 @@ from typing import Annotated, Any, TypedDict
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
+from sqlalchemy import func, select
 
 from app.ai import tools as T
 from app.ai.evidence import (
@@ -34,6 +35,7 @@ from app.ai.evidence import (
 )
 from app.ai.llm import LLMError, structured
 from app.ai.schemas import AgentResult, AgentSummary, FinalAnswer, Route, ToolPlan
+from app.models import ProductVariant
 from app.services.queries import today_local
 
 NODE = {"inventory": "inventory_agent", "sales": "sales_agent", "replenishment": "replenishment_agent"}
@@ -163,9 +165,32 @@ def _has(text: str, words) -> bool:
 
 
 
-def deterministic_plan(agent: str, q: str, route: list[str] | None = None) -> list[dict]:
+# "14-day", "7-days", "2-week", "3-month", "1-year": durations, never SKUs (generated SKUs are STYLE-COLOUR-SIZE).
+DURATION_RE = re.compile(r"^\d+-(?:days?|weeks?|months?|years?|hours?|minutes?)$", re.I)
+_UNSET = object()
+
+
+def sku_candidates(q: str) -> list[str]:
+    """SKU-shaped words in a question (upper-cased), durations excluded. Not yet known to exist."""
+    return list(dict.fromkeys(c for c in SKU_RE.findall(q.upper()) if not DURATION_RE.match(c)))
+
+
+def resolve_sku(db, q: str) -> str | None:
+    """The first SKU-shaped word in the question that is an active variant's SKU (read-only lookup); words such as
+    LOW-STOCK or PRE-ORDER that are not real SKUs are ignored, so the plan stays an all-variant one."""
+    if not (cands := sku_candidates(q)):
+        return None
+    found = {s.upper(): s for s in db.scalars(select(ProductVariant.sku).where(
+        func.upper(ProductVariant.sku).in_(cands), ProductVariant.is_active.is_(True)))}
+    return next((found[c] for c in cands if c in found), None)
+
+
+def deterministic_plan(agent: str, q: str, route: list[str] | None = None, sku: Any = _UNSET) -> list[dict]:
+    """Fixed tool plan. `sku` is the SKU confirmed in the database (None = none); when not given, the first
+    SKU-shaped word (durations excluded) is used."""
     text, days = q.lower(), period_days(q)
-    sku = (SKU_RE.findall(q.upper()) or [None])[0]
+    if sku is _UNSET:
+        sku = (sku_candidates(q) or [None])[0]
     pick = {"limit": 8} | ({"query": sku} if sku else {})
     if agent == "replenishment":
         plan = [{"name": "replenishment_recommendations", "args": pick}]
@@ -546,7 +571,15 @@ def make_agent(agent: str):
             except LLMError as e:
                 fallbacks.append(f"{agent} agent planning: {e}")
         if plan is None:
-            plan = deterministic_plan(agent, q, state.get("route"))
+            sku = None
+            if sku_candidates(q):  # only a SKU that exists is used as a filter or for supplier_options
+                lookup = ctx["make_db"]()
+                try:
+                    sku = resolve_sku(lookup, q)
+                finally:
+                    lookup.rollback()
+                    lookup.close()
+            plan = deterministic_plan(agent, q, state.get("route"), sku=sku)
         basis = ranking_basis(q) if agent == "sales" else None
         if basis:  # product rankings come from the product records, whatever the model planned
             plan = ensure_ranking_call(plan, basis, period_days(q))
