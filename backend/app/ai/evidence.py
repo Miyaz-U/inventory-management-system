@@ -134,6 +134,11 @@ class Evidence:
                     if not skus & self.order:
                         problems.append(f"'{label}' is advised for ordering, but the replenishment calculation "
                                         "recommends no order for it")
+            elif self.low is not None:  # no replenishment calculation: only variants below their reorder level
+                for label, skus in mentioned:
+                    if not skus & self.low:
+                        problems.append(f"'{label}' is advised for reordering, but it is not strictly below its "
+                                        "reorder level")
             problems += self._check_quantities(sent, mentioned)
             if self.total_recommendations == 0:
                 problems.append("advises ordering, but the replenishment calculation currently recommends no orders")

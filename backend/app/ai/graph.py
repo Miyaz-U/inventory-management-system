@@ -196,8 +196,7 @@ def inventory_summary(data: dict) -> AgentSummary:
     if low := data.get("low_stock_items", {}).get("items"):
         findings += [f"{i['product']} {i['size']}/{i['color']} ({i['sku']}): {i['stock']} left, reorder at "
                      f"{i['reorder_level']}" for i in low[:5]]
-        recs.append(f"Advice: review the {data['low_stock_items']['total_low']} variants below their reorder "
-                    f"level (a configured threshold, not an order quantity), starting with {low[0]['sku']}.")
+    recs += low_stock_recommendations(data)
     if dead := data.get("dead_stock", {}):
         if dead["items"]:
             findings.append(f"{len(dead['items'])} in-stock variants had no sales in {dead['days']} days "
@@ -226,6 +225,31 @@ def inventory_summary(data: dict) -> AgentSummary:
         summary = ("Inventory results from read-only queries are listed below." if any(data.values())
                    else "No inventory data found.")
     return AgentSummary(summary=summary, findings=findings[:10], recommendations=recs[:6])
+
+
+NO_LOW_STOCK = "No product variants are strictly below their reorder level."
+
+
+def low_stock_statement(data: dict) -> list[str]:
+    """The threshold result, stated from the same filtered records as the findings (stock < reorder level)."""
+    if (ls := data.get("low_stock_items")) is None:
+        return []
+    if not ls["total_low"]:
+        return [NO_LOW_STOCK]
+    shown = ", ".join(f"{i['sku']} (stock {i['stock']}, reorder level {i['reorder_level']})" for i in ls["items"][:5])
+    more = f" and {ls['total_low'] - len(ls['items'][:5])} more" if ls["total_low"] > len(ls["items"][:5]) else ""
+    return [f"{ls['total_low']} product variant(s) are strictly below their reorder level: {shown}{more}."]
+
+
+def low_stock_recommendations(data: dict) -> list[str]:
+    """Advice only for variants in the filtered low-stock records; none when no variant qualifies."""
+    ls = data.get("low_stock_items") or {}
+    if not ls.get("items"):
+        return []
+    skus = ", ".join(i["sku"] for i in ls["items"][:5])
+    more = f" and {ls['total_low'] - len(ls['items'][:5])} more" if ls["total_low"] > len(ls["items"][:5]) else ""
+    return [f"Advice: review restocking the {ls['total_low']} variant(s) strictly below their reorder level "
+            f"(a configured threshold, not an order quantity): {skus}{more}."]
 
 
 def variant_stock_statement(vs: dict) -> str:
@@ -518,6 +542,10 @@ def make_agent(agent: str):
                 fallbacks.append(f"{agent} agent summary: {e}")
         if summary is None:
             summary = TEMPLATES[agent](data)
+        if agent == "inventory":
+            # Threshold facts and advice always come from the filtered records, never from the model.
+            summary.findings = low_stock_statement(data) + summary.findings
+            summary.recommendations = TEMPLATES["inventory"](data).recommendations
         if agent == "replenishment":
             # Calculated facts are added whether the explanation came from the model or the built-in text.
             summary.findings = (_cross_check(data, state.get("results", [])) + low_stock_without_order(data)
@@ -582,6 +610,14 @@ def finalize(state: State, config: RunnableConfig) -> dict:
             recs.insert(0, f"Advice: review restocking {', '.join(clash)} first — they sell fast and stock is at or "
                            "below the reorder level.")
     findings, recs = dedupe(findings), dedupe(recs)
+    # Supervisor check: no recommendation may contradict the deterministic results of any agent.
+    evidence = Evidence.from_data(*by_agent.values())
+    if dropped := [x for x in recs if evidence.check(x)]:
+        recs = [x for x in recs if x not in dropped]
+        dropped_notes = [f"supervisor: removed a recommendation that contradicted the calculated evidence "
+                         f"({evidence.check(x)[0]})" for x in dropped]
+    else:
+        dropped_notes = []
     statement = calculation_statement(rr)
     tools_used = sorted({t["tool"] for t in state.get("trace", []) if t.get("status") == "ok"})
     answer = " ".join(dedupe(([statement] if statement else []) + [r["summary"] for r in ordered]))
@@ -614,10 +650,10 @@ def finalize(state: State, config: RunnableConfig) -> dict:
             reasoning, mode = fa.reasoning_summary, "llm"
         except LLMError as e:
             return {"answer": _answer(answer, reasoning, figures, findings, recs, results, state),
-                    "fallbacks": [f"supervisor summary: {e}"],
+                    "fallbacks": [f"supervisor summary: {e}"], "limitations": dropped_notes,
                     "trace": [{"step": "finalize", "mode": "deterministic"}]}
     return {"answer": _answer(answer, reasoning, figures, findings, recs, results, state),
-            "trace": [{"step": "finalize", "mode": mode}]}
+            "limitations": dropped_notes, "trace": [{"step": "finalize", "mode": mode}]}
 
 
 def _answer(answer, reasoning, figures, findings, recs, results, state) -> dict:

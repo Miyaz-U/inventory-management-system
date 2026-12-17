@@ -76,7 +76,10 @@ def test_inventory_agent_answer_and_evidence_agree(client, manager_h, db, tees):
     assert [i["sku"] for i in low["items"]] == [BELOW] and low["total_low"] == 1
     text = " ".join([a["answer"], *a["findings"], *a["recommendations"]])
     assert "1 variants are below their reorder level" in a["answer"]
-    assert "review the 1 variants below their reorder level" in text and f"starting with {BELOW}" in text
+    assert a["recommendations"] == ["Advice: review restocking the 1 variant(s) strictly below their reorder level "
+                                    f"(a configured threshold, not an order quantity): {BELOW}."]
+    assert f"1 product variant(s) are strictly below their reorder level: {BELOW} (stock 4, reorder level 5)." \
+        in a["findings"]
     assert EQUAL not in text and ABOVE not in text
     assert Evidence.from_data(*[r["data"] for r in a["agent_results"]]).check(text) == []
     assert snapshot(db) == before
@@ -117,3 +120,105 @@ def test_model_calling_equal_or_above_low_stock_is_rejected(client, manager_h, t
     assert sku not in " ".join([a["answer"], *a["findings"], *a["recommendations"]])
     lim = " ".join(a["limitations"])
     assert f"'{sku}' is described as low stock (below the reorder level), but the calculation does not say so" in lim
+
+
+# ---------- recommendations come only from the filtered records ----------
+STRICT_Q = ("Which product variants are strictly below their reorder level? Show the exact SKU, current stock, "
+            "and reorder level. Treat stock equal to the reorder level as not below it.")
+
+
+def model_inventory_run(use_llm, recs, answer="Only the listed variants are strictly below their reorder level."):
+    use_llm([{"agents": ["inventory"], "reason": "reorder threshold"},
+             {"calls": [{"name": "low_stock_items", "args": {"limit": 10}}]},
+             {"summary": "Variants compared with their reorder level.", "findings": [], "recommendations": recs},
+             {"answer": answer, "reasoning_summary": "low_stock_items"}])
+
+
+def all_recs(a):
+    return [*a["recommendations"], *(x for r in a["agent_results"] for x in r["recommendations"])]
+
+
+@pytest.mark.parametrize("stock,included", [("4", True), ("5", False), ("6", False)])
+def test_single_variant_boundary_drives_findings_and_recommendations(client, manager_h, use_llm, stock, included):
+    p = client.post(f"{API}/products", headers=manager_h, json={
+        "style_code": "TSH-100", "name": "Basic Tee", "mrp": "599", "selling_price": "599", "cost_price": "250"}).json()
+    v = client.post(f"{API}/products/{p['id']}/variants", headers=manager_h,
+                    json={"sizes": ["S"], "colors": ["Black"], "reorder_level": "5"}).json()[0]
+    client.post(f"{API}/inventory/stock-in", headers=manager_h,
+                json={"variant_id": v["id"], "quantity": stock, "unit_cost": "250"})
+    model_inventory_run(use_llm, [f"Reorder {EQUAL}"])
+    a = ask(client, manager_h, STRICT_Q).json()["answer"]
+    inv = inventory_of(a)
+    assert [i["sku"] for i in inv["data"]["low_stock_items"]["items"]] == ([EQUAL] if included else [])
+    recs = all_recs(a)
+    if included:
+        assert f"1 product variant(s) are strictly below their reorder level: {EQUAL} (stock 4, reorder level 5)." \
+            in a["findings"]
+        assert a["recommendations"] == [
+            "Advice: review restocking the 1 variant(s) strictly below their reorder level (a configured threshold, "
+            f"not an order quantity): {EQUAL}."]
+        assert recs and all(EQUAL in x for x in recs) and "Reorder TSH100-BLA-S" not in recs
+    else:
+        assert "No product variants are strictly below their reorder level." in a["findings"]
+        assert recs == []
+        assert not any("Reorder" in x for x in [*a["findings"], a["answer"]])
+
+
+def inventory_of(a):
+    return next(r for r in a["agent_results"] if r["agent"] == "inventory")
+
+
+def test_mixed_variants_model_cannot_add_equal_or_above(client, manager_h, tees, use_llm):
+    """The reported case: the model recommends reordering the variant at exactly its reorder level."""
+    model_inventory_run(use_llm, [f"Reorder {EQUAL}", f"Reorder {ABOVE}", f"Reorder {BELOW}"])
+    a = ask(client, manager_h, STRICT_Q).json()["answer"]
+    # The model's summary recommended reordering EQUAL/ABOVE, so it is rejected and the built-in text is shown.
+    assert a["mode"] == "fallback"
+    assert any(f"'{EQUAL}' is advised for reordering, but it is not strictly below its reorder level" in x
+               for x in a["limitations"])
+    inv = inventory_of(a)
+    assert [i["sku"] for i in inv["data"]["low_stock_items"]["items"]] == [BELOW]
+    recs = all_recs(a)
+    assert recs and all(BELOW in x and EQUAL not in x and ABOVE not in x for x in recs)
+    assert inv["recommendations"] == a["recommendations"] == [
+        "Advice: review restocking the 1 variant(s) strictly below their reorder level (a configured threshold, "
+        f"not an order quantity): {BELOW}."]
+    assert f"1 product variant(s) are strictly below their reorder level: {BELOW} (stock 4, reorder level 5)." \
+        in a["findings"]
+
+
+def test_no_qualifying_variants_means_no_recommendations(client, manager_h, use_llm):
+    p = client.post(f"{API}/products", headers=manager_h, json={
+        "style_code": "TSH-100", "name": "Basic Tee", "mrp": "599", "selling_price": "599", "cost_price": "250"}).json()
+    for v in client.post(f"{API}/products/{p['id']}/variants", headers=manager_h,
+                         json={"sizes": ["S", "L"], "colors": ["Black"], "reorder_level": "5"}).json():
+        client.post(f"{API}/inventory/stock-in", headers=manager_h,
+                    json={"variant_id": v["id"], "quantity": "5" if v["size"] == "S" else "6", "unit_cost": "250"})
+    for model in (False, True):
+        if model:
+            model_inventory_run(use_llm, [f"Reorder {EQUAL}", f"Restock {ABOVE} soon"])
+        a = ask(client, manager_h, STRICT_Q).json()["answer"]
+        assert a["mode"] == ("fallback" if model else "deterministic")
+        if model:
+            # Rejected either by the figure check (no tool returned these SKUs) or the reorder-threshold check.
+            assert any("inventory agent summary" in x for x in a["limitations"]), a["limitations"]
+        assert "No product variants are strictly below their reorder level." in a["findings"]
+        assert all_recs(a) == []
+        assert inventory_of(a)["data"]["low_stock_items"]["total_low"] == 0
+
+
+def test_final_answer_cannot_contradict_the_deterministic_findings(client, manager_h, tees, use_llm):
+    model_inventory_run(use_llm, [], answer=f"{EQUAL} is below its reorder level, so reorder {EQUAL}.")
+    a = ask(client, manager_h, STRICT_Q).json()["answer"]
+    assert EQUAL not in a["answer"]
+    assert any("supervisor summary" in x and "contradicted" in x for x in a["limitations"])
+    texts = [a["answer"], *a["findings"], *a["recommendations"]]
+    assert Evidence.from_data(*[r["data"] for r in a["agent_results"]]).check(*texts) == []
+
+
+@pytest.mark.parametrize("sku,ok", [(BELOW, True), (EQUAL, False), (ABOVE, False)])
+def test_reorder_advice_is_checked_against_the_threshold_set(sku, ok):
+    ev = Evidence.from_data({"low_stock_items": {"items": [], "total_low": 1, "_skus": [BELOW]}})
+    problems = ev.check(f"Reorder {sku}.")
+    assert problems == ([] if ok else [f"'{sku}' is advised for reordering, but it is not strictly below its "
+                                       "reorder level"])
