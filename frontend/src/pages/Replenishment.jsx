@@ -10,6 +10,8 @@ import {
   DATA_LABEL,
   FESTIVAL_SOURCE,
   PRICE_SOURCE,
+  isQuotation,
+  moqLabel,
   PRIORITY,
   REC_STATUS,
   SETTING_GROUPS,
@@ -324,7 +326,16 @@ function RecRows({ rec, open, onToggle, onChanged, onError }) {
           {d.overdue && <span className="ml-1 text-xs text-red-600">overdue</span>}
         </Td>
         <Td right>{qty(rec.recommended_qty)}</Td>
-        <Td>{sup ? sup.supplier_name : <span className="text-amber-700">No eligible supplier</span>}</Td>
+        <Td>
+          {sup ? (
+            sup.supplier_name
+          ) : d.suppliers?.price_confirmation_required ? (
+            <Badge color="amber">Price confirmation required</Badge>
+          ) : (
+            <span className="text-amber-700">No eligible supplier</span>
+          )}
+          {rec.status === 'approved' && !d.approved?.price_confirmed && <div className="text-xs text-amber-700">Price not confirmed</div>}
+        </Td>
         <Td className="whitespace-nowrap">{day(d.order_by)}</Td>
         <Td className="whitespace-nowrap">{day(d.stock_out?.stock_out_date)}</Td>
         <Td className="capitalize">{d.support?.level ?? '—'}</Td>
@@ -528,11 +539,14 @@ export function SupplierComparison({ s }) {
     <section className="rounded-lg bg-white p-4 ring-1 ring-slate-200" data-testid="supplier-comparison">
       <h3 className="mb-1 text-sm font-semibold text-slate-800">Supplier comparison</h3>
       <p className="mb-3 text-xs text-slate-500">
-        Lowest eligible unit price is recommended. Needed by {day(s.required_date)}. {s.total_cost_note}
+        Only a current price-list quotation can be recommended; historical purchase prices are reference only. Needed by {day(s.required_date)}. {s.total_cost_note}
         {s.historical_label ? ` · ${s.historical_label}` : ''}
       </p>
       {s.no_supplier_reason && <Alert>{s.no_supplier_reason}</Alert>}
-      {s.arrives_late && rows.length > 0 && <p className="mb-2 text-xs font-medium text-amber-700">No eligible supplier can deliver before the projected stock-out.</p>}
+      {s.price_confirmation_required && (
+        <p className="mb-2 text-xs font-medium text-amber-700">Price confirmation required: choose a supplier and confirm the unit price when approving.</p>
+      )}
+      {s.arrives_late && rows.length > 0 && <p className="mb-2 text-xs font-medium text-amber-700">No current quotation can deliver before the projected stock-out.</p>}
       {rows.length > 0 && (
         <Table head={['Supplier', { label: 'Unit price', right: true }, 'Price source', 'Lead time', 'Delivery', { label: 'Qty', right: true }, 'MOQ', { label: 'Goods', right: true }, { label: 'Total', right: true }]}>
           {rows.map((r) => (
@@ -541,8 +555,9 @@ export function SupplierComparison({ s }) {
                 <div className="font-medium">{r.supplier_name}</div>
                 <div className="flex flex-wrap gap-1">
                   {s.recommended === r.supplier_id && <Badge color="green">Recommended</Badge>}
-                  {s.lowest_price === r.supplier_id && <Badge color="brand">Lowest price</Badge>}
-                  {s.lowest_feasible === r.supplier_id && <Badge color="blue">Lowest that arrives in time</Badge>}
+                  {s.lowest_price === r.supplier_id && <Badge color="brand">{isQuotation(r) ? 'Lowest price' : 'Lowest price (historical)'}</Badge>}
+                  {s.lowest_current_quotation === r.supplier_id && s.lowest_price !== r.supplier_id && <Badge color="brand">Lowest current quotation</Badge>}
+                  {s.lowest_feasible === r.supplier_id && <Badge color="blue">{isQuotation(r) ? 'Lowest that arrives in time' : 'Arrives in time (historical price)'}</Badge>}
                   {!r.eligible && <Badge color="red">Not eligible</Badge>}
                 </div>
                 {r.exclusion_reasons?.length > 0 && <div className="text-xs text-red-600">{r.exclusion_reasons.join('; ')}</div>}
@@ -570,11 +585,14 @@ export function SupplierComparison({ s }) {
                 <div className={r.feasibility === 'can meet date' ? 'text-emerald-700' : 'text-amber-700'}>{r.feasibility}</div>
               </Td>
               <Td right>{qty(r.quantity)}</Td>
-              <Td className="text-xs">{r.moq ? `Min ${qty(r.moq.min_order_qty)}: +${qty(r.moq.extra_units)} units, +${formatINR(r.moq.extra_cost)}` : '—'}</Td>
+              <Td className="text-xs">
+                {r.moq ? `Min ${qty(r.moq.min_order_qty)}: +${qty(r.moq.extra_units)} units, +${formatINR(r.moq.extra_cost)}` : moqLabel(r)}
+              </Td>
               <Td right>{r.goods_cost ? formatINR(r.goods_cost) : '—'}</Td>
               <Td right>
                 {r.total_cost ? formatINR(r.total_cost) : '—'}
                 {r.order_charge === null && r.eligible && <div className="text-xs text-slate-500">order charge unknown</div>}
+                {r.order_charge !== null && r.order_charge !== undefined && r.eligible && <div className="text-xs text-slate-500">incl. order charge {formatINR(r.order_charge)}</div>}
               </Td>
             </tr>
           ))}
@@ -589,13 +607,21 @@ export function SupplierComparison({ s }) {
 
 function RecActions({ rec, onChanged, onError }) {
   const rows = (rec.data.suppliers?.suppliers ?? []).filter((r) => r.eligible)
+  const startSupplier = String(rec.supplier_id ?? rec.data.suppliers?.recommended ?? '')
+  // The confirmed price starts as the current quotation; a historical purchase price is never pre-filled.
+  const quotedPrice = (sid) => {
+    const r = rows.find((x) => String(x.supplier_id) === sid)
+    return isQuotation(r) ? String(Number(r.used.unit_price)) : ''
+  }
   const [mode, setMode] = useState(null)
-  const [supplier, setSupplier] = useState(String(rec.data.suppliers?.recommended ?? rows[0]?.supplier_id ?? ''))
+  const [supplier, setSupplier] = useState(startSupplier)
+  const [price, setPrice] = useState(quotedPrice(startSupplier))
   const [reason, setReason] = useState('')
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
   const chosen = rows.find((r) => String(r.supplier_id) === supplier)
-  if (rec.status !== 'open' && rec.status !== 'approved') return null
+  const confirmed = Boolean(rec.data.approved?.price_confirmed)
+  if (rec.status !== 'open' && !(rec.status === 'approved' && !confirmed)) return null
 
   const send = async (path, body) => {
     setBusy(true)
@@ -611,31 +637,68 @@ function RecActions({ rec, onChanged, onError }) {
       setBusy(false)
     }
   }
-  const approve = (accept_moq) => send('approve', { supplier_id: Number(supplier), accept_moq, reason })
+  const approve = (accept_moq) => {
+    if (!chosen) return setErr('Choose a supplier.')
+    if (!(Number(price) > 0)) return setErr('Enter the confirmed unit price.')
+    send('approve', { supplier_id: Number(supplier), unit_price: price, accept_moq, reason })
+  }
   const dismiss = () => {
     if (!reason.trim()) return setErr('Enter a reason for dismissing.')
     send('dismiss', { reason: reason.trim() })
   }
+  const options = [
+    ...(startSupplier ? [] : [{ value: '', label: 'Choose a supplier…' }]),
+    ...rows.map((r) => ({
+      value: String(r.supplier_id),
+      label: `${r.supplier_name} — ${formatINR(r.used.unit_price)} ${isQuotation(r) ? 'current quotation' : 'historical, not a quotation'} · ${qty(r.quantity)} units · ${r.feasibility}`,
+    })),
+  ]
 
   return (
     <div className="mt-4 flex flex-wrap gap-2">
-      {rec.status === 'open' && (
-        <Button onClick={() => setMode('approve')} disabled={!rows.length}>
-          Approve…
-        </Button>
-      )}
+      <Button onClick={() => setMode('approve')} disabled={!rows.length}>
+        {rec.status === 'approved' ? 'Confirm price…' : 'Approve…'}
+      </Button>
       <Button variant="secondary" onClick={() => setMode('dismiss')}>
         Dismiss…
       </Button>
+      {rec.status === 'approved' && !confirmed && (
+        <p className="w-full text-xs text-amber-700">Approved before price confirmation was required: confirm the supplier and unit price before creating a draft order.</p>
+      )}
       <Modal open={mode === 'approve'} title={`Approve ${rec.data.sku}`} onClose={() => setMode(null)}>
         <div className="space-y-4">
           <p className="text-sm text-slate-600">Approving records your decision only. Stock and purchases change when a purchase order is created, approved and received.</p>
+          {!startSupplier && (
+            <div className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900" role="note">
+              Price confirmation required: no current quotation backs a supplier. Choose a supplier and confirm the price with them.
+            </div>
+          )}
           <Select
             label="Supplier"
             value={supplier}
-            onChange={(e) => setSupplier(e.target.value)}
-            options={rows.map((r) => ({ value: String(r.supplier_id), label: `${r.supplier_name} — ${formatINR(r.used.unit_price)} · ${qty(r.quantity)} units · ${r.feasibility}` }))}
+            onChange={(e) => {
+              setSupplier(e.target.value)
+              setPrice(quotedPrice(e.target.value))
+            }}
+            options={options}
           />
+          <Input
+            label="Confirmed unit price (₹, excl. GST)"
+            type="number"
+            min="0.01"
+            step="0.01"
+            inputMode="decimal"
+            value={price}
+            onChange={(e) => setPrice(e.target.value)}
+            required
+          />
+          {chosen && (
+            <p className="text-xs text-slate-500" data-testid="price-reference">
+              {isQuotation(chosen)
+                ? `Reference: current quotation ${formatINR(chosen.used.unit_price)} (${PRICE_SOURCE[chosen.used.source]}, from ${day(chosen.used.date)}).`
+                : `Reference only: historical purchase price ${formatINR(chosen.used.unit_price)} on ${day(chosen.used.date)} — not a quotation. Confirm the current price with the supplier.`}
+            </p>
+          )}
           {chosen?.moq && (
             <div className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900" role="note">
               Minimum order is {qty(chosen.moq.min_order_qty)}: ordering {qty(chosen.moq.adjusted_qty)} means {qty(chosen.moq.extra_units)} extra units costing{' '}
@@ -656,7 +719,7 @@ function RecActions({ rec, onChanged, onError }) {
               </>
             ) : (
               <Button onClick={() => approve(undefined)} loading={busy}>
-                Approve {qty(chosen?.quantity)} units
+                {chosen ? `Approve ${qty(chosen.quantity)} units` : 'Approve'}
               </Button>
             )}
           </div>

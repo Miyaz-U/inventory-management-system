@@ -42,9 +42,20 @@ export const DATA_LABEL = {
 }
 
 export const PRICE_SOURCE = {
-  price_list_variant: 'Price list (variant)',
-  price_list_product: 'Price list (product)',
-  purchase_history: 'Purchase history',
+  price_list_variant: 'Current price list (variant)',
+  price_list_product: 'Current price list (product)',
+  purchase_history: 'Historical purchase price (not a quotation)',
+}
+
+/** A current quotation: the price comes from a valid price list, not purchase history. */
+export const isQuotation = (row) => Boolean(row?.used?.source?.startsWith('price_list'))
+
+/** Minimum order as recorded: a price-list minimum of 1 is the stored default, so it means no minimum. */
+export function moqLabel(row) {
+  if (!row?.used) return '—'
+  if (!isQuotation(row)) return 'Not recorded'
+  const m = Number(row.used.min_order_qty)
+  return m > 1 ? `Min ${m}` : 'No minimum'
 }
 
 export const FESTIVAL_SOURCE = (s = '') => {

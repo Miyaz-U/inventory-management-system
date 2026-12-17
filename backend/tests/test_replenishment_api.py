@@ -81,10 +81,16 @@ def test_approve_dismiss_and_draft_orders_once(client, db, manager_h):
     seed_demo(db)
     recs = _plan(client, manager_h)["plan"]["recommendations"]
     a, b = recs[0], recs[1]
-    r = client.post(f"{API}/replenishment/recommendations/{a['id']}/approve", headers=manager_h,
-                    json={"reason": "ok"})
+    # Demo data has purchase history only (no current quotation): no supplier is assigned.
+    assert a["supplier_id"] is None and a["data"]["suppliers"]["price_confirmation_required"] is True
+    sid = next(s["supplier_id"] for s in a["data"]["suppliers"]["suppliers"] if s["eligible"])
+    url = f"{API}/replenishment/recommendations/{a['id']}/approve"
+    assert client.post(url, headers=manager_h, json={"reason": "ok"}).json()["detail"]["code"] == "supplier_required"
+    assert client.post(url, headers=manager_h, json={"supplier_id": sid}).json()["detail"]["code"] == \
+        "price_confirmation_required"
+    r = client.post(url, headers=manager_h, json={"supplier_id": sid, "unit_price": "275.5", "reason": "ok"})
     assert r.status_code == 200, r.text
-    assert r.json()["status"] == "approved" and r.json()["supplier_id"] == a["supplier_id"]
+    assert r.json()["status"] == "approved" and r.json()["supplier_id"] == sid
     assert client.post(f"{API}/replenishment/recommendations/{a['id']}/approve", headers=manager_h,
                        json={}).json()["detail"]["code"] == "invalid_status"
     assert client.post(f"{API}/replenishment/recommendations/{b['id']}/dismiss", headers=manager_h,
@@ -98,9 +104,10 @@ def test_approve_dismiss_and_draft_orders_once(client, db, manager_h):
     r = client.post(f"{API}/replenishment/plans/{a['plan_id']}/draft-orders", headers=manager_h)
     assert r.status_code == 201 and len(r.json()["purchase_order_ids"]) == 1
     po = db.get(PurchaseOrder, r.json()["purchase_order_ids"][0])
-    assert po.status == "draft" and po.supplier_id == a["supplier_id"]
+    assert po.status == "draft" and po.supplier_id == sid
     item = db.scalars(select(PurchaseOrderItem).where(PurchaseOrderItem.recommendation_id == a["id"])).one()
     assert item.variant_id == a["variant_id"] and item.quantity == D(a["recommended_qty"])
+    assert item.unit_cost == D("275.5")  # the confirmed price, never the historical reference price
     assert db.get(ReplenishmentRecommendation, a["id"]).status == "ordered"
     # Repeating creates nothing; the stock-on-order only counts once the draft is approved (R1 rules).
     assert client.post(f"{API}/replenishment/plans/{a['plan_id']}/draft-orders",
@@ -123,10 +130,12 @@ def test_moq_decision_required_and_declining_leaves_it_open(client, db, manager_
     moq = next(s for s in rec["data"]["suppliers"]["suppliers"] if s["supplier_id"] == sup["id"])["moq"]
     assert D(moq["adjusted_qty"]) == 5000 and D(moq["extra_units"]) == 5000 - D(rec["recommended_qty"])
     url = f"{API}/replenishment/recommendations/{rec['id']}/approve"
-    assert client.post(url, headers=manager_h, json={}).json()["detail"]["code"] == "moq_decision_required"
-    r = client.post(url, headers=manager_h, json={"accept_moq": False}).json()
+    assert client.post(url, headers=manager_h, json={}).json()["detail"]["code"] == "price_confirmation_required"
+    price = {"unit_price": "1"}
+    assert client.post(url, headers=manager_h, json=price).json()["detail"]["code"] == "moq_decision_required"
+    r = client.post(url, headers=manager_h, json={**price, "accept_moq": False}).json()
     assert (r["status"], r["moq_decision"]) == ("open", "declined")
-    r = client.post(url, headers=manager_h, json={"accept_moq": True}).json()
+    r = client.post(url, headers=manager_h, json={**price, "accept_moq": True}).json()
     assert (r["status"], r["moq_decision"], D(r["recommended_qty"])) == ("approved", "accepted", D(5000))
 
 

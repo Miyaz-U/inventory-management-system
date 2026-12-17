@@ -32,7 +32,8 @@ def test_round_up_to_pack():
 
 
 def test_lowest_price_wins_and_both_sources_are_shown():
-    """Alpha: list 50 and history 45 → list preferred (50). Beta: history only 48 → recommended at 48."""
+    """Alpha: list 50 and history 45 → list preferred (50). Beta: history only 48 → lowest price, but only a
+    current quotation can be recommended, so Alpha (50) is recommended and Beta (48) is reference only."""
     b = base().supplier(1, "Alpha", lead=5).supplier(2, "Beta", lead=5)
     b.price(1, "50", T0 - timedelta(days=10), variant=1).purchase(1, 1, T0 - timedelta(days=20), "45")
     b.purchase(2, 1, T0 - timedelta(days=30), "48")
@@ -43,8 +44,11 @@ def test_lowest_price_wins_and_both_sources_are_shown():
     beta = row(res, 2)
     assert beta["used"] == {"source": "purchase_history", "unit_price": D(48), "date": T0 - timedelta(days=30),
                             "age_days": 30, "min_order_qty": D(1), "pack_size": D(1)}
-    assert res["recommended"] == res["lowest_price"] == res["lowest_feasible"] == 2
+    assert res["lowest_price"] == res["lowest_feasible"] == 2
+    assert res["recommended"] == res["lowest_current_quotation"] == res["lowest_feasible_quotation"] == 1
+    assert res["recommendation_basis"] == "lowest current quotation (price list) that can meet the required date"
     assert res["arrives_late"] is False and res["no_supplier_reason"] is None
+    assert res["price_confirmation_required"] is False
 
 
 def test_variant_price_beats_product_price_for_the_same_supplier():
@@ -64,9 +68,10 @@ def test_purchase_history_age_limit():
     assert row(res, 1)["eligible"] and not row(res, 2)["eligible"]
     assert row(res, 2)["exclusion_reasons"] == [f"purchase history from {T0 - timedelta(days=181)} is 181 days old "
                                                 "(max 180)"]
-    assert res["recommended"] == 1
+    # Historical prices are reference evidence only: lowest price, but no recommended supplier.
+    assert (res["lowest_price"], res["recommended"], res["price_confirmation_required"]) == (1, None, True)
     res = run(b, cfg=CFG.model_copy(update={"price_max_age_days": 200}))
-    assert res["recommended"] == 2
+    assert row(res, 2)["eligible"] and (res["lowest_price"], res["recommended"]) == (2, None)
 
 
 def test_inactive_supplier_expired_and_future_prices_excluded():

@@ -116,8 +116,9 @@ def test_reported_case_historical_price_default_lead_time_cannot_meet_date(clien
     assert "minimum order none recorded (purchase history)" in line and "on-time record insufficient evidence" in line
     assert findings[0].startswith(f"Supplier comparison for {SKU}: required arrival by {so['required_date']}")
     assert "Sunrise Garments Pvt Ltd: excluded (supplier inactive)." in findings
-    assert ("Lowest price (historical purchase price, reference only): ABC Fashion Traders; lowest that can meet "
-            "the date: none; recommended: none.") in findings
+    assert ("Lowest price (historical purchase price, reference only): ABC Fashion Traders; lowest current "
+            "quotation: none; lowest that can meet the date: none; recommended: none (price confirmation "
+            "required).") in findings
     assert ("No supplier can be recommended based on current pricing: historical supplier information is available "
             "for ABC Fashion Traders, but current quotation data is missing.") in findings
     assert "recommended: ABC" not in json.dumps(a)
@@ -192,8 +193,9 @@ def test_cheaper_supplier_that_is_late_is_shown_separately(client, manager_h, sh
                and "cannot meet the required date" in x for x in f)
     assert any(x.startswith("ABC Fashion Traders: ₹300") and "lead time 1 days (recorded)" in x
                and "can meet the required date" in x for x in f)
-    assert ("Lowest price (historical purchase price, reference only): Sunrise Garments Pvt Ltd; lowest that can "
-            "meet the date: ABC Fashion Traders; recommended: none.") in f
+    assert ("Lowest price (historical purchase price, reference only): Sunrise Garments Pvt Ltd; lowest current "
+            "quotation: none; lowest that can meet the date: ABC Fashion Traders (historical price); recommended: "
+            "none (price confirmation required).") in f
 
 
 # ---------- price list vs history, MOQ, exclusions ----------

@@ -315,6 +315,13 @@ received, closed-short, rejected and cancelled orders contribute nothing.
   expired excluded; lowest price and lowest *feasible-by-stock-out-date* shown side by side; MOQ shortfall shows
   extra units/cost for the manager to decide; ties by lead time, on-time rate (≥ 3 completed POs, sample shown),
   price recency, name. Never "most recent supplier" by default. Order charge compared when recorded.
+  **Recommended = lowest current quotation** (valid price list), preferring one that meets the required date;
+  purchase-history prices are reference only and never recommended. With historical prices only, the plan line has
+  no supplier (`price_confirmation_required`) and the quantity uses the configured default lead time.
+* **Price confirmation:** approving a plan line requires a supplier and a confirmed unit price (`unit_price`,
+  validated by the backend: `supplier_required`, `price_confirmation_required`, `supplier_not_eligible`), audited
+  with the planned supplier and the reference price/source. Draft POs use only the confirmed price; lines approved
+  before this rule keep their stored supplier/price but must be re-confirmed before draft orders are created.
 * **Separate indicators:** falling demand (28 d / previous 28 d < 0.8), excess stock (position > look-ahead demand
   + safety, with excess units and days of cover) and dead stock (no sale for 90 d), each with its own evidence.
 * **Backtesting:** rolling origins, MAE, WAPE and bias against a 28-day naive baseline, split by sufficient/insufficient history; simulated data is
@@ -368,7 +375,8 @@ received, closed-short, rejected and cancelled orders contribute nothing.
   with historical prices only it is empty and the answer says no supplier can be recommended based on current
   pricing (the lowest historical price is shown for reference). Only that supplier may be called recommended, and
   the supervisor re-checks the inventory and sales agents' text against the supplier comparison. The R2 engine and
-  saved plans are unchanged: a plan line still uses the lowest eligible price, including purchase history.
+  saved plans now follow the same rule (see Price confirmation). Supplier rows show order charge and total cost
+  only when recorded, and a price-list minimum of 1 is reported as "no minimum".
 * **Source of truth:** one snapshot per question (`app/ai/replenishment_tools.py`): the R2 engine at one instant T
   with `persist=False` — missing spike rows computed in memory (`read_rows`), nothing saved. All three agents see
   the same T. Quantities, dates, suppliers and key figures always come from it.

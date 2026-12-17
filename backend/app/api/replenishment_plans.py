@@ -57,7 +57,7 @@ def get_plan(plan_id: int, _: ManagerUser, db: DB):
 
 @router.post("/recommendations/{rec_id}/approve")
 def approve_recommendation(rec_id: int, body: RecommendationApproveIn, user: ManagerUser, db: DB):
-    rec = svc.approve(db, rec_id, user, body.supplier_id, body.accept_moq, body.reason)
+    rec = svc.approve(db, rec_id, user, body.supplier_id, body.accept_moq, body.reason, body.unit_price)
     db.commit()
     return _rec_out(db.get(ReplenishmentRecommendation, rec.id))
 

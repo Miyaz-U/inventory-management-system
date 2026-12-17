@@ -28,6 +28,13 @@ const supplierRow = (over) => ({
   required_qty: '9.9', quantity: '10', moq: null, order_charge: null, goods_cost: '3000', total_cost: null, ...over,
 })
 
+// a current price-list quotation (the only kind of price a supplier can be recommended on)
+const QUOTED = {
+  price_list: { source: 'price_list_variant', unit_price: '320', date: '2026-12-01', valid_until: null, min_order_qty: '1', pack_size: '1' },
+  used: { source: 'price_list_variant', unit_price: '320', date: '2026-12-01', valid_until: null, min_order_qty: '1', pack_size: '1' },
+  goods_cost: '3200',
+}
+
 const analysis = (over = {}) => ({
   variant_id: 11, sku: 'TSH-BLK-M', label: 'Crew T-Shirt M · Black', category_id: 1, forecast_level: 'variant', has_forecast: true, overdue: false,
   figures: {
@@ -45,7 +52,11 @@ const analysis = (over = {}) => ({
   festivals: [{ festival: 'Pongal sale', lineage_id: 4, recorded_at: '2026-12-01T00:00:00Z', simulated: false, u: '1.5', source: 'configured assumption', evidence: null }],
   notes: [], stock_out: { stock_out_date: '2026-12-28', late_deliveries: [] }, required_arrival: '2026-12-28', order_by: '2026-12-14', priority: 'critical', lost_sales_value: '0',
   support: { level: 'moderate', reasons: ['29.5 days in stock (strong needs 60)'], weekly_cv: '1.6', days_in_stock: '29.5', units: '13' },
-  suppliers: { suppliers: [supplierRow()], lowest_price: 1, lowest_feasible: null, recommended: 1, arrives_late: true, required_date: '2026-12-28', total_cost_note: 'total cost not comparable – order charge missing for Sunrise Garments', tie_notes: [], no_supplier_reason: null, historical_label: null },
+  suppliers: {
+    suppliers: [supplierRow({ supplier_id: 3, supplier_name: 'Old Traders', arrival_date: '2026-12-29' }), supplierRow(QUOTED)],
+    lowest_price: 3, lowest_current_quotation: 1, lowest_feasible: null, lowest_feasible_quotation: null, recommended: 1, recommendation_basis: 'lowest current quotation (cannot meet date)',
+    price_confirmation_required: false, arrives_late: true, required_date: '2026-12-28', total_cost_note: 'total cost not comparable – order charge missing for Sunrise Garments', tie_notes: [], no_supplier_reason: null, historical_label: null,
+  },
   lead_time_days: 14, lead_time_source: 'default', indicators: {}, spike_evidence: [],
   labels: { figures: 'calculated', data: 'simulated', calendar: 'configured', prices: 'configured / actual purchase history' },
   ...over,
@@ -57,8 +68,8 @@ const rec = (id, over = {}, data = {}) => ({
 })
 
 const MOQ_SUPPLIERS = {
-  suppliers: [supplierRow({ supplier_id: 2, supplier_name: 'Bulk Mills', moq: { min_order_qty: '24', adjusted_qty: '24', extra_units: '14', extra_cost: '4200', decision: null } })],
-  lowest_price: 2, lowest_feasible: 2, recommended: 2, arrives_late: false, required_date: '2026-12-28', total_cost_note: '', tie_notes: [], no_supplier_reason: null, historical_label: null,
+  suppliers: [supplierRow({ ...QUOTED, supplier_id: 2, supplier_name: 'Bulk Mills', price_list: { ...QUOTED.price_list, unit_price: '300', min_order_qty: '24' }, used: { ...QUOTED.used, unit_price: '300', min_order_qty: '24' }, moq: { min_order_qty: '24', adjusted_qty: '24', extra_units: '14', extra_cost: '4200', decision: null } })],
+  lowest_price: 2, lowest_current_quotation: 2, lowest_feasible: 2, lowest_feasible_quotation: 2, recommended: 2, price_confirmation_required: false, arrives_late: false, required_date: '2026-12-28', total_cost_note: '', tie_notes: [], no_supplier_reason: null, historical_label: null,
 }
 
 const PLAN = {
@@ -149,10 +160,13 @@ describe('replenishment plan', () => {
     expect(within(ev).getAllByText('Simulated').length).toBeGreaterThan(0) // on-hand figures come from simulated data
     const cmp = within(ev).getByTestId('supplier-comparison')
     expect(within(cmp).getByText('Recommended')).toBeInTheDocument()
-    expect(within(cmp).getByText('Lowest price')).toBeInTheDocument()
-    expect(within(cmp).getByText(/Purchase history · 15 Nov 2026 \(30 days old\)/)).toBeInTheDocument()
-    expect(within(cmp).getByText('Assumed default')).toBeInTheDocument()
-    expect(within(cmp).getByText(/No eligible supplier can deliver before the projected stock-out/)).toBeInTheDocument()
+    // the cheaper historical price is reference only; the recommendation is the current quotation
+    expect(within(cmp).getByText('Lowest price (historical)')).toBeInTheDocument()
+    expect(within(cmp).getByText('Recommended').closest('tr')).toHaveTextContent('Sunrise Garments')
+    expect(within(cmp).getByText('Lowest price (historical)').closest('tr')).toHaveTextContent('Old Traders')
+    expect(within(cmp).getByText(/Historical purchase price \(not a quotation\) · 15 Nov 2026 \(30 days old\)/)).toBeInTheDocument()
+    expect(within(cmp).getAllByText('Assumed default').length).toBe(2)
+    expect(within(cmp).getByText(/No current quotation can deliver before the projected stock-out/)).toBeInTheDocument()
     expect(within(cmp).getByText(/order charge missing/)).toBeInTheDocument()
   })
 
@@ -169,9 +183,12 @@ describe('replenishment plan', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Show details for TSH-BLK-M' }))
     await userEvent.click(screen.getByRole('button', { name: 'Approve…' }))
     const dialog = screen.getByRole('dialog', { name: 'Approve TSH-BLK-M' })
+    // the current quotation is prefilled as the confirmed price and named as the reference
+    expect(within(dialog).getByLabelText(/Confirmed unit price/)).toHaveValue(320)
+    expect(within(dialog).getByTestId('price-reference')).toHaveTextContent(/current quotation ₹320.00/)
     await userEvent.click(within(dialog).getByRole('button', { name: 'Approve 10 units' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
-    expect(calls.find((c) => c.path === '/replenishment/recommendations/101/approve').body).toEqual({ supplier_id: 1, reason: '' })
+    expect(calls.find((c) => c.path === '/replenishment/recommendations/101/approve').body).toEqual({ supplier_id: 1, unit_price: '320', reason: '' })
   })
 
   it('makes the manager decide on a minimum order quantity, showing extra units and cost', async () => {
@@ -185,7 +202,46 @@ describe('replenishment plan', () => {
     expect(within(dialog).queryByRole('button', { name: /^Approve \d/ })).not.toBeInTheDocument()
     await userEvent.click(within(dialog).getByRole('button', { name: 'Accept 24 units' }))
     await waitFor(() => expect(calls.some((c) => c.path.endsWith('/102/approve'))).toBe(true))
-    expect(calls.find((c) => c.path.endsWith('/102/approve')).body).toMatchObject({ supplier_id: 2, accept_moq: true })
+    expect(calls.find((c) => c.path.endsWith('/102/approve')).body).toMatchObject({ supplier_id: 2, unit_price: '300', accept_moq: true })
+  })
+
+  it('requires a supplier choice and a confirmed price when only historical prices exist', async () => {
+    const HIST = { suppliers: [supplierRow()], lowest_price: 1, lowest_current_quotation: null, lowest_feasible: null, lowest_feasible_quotation: null, recommended: null,
+      recommendation_basis: null, price_confirmation_required: true, arrives_late: false, required_date: '2026-12-28', total_cost_note: '', tie_notes: [],
+      no_supplier_reason: 'No supplier can be recommended based on current pricing: historical supplier information is available for Sunrise Garments, but current quotation data is missing', historical_label: null }
+    const plan = { ...PLAN, recommendations: [rec(101, { supplier_id: null }, { suppliers: HIST })] }
+    const calls = mockApi({ ...me(), ...planRoutes(plan), 'POST /replenishment/recommendations/101/approve': [200, rec(101, { status: 'approved' })] })
+    renderApp('/replenishment', { as: 'manager' })
+    expect(await screen.findByText('Price confirmation required')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Show details for TSH-BLK-M' }))
+    expect(screen.queryByText('Recommended')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Approve…' }))
+    const dialog = screen.getByRole('dialog', { name: 'Approve TSH-BLK-M' })
+    expect(within(dialog).getByRole('note')).toHaveTextContent(/Price confirmation required/)
+    const price = within(dialog).getByLabelText(/Confirmed unit price/)
+    expect(price).toHaveValue(null) // a historical price is never prefilled as the order price
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Approve' }))
+    expect(within(dialog).getByText('Choose a supplier.')).toBeInTheDocument()
+    await userEvent.selectOptions(within(dialog).getByLabelText('Supplier'), '1')
+    expect(within(dialog).getByTestId('price-reference')).toHaveTextContent(/Reference only: historical purchase price ₹300.00.*not a quotation/)
+    expect(price).toHaveValue(null)
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Approve 10 units' }))
+    expect(within(dialog).getByText('Enter the confirmed unit price.')).toBeInTheDocument()
+    expect(calls.some((c) => c.path.endsWith('/approve'))).toBe(false)
+    await userEvent.type(price, '305.5')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Approve 10 units' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(calls.find((c) => c.path.endsWith('/101/approve')).body).toEqual({ supplier_id: 1, unit_price: '305.5', reason: '' })
+  })
+
+  it('asks to confirm the price of a line approved before confirmation was required', async () => {
+    const plan = { ...PLAN, recommendations: [rec(101, { status: 'approved' }, { approved: { supplier_id: 1, unit_price: '300' } })] }
+    mockApi({ ...me(), ...planRoutes(plan) })
+    renderApp('/replenishment', { as: 'manager' })
+    expect(await screen.findByText('Price not confirmed')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Show details for TSH-BLK-M' }))
+    expect(screen.getByText(/Approved before price confirmation was required/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Confirm price…' })).toBeInTheDocument()
   })
 
   it('requires a reason to dismiss', async () => {

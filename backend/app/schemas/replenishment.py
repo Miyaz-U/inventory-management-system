@@ -320,6 +320,8 @@ class ReceiveResult(ORM):
 class RecommendationApproveIn(In):
     supplier_id: int | None = None  # default: the recommended supplier; must be eligible in the comparison
     accept_moq: bool | None = None  # required when the chosen supplier's minimum order exceeds the quantity
+    # Required: the unit price the manager confirms (excluding GST); the comparison price is reference only.
+    unit_price: Decimal | None = Field(None, gt=0, le=10_000_000, decimal_places=4)
     reason: str = Field("", max_length=300)
 
 

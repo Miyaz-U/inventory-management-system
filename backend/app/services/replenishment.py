@@ -707,15 +707,31 @@ def _rec(db: Session, rec_id: int) -> ReplenishmentRecommendation:
     return rec
 
 
+def price_confirmed(rec: ReplenishmentRecommendation) -> bool:
+    """Approved with a supplier and a unit price confirmed by a manager (plans approved before price confirmation
+    existed are not: they must be confirmed again before a draft order is created)."""
+    return bool((rec.data or {}).get("approved", {}).get("price_confirmed"))
+
+
 def approve(db: Session, rec_id: int, user: User, supplier_id: int | None, accept_moq: bool | None,
-            reason: str = "") -> ReplenishmentRecommendation:
+            reason: str = "", unit_price: Decimal | None = None) -> ReplenishmentRecommendation:
+    """A manager approves a line by choosing an eligible supplier and confirming the unit price. The supplier
+    defaults to the plan's (a current quotation); with none assigned it must be chosen. The confirmed price is what
+    a draft purchase order uses; the comparison price (quotation or historical purchase) is kept as reference."""
     rec = _rec(db, rec_id)
-    if rec.status != "open":
+    reconfirm = rec.status == "approved" and not price_confirmed(rec)  # approved before confirmation existed
+    if rec.status != "open" and not reconfirm:
         raise Conflict(f"Recommendation is {rec.status}", "invalid_status")
     sid = supplier_id or rec.supplier_id
+    if sid is None:
+        raise DomainError("No current quotation backs a supplier for this item: choose a supplier and confirm the "
+                          "unit price", "supplier_required")
     row = next((s for s in rec.data["suppliers"]["suppliers"] if s["supplier_id"] == sid and s["eligible"]), None)
     if row is None:
         raise DomainError("Choose an eligible supplier from the comparison", "supplier_not_eligible")
+    if unit_price is None:
+        raise DomainError("Confirm the unit price before approving (the comparison price is reference only)",
+                          "price_confirmation_required")
     qty = Decimal(row["quantity"])
     decision = None
     if row.get("moq"):
@@ -730,13 +746,19 @@ def approve(db: Session, rec_id: int, user: User, supplier_id: int | None, accep
         if not accept_moq:
             return rec  # stays open: the manager picks another supplier or dismisses
         qty = Decimal(row["moq"]["adjusted_qty"])
+    planned = rec.supplier_id
+    used = row["used"]
     rec.status, rec.supplier_id, rec.recommended_qty = "approved", sid, qty
     rec.lead_time_days, rec.lead_time_source = row["lead_time_days"], row["lead_time_source"]
     rec.order_charge = None if row["order_charge"] is None else Decimal(row["order_charge"])
     rec.decided_by, rec.decided_at, rec.reason = user.id, utcnow(), reason
-    rec.data = {**rec.data, "approved": {"supplier_id": sid, "unit_price": row["used"]["unit_price"],
-                                         "quantity": str(qty), "moq_decision": decision}}
-    audit.log(db, user.id, "approve", "replenishment_recommendation", rec.id, supplier_id=sid, quantity=qty,
+    rec.data = {**rec.data, "approved": {
+        "supplier_id": sid, "unit_price": str(unit_price), "price_confirmed": True,
+        "reference_price": used["unit_price"], "reference_source": used["source"], "reference_date": used["date"],
+        "quantity": str(qty), "moq_decision": decision}}
+    audit.log(db, user.id, "approve", "replenishment_recommendation", rec.id, supplier_id=sid,
+              planned_supplier_id=planned, quantity=qty, unit_price=unit_price, price_confirmed=True,
+              reference_price=used["unit_price"], reference_source=used["source"], reconfirmed=reconfirm,
               moq_decision=decision, reason=reason)
     return rec
 
@@ -757,6 +779,10 @@ def create_draft_orders(db: Session, plan_id: int, user: User) -> list[int]:
         raise Conflict("This plan has been superseded by a newer plan. Use the latest plan.", "superseded_plan")
     recs = db.scalars(select(ReplenishmentRecommendation).where(
         ReplenishmentRecommendation.plan_id == plan_id, ReplenishmentRecommendation.status == "approved")).all()
+    if unconfirmed := [r for r in recs if not price_confirmed(r)]:
+        raise DomainError("Confirm the supplier and unit price for these approved lines before creating draft "
+                          "orders: " + ", ".join((r.data or {}).get("sku", f"#{r.id}") for r in unconfirmed),
+                          "price_confirmation_required")
     by_supplier: dict[int, list] = defaultdict(list)
     for r in recs:
         claimed = db.execute(update(ReplenishmentRecommendation).where(

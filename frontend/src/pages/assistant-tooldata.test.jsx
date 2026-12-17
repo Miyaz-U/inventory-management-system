@@ -27,6 +27,7 @@ const SUPPLIERS = {
       purchase_history_price: { unit_price: '280', source: 'purchase_history', date: '2026-11-17' },
       lead_time_days: 7, lead_time_source: 'supplier', lead_time_note: 'recorded', arrival_date: '2026-12-24',
       feasibility: 'can meet date', quantity: '4', min_order_qty: null, moq_source: 'none recorded (purchase history)', moq: null,
+      order_charge: '150', goods_cost: '1120', total_cost: '1270',
       on_time: '3 of 4',
     },
   ],
@@ -61,7 +62,7 @@ describe('supplier comparison table', () => {
 
     const [old, abc, sunrise] = rows
     expect(within(old).getByRole('rowheader')).toHaveTextContent('Old Purchase Ltd')
-    expect(cells(old)).toEqual(['No', '—', '—', '—', '—', '—', '—', '—', '—', '—',
+    expect(cells(old)).toEqual(['No', '—', '—', '—', '—', '—', '—', '—', '—', '—', '—', '—',
       'purchase history from 2026-05-01 is 230 days old (max 180)'])
 
     expect(within(abc).getByRole('rowheader')).toHaveTextContent('ABC Fashion Traders')
@@ -72,20 +73,34 @@ describe('supplier comparison table', () => {
     expect(a[3]).toBe('2026-12-16')
     expect(a[4]).toBe("₹300.00 (historical purchase, 2026-12-14)")
     expect(a[5]).toMatch(/^Min 50: order 50 \(\+46 units/)
-    expect(a[6]).toBe('14 days (assumed default)')
-    expect(a[8]).toBe("Can't meet date")
+    expect(a[6]).toBe('Not recorded') // order charge: never invented
+    expect(a[7]).toBe('—') // no comparable total without a recorded order charge
+    expect(a[8]).toBe('14 days (assumed default)')
+    expect(a[10]).toBe("Can't meet date")
 
     const s = cells(sunrise)
     expect(s[2]).toBe('Historical purchase price (not a quotation)')
     expect(s[4]).toBe('—')
     expect(s[5]).toBe('Not recorded')
-    expect(s[6]).toBe('7 days (recorded)')
-    expect(s[8]).toBe('Can meet date')
-    expect(s[9]).toBe('3 of 4')
+    expect(s[6]).toBe('₹150.00')
+    expect(s[7]).toBe('₹1,270.00 (historical)')
+    expect(s[8]).toBe('7 days (recorded)')
+    expect(s[10]).toBe('Can meet date')
+    expect(s[11]).toBe('3 of 4')
 
     expect(screen.getByText('Lowest price').nextSibling).toHaveTextContent('Sunrise Garments Pvt Ltd')
     expect(screen.getByText('Order needed').nextSibling).toHaveTextContent('Yes')
     expect(screen.getByText(/order charge missing for ABC Fashion Traders/)).toBeInTheDocument()
+  })
+
+  it('shows a price-list minimum of 1 as no minimum, not a recorded minimum order', () => {
+    const abc = { ...SUPPLIERS.suppliers[1], min_order_qty: '1', moq_source: 'no minimum (price list minimum 1)', moq: null,
+      order_charge: '200', goods_cost: '1240', total_cost: '1440' }
+    render(<ToolData name="supplier_options" data={{ ...SUPPLIERS, suppliers: [abc] }} />)
+    const c = cells(within(screen.getByRole('table', { name: 'Supplier comparison' })).getAllByRole('row')[1])
+    expect(c[5]).toBe('No minimum (price list minimum 1)')
+    expect(c[6]).toBe('₹200.00')
+    expect(c[7]).toBe('₹1,440.00')
   })
 
   it('states when no supplier has price information', () => {
@@ -123,7 +138,8 @@ describe('supplier comparison table', () => {
     const abc = within(screen.getByRole('table', { name: 'Supplier comparison' })).getAllByRole('row')[2]
     expect(cells(abc)[2]).toBe('Historical purchase price (not a quotation)')
     expect(cells(abc)[5]).toBe('Not recorded')
-    expect(cells(abc)[6]).toBe('14 days (assumed default)')
+    expect(cells(abc)[6]).toBe('Not recorded') // order charge
+    expect(cells(abc)[8]).toBe('14 days (assumed default)')
   })
 })
 

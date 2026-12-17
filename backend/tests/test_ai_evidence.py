@@ -268,8 +268,14 @@ def test_answer_evidence_is_consistent_and_findings_are_not_repeated(client, man
             n, sku = rec.split(" ")[2], rec.split(" ")[4]
             assert qty[sku] == n
     # General advice is labelled as advice, and ordering advice from other agents is dropped.
-    assert all(r.startswith(("Calculated:", "Advice:", "Review and approve", "Generate and review"))
+    assert all(r.startswith(("Calculated:", "Advice:", "Review and approve", "Generate and review",
+                             "Price confirmation required:"))
                for r in a["recommendations"])
+    # An item with no current quotation is never "ordered from" a supplier; it asks for price confirmation.
+    for rec in a["recommendations"]:
+        if rec.startswith("Price confirmation required:"):
+            n, sku = rec.split(" ")[12], rec.split(" ")[14]
+            assert qty[sku] == n
     assert not any(r.startswith("Advice:") and "reorder level" in r for r in a["recommendations"])
 
 

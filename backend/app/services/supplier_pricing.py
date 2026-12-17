@@ -7,9 +7,11 @@ purchase history both exist, both are reported with source and date; the one use
 Excluded, with a reason: inactive supplier, price list outside its validity dates, purchase history too old, no price.
 
 Feasibility: arrival = today + lead time (supplier value, else the configured default, labelled an assumption) vs the
-required arrival date. Recommended = lowest price among suppliers that can meet the date; if none can, the lowest-priced
-eligible supplier, flagged "arrives late". Ties: shorter lead time (recorded before assumed) → on-time rate (only with
-≥ `min_on_time_orders` completed orders; sample always shown) → more recent price → name. Never "the most recent
+required arrival date. Recommended = lowest current quotation (valid price list) that can meet the date; if none can,
+the lowest current quotation, flagged "arrives late". A purchase-history price never backs a recommendation: with no
+current quotation the supplier is left unassigned ("price confirmation required") and the history is reference only.
+Ties: shorter lead time (recorded before assumed) → on-time rate (only with ≥ `min_on_time_orders` completed orders;
+sample always shown) → more recent price → name. Never "the most recent
 supplier" by default. Total cost is compared only when every eligible supplier has an order charge.
 """
 
@@ -91,6 +93,11 @@ def supplier_prices(hist: History, variant_id: int, t: datetime, cfg: Replenishm
     return out
 
 
+def is_quotation(r: dict) -> bool:
+    """A current quotation: the price used comes from a valid price list (variant or product), not purchase history."""
+    return bool(r.get("used")) and r["used"]["source"].startswith("price_list")
+
+
 def rank_key(r: dict) -> tuple:
     """Price order of eligible suppliers: price → lead time (recorded before assumed) → on-time rate (enough
     orders) → more recent price → name."""
@@ -146,25 +153,45 @@ def compare(hist: History, variant_id: int, t: datetime, cfg: ReplenishmentConfi
 
     ranked = sorted(eligible, key=rank_key)
     feasible = [r for r in ranked if r["feasibility"] == "can meet date"]
-    recommended = feasible[0] if feasible else (ranked[0] if ranked else None)
+    # Only a current quotation (valid price list) can back a recommendation. A purchase-history price is reference
+    # evidence: with no quotation the supplier stays unassigned and the manager confirms a supplier and price.
+    quoted = [r for r in ranked if is_quotation(r)]
+    quoted_feasible = [r for r in quoted if r["feasibility"] == "can meet date"]
+    recommended = quoted_feasible[0] if quoted_feasible else (quoted[0] if quoted else None)
     tie_notes = []
     if recommended:
-        same = [r for r in (feasible or ranked) if r["used"]["unit_price"] == recommended["used"]["unit_price"]]
+        same = [r for r in (quoted_feasible or quoted)
+                if r["used"]["unit_price"] == recommended["used"]["unit_price"]]
         if len(same) > 1:
             tie_notes.append(f"{len(same)} suppliers share the lowest price; tie broken by lead time → on-time rate "
                              "(≥ {0} orders) → more recent price → name".format(cfg.min_on_time_orders))
+    if recommended:
+        reason = None
+    elif eligible:
+        reason = ("No supplier can be recommended based on current pricing: historical supplier information is "
+                  f"available for {', '.join(r['supplier_name'] for r in eligible)}, but current quotation data is "
+                  "missing")
+    elif rows:
+        reason = "No supplier can be recommended: " + "; ".join(
+            f"{r['supplier_name']}: {', '.join(r['exclusion_reasons'])}" for r in rows)
+    else:
+        reason = "No supplier can be recommended: no price information for this item"
     return {
         "suppliers": rows,
         "lowest_price": ranked[0]["supplier_id"] if ranked else None,
         "lowest_feasible": feasible[0]["supplier_id"] if feasible else None,
+        "lowest_current_quotation": quoted[0]["supplier_id"] if quoted else None,
+        "lowest_feasible_quotation": quoted_feasible[0]["supplier_id"] if quoted_feasible else None,
         "recommended": recommended["supplier_id"] if recommended else None,
-        "arrives_late": bool(recommended) and not feasible,
+        "recommendation_basis": None if not recommended else (
+            "lowest current quotation (price list) that can meet the required date" if quoted_feasible
+            else "lowest current quotation (price list); none can meet the required date"),
+        "price_confirmation_required": recommended is None and bool(eligible),
+        "arrives_late": bool(recommended) and not quoted_feasible,
         "required_date": required_date,
         "total_cost_note": None if comparable or not eligible else
         "total cost not comparable – order charge missing for " + ", ".join(missing_charge),
         "tie_notes": tie_notes,
-        "no_supplier_reason": None if recommended else "No supplier can be recommended: " + "; ".join(
-            f"{r['supplier_name']}: {', '.join(r['exclusion_reasons'])}" for r in rows) if rows else
-        "No supplier can be recommended: no price information for this item",
+        "no_supplier_reason": reason,
         "historical_label": HISTORICAL_LABEL.format(date=d0) if historical else None,
     }

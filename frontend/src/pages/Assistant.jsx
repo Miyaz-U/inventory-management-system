@@ -66,7 +66,8 @@ const priceRef = (p) => (p ? `${formatINR(p.unit_price)} (${p.source === 'purcha
 
 function moqText(r) {
   if (r.moq) return `Min ${r.moq.min_order_qty}: order ${r.moq.adjusted_qty} (+${r.moq.extra_units} units, +${formatINR(r.moq.extra_cost)})`
-  if (r.min_order_qty) return `${r.min_order_qty} (price list)`
+  if (r.moq_source?.startsWith('no minimum')) return 'No minimum (price list minimum 1)'
+  if (r.min_order_qty && r.moq_source === 'price list') return `Min ${r.min_order_qty} (price list)`
   return r.moq_source ? 'Not recorded' : '—'
 }
 
@@ -88,7 +89,7 @@ export function SupplierOptions({ data }) {
         <div className="overflow-x-auto">
           <table className="min-w-full text-xs" aria-label="Supplier comparison">
             <thead>
-              <tr>{['Supplier', 'Eligible', 'Unit price', 'Price type', 'Price date', 'Other price', 'MOQ', 'Lead time', 'Arrival', 'Feasibility', 'On-time record', 'Exclusion reasons'].map((c) => (
+              <tr>{['Supplier', 'Eligible', 'Unit price', 'Price type', 'Price date', 'Other price', 'MOQ', 'Order charge', 'Total cost', 'Lead time', 'Arrival', 'Feasibility', 'On-time record', 'Exclusion reasons'].map((c) => (
                 <th key={c} scope="col" className="whitespace-nowrap pr-3 text-left font-medium text-slate-500">{c}</th>
               ))}</tr>
             </thead>
@@ -105,6 +106,8 @@ export function SupplierOptions({ data }) {
                     <td className="pr-3 whitespace-nowrap">{formatValue(r.price_date)}</td>
                     <td className="pr-3">{formatValue(priceRef(other))}</td>
                     <td className="pr-3">{r.eligible ? moqText(r) : '—'}</td>
+                    <td className="pr-3 whitespace-nowrap">{r.order_charge != null ? formatINR(r.order_charge) : r.eligible ? 'Not recorded' : '—'}</td>
+                    <td className="pr-3 whitespace-nowrap">{r.total_cost != null ? `${formatINR(r.total_cost)}${listed ? '' : ' (historical)'}` : '—'}</td>
                     <td className="pr-3">{r.eligible ? `${r.lead_time_days} days (${r.lead_time_source === 'default' ? 'assumed default' : 'recorded'})` : '—'}</td>
                     <td className="pr-3 whitespace-nowrap">{formatValue(r.arrival_date)}</td>
                     <td className="pr-3">{r.eligible ? (r.feasibility === 'can meet date' ? 'Can meet date' : "Can't meet date") : '—'}</td>

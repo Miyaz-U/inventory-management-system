@@ -4,10 +4,12 @@ Missing MOQ and assumed lead time stay disclosed, and no agent may say "no suppl
 Fake models only; the replenishment and supplier calculations are unchanged."""
 import json
 from datetime import timedelta
+from decimal import Decimal as D
 
 import pytest
 
 from app.ai.evidence import Evidence
+from app.ai.graph import explain_recommendation
 from app.api.ai import get_llm
 from app.services.queries import today_local
 from tests.test_ai import ScriptedLLM, snapshot
@@ -52,7 +54,8 @@ def test_historical_price_only_is_not_a_recommendation(client, manager_h, shop, 
     assert any(x.startswith("Historical supplier information is available, but current quotation data is missing")
                for x in f)
     assert statement("Lowest price", f).startswith("Lowest price (historical purchase price, reference only): Sunrise")
-    assert statement("Lowest price", f).endswith("recommended: none.")
+    assert statement("Lowest price", f).endswith("recommended: none (price confirmation required).")
+    assert "lowest current quotation: none" in statement("Lowest price", f)
     a = json.dumps(d["answer"])
     assert "recommended: Sunrise" not in a and "recommended: ABC" not in a
     assert "No supplier data" not in a
@@ -213,3 +216,62 @@ def test_honest_model_answer_is_kept(client, manager_h, shop, scripted):  # noqa
     d = ask(client, manager_h)
     assert d["mode"] == "llm", d["answer"]["limitations"]
     assert text in d["answer"]["answer"]
+
+
+# ---------- order charges, MOQ wording, order line consistency (Option A) ----------
+def test_order_charge_and_total_cost_are_shown_only_when_recorded(client, manager_h, shop, db):  # noqa: F811
+    price_list(client, manager_h, shop["abc"], shop["variant"], 270)
+    patch_supplier(client, manager_h, shop["abc"], "ABC Fashion Traders", order_charge="150")
+    set_stock(client, manager_h, db, shop["variant"], 1)
+    so = options(d := ask(client, manager_h))
+    abc, sun = row(so, "ABC"), row(so, "Sunrise")
+    assert abc["order_charge"] == "150" and sun["order_charge"] is None
+    assert abc["total_cost"] is None and so["total_cost_note"].endswith("order charge missing for Sunrise Garments "
+                                                                        "Pvt Ltd")
+    f = repl(d)["findings"]
+    assert "order charge ₹150" in next(x for x in f if x.startswith("ABC Fashion Traders:"))
+    assert "order charge not recorded" in next(x for x in f if x.startswith("Sunrise Garments Pvt Ltd:"))
+    patch_supplier(client, manager_h, shop["sunrise"], "Sunrise Garments Pvt Ltd", order_charge="0")
+    so = options(d := ask(client, manager_h))
+    abc = row(so, "ABC")
+    assert abc["total_cost"] and D(abc["total_cost"]) == D(abc["goods_cost"]) + 150   # comparable: totals shown
+    assert f"(total ₹{D(abc['total_cost']):,.0f}" in next(
+        x for x in repl(d)["findings"] if x.startswith("ABC Fashion Traders:")).replace(".00", "")
+
+
+def test_price_list_minimum_of_one_is_not_a_recorded_minimum(client, manager_h, shop):  # noqa: F811
+    price_list(client, manager_h, shop["abc"], shop["variant"], 270)                # default minimum 1
+    price_list(client, manager_h, shop["sunrise"], shop["variant"], 275, moq=50)
+    so = options(d := ask(client, manager_h))
+    assert row(so, "ABC")["moq_source"] == "no minimum (price list minimum 1)"
+    assert row(so, "Sunrise")["moq_source"] == "price list"
+    f = repl(d)["findings"]
+    assert "no minimum order (price list minimum 1)" in next(x for x in f if x.startswith("ABC Fashion Traders:"))
+    assert "minimum order 50 (price list)" in next(x for x in f if x.startswith("Sunrise Garments Pvt Ltd:"))
+
+
+def test_order_line_never_names_a_supplier_without_a_quotation(client, manager_h, shop, db):  # noqa: F811
+    set_stock(client, manager_h, db, shop["variant"], 1)
+    d = ask(client, manager_h)
+    rr = repl(d)["data"]["replenishment_recommendations"]
+    item = next(i for i in rr["recommendations"] if i["sku"] == SKU)
+    assert item["supplier"] is None and item["price_confirmation_required"] is True
+    a = d["answer"]
+    assert not any(r.startswith(f"Calculated: order {item['recommended_qty']} × {SKU} from") for r in
+                   a["recommendations"])
+    assert (f"Price confirmation required: choose a supplier and confirm the unit price for "
+            f"{item['recommended_qty']} × {SKU} on the Replenishment page (no current quotation).") in \
+        a["recommendations"]
+    line = explain_recommendation(item)  # the sentence the replenishment agent writes for this item
+    assert "no supplier assigned: price confirmation required" in line and " from ABC" not in line
+
+
+def test_order_line_supplier_equals_the_comparison_recommendation(client, manager_h, shop, db):  # noqa: F811
+    price_list(client, manager_h, shop["abc"], shop["variant"], 310)
+    set_stock(client, manager_h, db, shop["variant"], 1)
+    d = ask(client, manager_h)
+    so = options(d)
+    item = next(i for i in repl(d)["data"]["replenishment_recommendations"]["recommendations"] if i["sku"] == SKU)
+    assert so["recommended"] == item["supplier"]["name"] == "ABC Fashion Traders"
+    assert item["supplier"]["price_source"] == "price_list_variant" and item["supplier"]["unit_price"] == "310"
+    assert so["lowest_price"] == "Sunrise Garments Pvt Ltd"          # cheaper historical price: reference only
