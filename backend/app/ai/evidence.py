@@ -64,6 +64,7 @@ class Evidence:
     sku_quantities: dict[str, set[str]] = field(default_factory=dict)  # SKU -> its own allowed quantities
     total_recommendations: int | None = None
     names: dict[str, set[str]] = field(default_factory=dict)  # product / item name (lower case) -> SKUs
+    records: int | None = None  # inventory records the tools returned (variant_stock total, else active variants)
 
     @classmethod
     def from_data(cls, *datas: dict) -> "Evidence":
@@ -84,6 +85,10 @@ class Evidence:
                     if sku and (q := _norm(qty)):
                         ev.sku_quantities.setdefault(sku, set()).add(q)
                 ev.total_recommendations = rr.get("total_recommendations")
+            if (vs := data.get("variant_stock")) is not None:
+                ev.records = vs.get("total", len(vs.get("variants", [])))
+            elif (st := data.get("stock_summary")) and ev.records is None:
+                ev.records = st.get("active_variants")
             for rows in _rows(data):
                 for row in rows:
                     if isinstance(row, dict) and row.get("sku"):
@@ -120,6 +125,8 @@ class Evidence:
             for label, skus in mentioned:
                 if not skus & known:
                     problems.append(f"'{label}' is described as {NAMES[kind]}, but the calculation does not say so")
+        if self.records and EMPTY_CLAIM_RE.search(sent):
+            problems.append(f"says no inventory records were found, but the tools returned {self.records}")
         order_claim = bool(ORDER_RE.search(NOT_ORDER_RE.sub(" ", sent))) and not negated
         if order_claim:
             if self.order is not None:
@@ -159,6 +166,13 @@ class Evidence:
         return problems
 
 
+EMPTY_CLAIM_RE = re.compile(
+    r"\bno (?:inventory|stock|variant|product)s? (?:data|records?|rows?|results?|information)\b|"
+    r"\b(?:inventory|stock|variant|product)s? (?:data|records?|information) (?:is |are |was |were )?"
+    r"(?:not available|unavailable|missing|empty)\b|"
+    r"\bno (?:active |matching )?(?:variants?|products?|records?|items?) (?:were |was )?"
+    r"(?:found|returned|retrieved|available)\b|"
+    r"\b(?:could not|couldn't|unable to|failed to) (?:find|retrieve|load|get)\b", re.I)
 QTY_OF_SKU_RE = re.compile(rf"({_NUM})\s+of\s+(?={SKU_RE.pattern})")
 CLAUSE_RE = re.compile(r";|,(?!\d{3})|\band\b|\bthen\b|\bplus\b", re.I)
 

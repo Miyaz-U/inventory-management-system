@@ -9,7 +9,8 @@ import pytest
 from sqlalchemy import select
 
 from app.ai import tools as T
-from app.ai.graph import deterministic_plan
+from app.ai.evidence import Evidence
+from app.ai.graph import deterministic_plan, inventory_summary
 from app.api.ai import get_llm
 from app.models import ProductVariant
 from tests.test_ai import API, ScriptedLLM, ask, snapshot
@@ -115,7 +116,8 @@ def test_no_llm_answer_lists_all_eight_from_the_database(client, manager_h, db, 
     inv = next(a for a in d["answer"]["agent_results"] if a["agent"] == "inventory")
     assert len(inv["data"]["variant_stock"]["variants"]) == 8
     f = d["answer"]["findings"]
-    assert any("8 active variants" in x for x in f)
+    assert inv["summary"].startswith("Retrieved 8 active variants (exact database values); all 8 are listed.")
+    assert "No inventory data found" not in d["answer"]["answer"] and "No inventory data found" not in inv["summary"]
     for sku in shop["skus"]:
         assert any(x.startswith(f"{sku} ") for x in f) == (sku != shop["retired"])
     assert "KRT1-RED-L (Cotton Kurti, Red, L): 25 in stock, reorder level 4." in f
@@ -140,3 +142,91 @@ def test_model_wildcard_plan_returns_rows_and_invented_stock_is_rejected(client,
     d = ask(client, manager_h, "List all active variants using exact database values").json()
     assert "40" not in d["answer"]["answer"] and "40" not in " ".join(d["answer"]["findings"])
     assert any("40" in x for x in d["answer"]["limitations"])
+
+
+# ---------- summary agrees with what variant_stock returned ----------
+INV_ROUTE = {"agents": ["inventory"], "reason": "Variant stock listing"}
+
+
+def wildcard_only(limit=None):
+    return {"calls": [{"name": "variant_stock", "args": {"query": "*"} | ({"limit": limit} if limit else {})}]}
+
+
+def inventory_result(d):
+    return next(a for a in d["answer"]["agent_results"] if a["agent"] == "inventory")
+
+
+def test_built_in_summary_states_found_none_and_truncated(db, shop, client, manager_h):
+    found = inventory_summary({"variant_stock": T.run_tool(db, "inventory", "variant_stock", {"query": "*"})})
+    assert found.summary == "Retrieved 8 active variants (exact database values); all 8 are listed."
+    assert len(found.findings) == 8 and "KRT1-RED-L (Cotton Kurti, Red, L): 25 in stock, reorder level 4." \
+        in found.findings
+
+    none = inventory_summary({"variant_stock": T.run_tool(db, "inventory", "variant_stock", {"query": "nope"})})
+    assert none.summary == "No active variants matching 'nope' were found in the database." and none.findings == []
+
+    cut = inventory_summary({"variant_stock": T.run_tool(db, "inventory", "variant_stock",
+                                                         {"query": "*", "limit": 3})})
+    assert cut.summary == ("Retrieved 8 active variants (exact database values); only the first 3 are listed, "
+                           "so the list is incomplete.")
+    assert len(cut.findings) == 3
+
+    both = inventory_summary({"stock_summary": T.run_tool(db, "inventory", "stock_summary", {}),
+                              "variant_stock": T.run_tool(db, "inventory", "variant_stock", {"query": "*"})})
+    assert both.summary.startswith("Retrieved 8 active variants") and "Stock is worth" in both.summary
+    assert inventory_summary({}).summary == "No inventory data found."
+
+
+def test_model_plan_with_only_variant_stock_gives_a_consistent_summary(client, manager_h, shop, use_llm):
+    """The reported case: the model plans only variant_stock and its summary falls back to the built-in text."""
+    use_llm([INV_ROUTE, wildcard_only(), ValueError("model unavailable"), ValueError("model unavailable")])
+    d = ask(client, manager_h, "List all active variants using exact database values").json()
+    inv = inventory_result(d)
+    assert inv["summary"] == "Retrieved 8 active variants (exact database values); all 8 are listed."
+    assert d["answer"]["answer"].startswith("Retrieved 8 active variants")
+    assert "No inventory data found" not in d["answer"]["answer"]
+    assert len(inv["data"]["variant_stock"]["variants"]) == 8
+
+
+def test_genuinely_empty_result_is_reported_as_not_found(client, manager_h, use_llm):
+    use_llm([INV_ROUTE, wildcard_only(), ValueError("x"), ValueError("x")])
+    d = ask(client, manager_h, "List all active variants").json()
+    inv = inventory_result(d)
+    assert inv["summary"] == "No active variants were found in the database."
+    assert inv["data"]["variant_stock"] == {"query": "*", "total": 0, "listed": 0, "truncated": False, "variants": []}
+    assert inv["findings"] == []
+
+
+def test_truncated_result_is_reported_as_incomplete(client, manager_h, shop, use_llm):
+    use_llm([INV_ROUTE, wildcard_only(limit=5), ValueError("x"), ValueError("x")])
+    d = ask(client, manager_h, "List all active variants").json()
+    inv = inventory_result(d)
+    assert inv["summary"] == ("Retrieved 8 active variants (exact database values); only the first 5 are listed, "
+                              "so the list is incomplete.")
+    assert len(inv["data"]["variant_stock"]["variants"]) == 5 and inv["data"]["variant_stock"]["truncated"] is True
+
+
+@pytest.mark.parametrize("claim", [
+    "No inventory data found.", "No stock records are available.", "Variant data is unavailable.",
+    "No variants were found.", "No matching records were returned.", "I was unable to retrieve stock levels.",
+])
+def test_model_empty_data_claim_is_rejected_when_rows_exist(client, manager_h, shop, use_llm, claim):
+    use_llm([INV_ROUTE, wildcard_only(), {"summary": claim, "findings": [], "recommendations": []},
+             {"answer": claim, "reasoning_summary": "variant_stock"}])
+    d = ask(client, manager_h, "List all active variants using exact database values").json()
+    inv = inventory_result(d)
+    assert inv["summary"] == "Retrieved 8 active variants (exact database values); all 8 are listed."
+    assert claim not in d["answer"]["answer"] and d["answer"]["answer"].startswith("Retrieved 8 active variants")
+    lim = " ".join(d["answer"]["limitations"])
+    assert "inventory agent summary contradicted" in lim and "supervisor summary" in lim
+    assert "says no inventory records were found, but the tools returned 8" in lim
+
+
+def test_empty_data_claim_is_allowed_only_when_nothing_was_returned():
+    assert Evidence.from_data({"variant_stock": {"query": "*", "total": 0, "variants": []}}).check(
+        "No variants were found.") == []
+    assert Evidence.from_data({"variant_stock": {"query": "*", "total": 8, "variants": []}}).check(
+        "No variants were found.") == ["says no inventory records were found, but the tools returned 8"]
+    assert Evidence.from_data({"variant_stock": {"query": "*", "total": 8, "variants": []}}).check(
+        "Retrieved 8 active variants; no low-stock items found.") == []
+    assert Evidence.from_data({"sales_summary": {}}).check("No inventory data found.") == []

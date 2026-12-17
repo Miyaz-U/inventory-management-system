@@ -220,12 +220,23 @@ def inventory_summary(data: dict) -> AgentSummary:
     if (vs := data.get("variant_stock")) is not None:
         rows = [f"{v['sku']} ({v['product']}, {v['color']}, {v['size']}): {v['stock']} in stock, "
                 f"reorder level {v['reorder_level']}." for v in vs["variants"]]
-        what = "active variants" if vs["query"] == "*" else f"active variants match '{vs['query']}'"
-        head = (f"{vs['total']} {what} (exact database values)"
-                + (f"; first {vs['listed']} listed in the supporting data." if vs["truncated"] else ".")
-                if vs["total"] else f"No {what.replace('match', 'matching')} were found in the database.")
-        findings = [head, *rows, *findings]
-    return AgentSummary(summary=summary or "No inventory data found.", findings=findings[:10], recommendations=recs[:6])
+        findings = [*rows, *findings]
+        summary = f"{variant_stock_statement(vs)} {summary}".strip()
+    if not summary:
+        summary = ("Inventory results from read-only queries are listed below." if any(data.values())
+                   else "No inventory data found.")
+    return AgentSummary(summary=summary, findings=findings[:10], recommendations=recs[:6])
+
+
+def variant_stock_statement(vs: dict) -> str:
+    """What `variant_stock` returned, stated from its own counts (found / none found / truncated)."""
+    which = "active variants" if vs["query"] == "*" else f"active variants matching '{vs['query']}'"
+    if not vs["total"]:
+        return f"No {which} were found in the database."
+    if vs["truncated"]:
+        return (f"Retrieved {vs['total']} {which} (exact database values); only the first {vs['listed']} are "
+                "listed, so the list is incomplete.")
+    return f"Retrieved {vs['total']} {which} (exact database values); all {vs['listed']} are listed."
 
 
 def sales_summary_text(data: dict) -> AgentSummary:
