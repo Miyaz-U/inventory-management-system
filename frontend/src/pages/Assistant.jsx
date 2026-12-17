@@ -44,8 +44,23 @@ export function formatValue(v) {
 const SUPPLIER_FACTS = [
   ['sku', 'SKU'], ['required_date', 'Required arrival'], ['stock_out_date', 'Projected stock-out'],
   ['order_needed', 'Order needed'], ['recommended_qty', 'Calculated quantity'], ['lowest_price', 'Lowest price'],
-  ['lowest_feasible', 'Lowest that can meet the date'], ['recommended', 'Recommended'],
+  ['lowest_current_quotation', 'Lowest current quotation'], ['lowest_feasible', 'Lowest that can meet the date'],
+  ['recommended', 'Recommended supplier'],
 ]
+
+/** Only a supplier backed by a current quotation is shown as recommended; a historical lowest price is labelled. */
+function supplierFact(data, k) {
+  if (k === 'recommended') {
+    if (data.recommended) return `${data.recommended}${data.recommendation_basis ? ` (${data.recommendation_basis})` : ''}`
+    return (data.suppliers || []).some((r) => r.eligible) ? 'None: no current quotation' : 'None'
+  }
+  if (k === 'lowest_current_quotation' && !data[k]) return 'None'
+  if (k === 'lowest_price' && data[k]) {
+    const row = (data.suppliers || []).find((r) => r.supplier === data[k])
+    if (row && row.price_source && !row.price_source.startsWith('price_list')) return `${data[k]} (historical purchase price, reference only)`
+  }
+  return formatValue(data[k])
+}
 
 const priceRef = (p) => (p ? `${formatINR(p.unit_price)} (${p.source === 'purchase_history' ? 'historical purchase' : 'price list'}, ${p.date})` : null)
 
@@ -64,7 +79,7 @@ export function SupplierOptions({ data }) {
       <p className="font-mono text-xs font-semibold text-slate-700">supplier_options</p>
       <dl className="grid grid-cols-1 gap-x-4 gap-y-0.5 text-xs sm:grid-cols-2">
         {SUPPLIER_FACTS.map(([k, label]) => (
-          <div key={k} className="flex justify-between gap-2"><dt className="text-slate-500">{label}</dt><dd className="font-medium">{formatValue(data[k])}</dd></div>
+          <div key={k} className="flex justify-between gap-2"><dt className="text-slate-500">{label}</dt><dd className="font-medium">{supplierFact(data, k)}</dd></div>
         ))}
       </dl>
       {rows.length === 0 ? (

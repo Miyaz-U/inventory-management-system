@@ -363,6 +363,12 @@ received, closed-short, rejected and cancelled orders contribute nothing.
   like-for-like, lead time or MOQ not recorded); a "cheapest" claim must name the calculated lowest-price supplier,
   and an excluded supplier is never called eligible or cheapest. The Assistant shows `supplier_options` as a labelled
   table; every other tool value is formatted (no raw objects or `null`), and table columns cover every row's fields.
+  In the assistant, eligibility is not recommendation: `supplier_options.recommended` names only the lowest current
+  quotation (price list), preferring one that can meet the required date (same order as the engine, `rank_key`);
+  with historical prices only it is empty and the answer says no supplier can be recommended based on current
+  pricing (the lowest historical price is shown for reference). Only that supplier may be called recommended, and
+  the supervisor re-checks the inventory and sales agents' text against the supplier comparison. The R2 engine and
+  saved plans are unchanged: a plan line still uses the lowest eligible price, including purchase history.
 * **Source of truth:** one snapshot per question (`app/ai/replenishment_tools.py`): the R2 engine at one instant T
   with `persist=False` — missing spike rows computed in memory (`read_rows`), nothing saved. All three agents see
   the same T. Quantities, dates, suppliers and key figures always come from it.

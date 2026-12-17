@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.models import ProductVariant, ReplenishmentPlan, ReplenishmentRecommendation, utcnow
 from app.services import replenishment as rp
+from app.services import supplier_pricing as sp
 from app.services.queries import local_date
 
 PRIORITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "none": 4}
@@ -268,16 +269,40 @@ def supplier_options(db: Session, a: Sku) -> dict:
                     or f"{x['on_time']['on_time']} of {x['on_time']['completed_orders']}"}
         rows.append(row)
     names = {x["supplier_id"]: x["supplier_name"] for x in cmp["suppliers"]}
+    # Recommendation (assistant): only a current quotation (price list) can back a recommended supplier; a lowest
+    # historical purchase price is shown for reference, never as the recommendation. Same price order as the engine.
+    eligible = [x for x in cmp["suppliers"] if x["eligible"]]
+    quoted = sorted((x for x in eligible if x["used"]["source"].startswith("price_list")), key=sp.rank_key)
+    quoted_feasible = [x for x in quoted if x["feasibility"] == "can meet date"]
+    rec = quoted_feasible[0] if quoted_feasible else (quoted[0] if quoted else None)
+    tie_notes = []
+    if rec and len([x for x in (quoted_feasible or quoted)
+                    if x["used"]["unit_price"] == rec["used"]["unit_price"]]) > 1:
+        tie_notes.append("Several current quotations share the lowest price; tie broken by lead time → on-time rate "
+                         f"(≥ {snap['ctx'].cfg.min_on_time_orders} orders) → more recent price → name")
+    if rec:
+        basis = ("lowest current quotation (price list) that can meet the required date" if quoted_feasible
+                 else "lowest current quotation (price list); none can meet the required date")
+        reason = None
+    elif eligible:
+        basis = None
+        reason = ("No supplier can be recommended based on current pricing: historical supplier information is "
+                  f"available for {', '.join(x['supplier_name'] for x in eligible)}, but current quotation data is "
+                  "missing")
+    else:
+        basis, reason = None, cmp["no_supplier_reason"]
     so_date = r["stock_out"]["stock_out_date"]
     return _header(snap) | {"sku": r["sku"], "required_date": s(cmp["required_date"]),
                             "stock_out_date": s(so_date) if so_date else None,
                             "recommended_qty": s(r["figures"]["recommended_qty"]),
                             "order_needed": r["figures"]["recommended_qty"] > 0, "suppliers": rows,
-                            "recommended": names.get(cmp["recommended"]),
+                            "recommended": rec["supplier_name"] if rec else None, "recommendation_basis": basis,
                             "lowest_price": names.get(cmp["lowest_price"]),
-                            "lowest_feasible": names.get(cmp["lowest_feasible"]), "arrives_late": cmp["arrives_late"],
-                            "tie_notes": cmp["tie_notes"], "total_cost_note": cmp["total_cost_note"],
-                            "no_supplier_reason": cmp["no_supplier_reason"]}
+                            "lowest_current_quotation": quoted[0]["supplier_name"] if quoted else None,
+                            "lowest_feasible": names.get(cmp["lowest_feasible"]),
+                            "arrives_late": bool(rec) and not quoted_feasible,
+                            "tie_notes": tie_notes, "total_cost_note": cmp["total_cost_note"],
+                            "no_supplier_reason": reason}
 
 
 def festival_outlook(db: Session, a: Horizon) -> dict:

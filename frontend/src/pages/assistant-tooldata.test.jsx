@@ -30,8 +30,10 @@ const SUPPLIERS = {
       on_time: '3 of 4',
     },
   ],
-  recommended: 'Sunrise Garments Pvt Ltd', lowest_price: 'Sunrise Garments Pvt Ltd', lowest_feasible: 'Sunrise Garments Pvt Ltd',
-  arrives_late: false, tie_notes: [], total_cost_note: 'total cost not comparable – order charge missing for ABC Fashion Traders',
+  // Only a current quotation (price list) backs a recommendation: ABC's, although it arrives late.
+  recommended: 'ABC Fashion Traders', recommendation_basis: 'lowest current quotation (price list); none can meet the required date',
+  lowest_price: 'Sunrise Garments Pvt Ltd', lowest_current_quotation: 'ABC Fashion Traders', lowest_feasible: 'Sunrise Garments Pvt Ltd',
+  arrives_late: true, tie_notes: [], total_cost_note: 'total cost not comparable – order charge missing for ABC Fashion Traders',
   no_supplier_reason: null,
 }
 
@@ -92,7 +94,36 @@ describe('supplier comparison table', () => {
     expect(screen.queryByRole('table')).not.toBeInTheDocument()
     expect(screen.getByText('No supplier has price information for this SKU.')).toBeInTheDocument()
     expect(screen.getByText(/no price information for this item/)).toBeInTheDocument()
-    expect(screen.getByText('Recommended').nextSibling).toHaveTextContent('—')
+    expect(screen.getByText('Recommended supplier').nextSibling).toHaveTextContent(/^None$/)
+  })
+
+  it('names a recommended supplier only when a current quotation backs it, and labels a historical lowest price', () => {
+    render(<ToolData name="supplier_options" data={SUPPLIERS} />)
+    expect(screen.getByText('Recommended supplier').nextSibling).toHaveTextContent(
+      'ABC Fashion Traders (lowest current quotation (price list); none can meet the required date)')
+    expect(screen.getByText('Lowest price').nextSibling).toHaveTextContent(
+      'Sunrise Garments Pvt Ltd (historical purchase price, reference only)')
+    expect(screen.getByText('Lowest current quotation').nextSibling).toHaveTextContent('ABC Fashion Traders')
+  })
+
+  it('shows no recommended supplier when only historical prices exist', () => {
+    const historical = SUPPLIERS.suppliers.map((r) => (r.supplier === 'ABC Fashion Traders'
+      ? { ...r, unit_price: '300', price_source: 'purchase_history', price_type: 'historical purchase price (not a current quotation)',
+        price_list_price: null, min_order_qty: null, moq_source: 'none recorded (purchase history)', moq: null }
+      : r))
+    render(<ToolData name="supplier_options" data={{ ...SUPPLIERS, suppliers: historical, recommended: null,
+      recommendation_basis: null, lowest_current_quotation: null, arrives_late: false,
+      no_supplier_reason: 'No supplier can be recommended based on current pricing: historical supplier information is available for ABC Fashion Traders, Sunrise Garments Pvt Ltd, but current quotation data is missing' }} />)
+    const rec = screen.getByText('Recommended supplier').nextSibling
+    expect(rec).toHaveTextContent(/^None: no current quotation$/)
+    expect(rec).not.toHaveTextContent(/ABC|Sunrise/)
+    expect(screen.getByText('Lowest current quotation').nextSibling).toHaveTextContent(/^None$/)
+    expect(screen.getByText('Lowest price').nextSibling).toHaveTextContent('(historical purchase price, reference only)')
+    expect(screen.getByText(/current quotation data is missing/)).toBeInTheDocument()
+    const abc = within(screen.getByRole('table', { name: 'Supplier comparison' })).getAllByRole('row')[2]
+    expect(cells(abc)[2]).toBe('Historical purchase price (not a quotation)')
+    expect(cells(abc)[5]).toBe('Not recorded')
+    expect(cells(abc)[6]).toBe('14 days (assumed default)')
   })
 })
 

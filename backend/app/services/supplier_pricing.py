@@ -91,6 +91,15 @@ def supplier_prices(hist: History, variant_id: int, t: datetime, cfg: Replenishm
     return out
 
 
+def rank_key(r: dict) -> tuple:
+    """Price order of eligible suppliers: price → lead time (recorded before assumed) → on-time rate (enough
+    orders) → more recent price → name."""
+    ot = r["on_time"]
+    return (r["used"]["unit_price"], r["lead_time_days"], r["lead_time_source"] == "default",
+            (0, -ot["rate"]) if ot["used"] else (1, Decimal(0)),
+            -r["used"]["date"].toordinal(), r["supplier_name"].lower())
+
+
 def compare(hist: History, variant_id: int, t: datetime, cfg: ReplenishmentConfig,
             qty_for_lead_time: Callable[[int], Decimal], required_date: date | None,
             historical: bool = False) -> dict:
@@ -135,13 +144,7 @@ def compare(hist: History, variant_id: int, t: datetime, cfg: ReplenishmentConfi
     for r in eligible:
         r["total_cost"] = (r["goods_cost"] + r["order_charge"]) if comparable else None
 
-    def key(r):
-        ot = r["on_time"]
-        return (r["used"]["unit_price"], r["lead_time_days"], r["lead_time_source"] == "default",
-                (0, -ot["rate"]) if ot["used"] else (1, Decimal(0)),
-                -r["used"]["date"].toordinal(), r["supplier_name"].lower())
-
-    ranked = sorted(eligible, key=key)
+    ranked = sorted(eligible, key=rank_key)
     feasible = [r for r in ranked if r["feasibility"] == "can meet date"]
     recommended = feasible[0] if feasible else (ranked[0] if ranked else None)
     tie_notes = []
