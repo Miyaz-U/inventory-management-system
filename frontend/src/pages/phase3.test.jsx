@@ -201,12 +201,14 @@ describe('customers and reports', () => {
     const day = { date: '2026-12-14', bills: 2, items: '3.000', sales: '2097.00', refunds: '0.00', net_sales: '2097.00' }
     mockApi({
       'GET /auth/me': [200, USERS.manager],
-      'GET /reports/daily-sales': [200, { start: '2026-12-08', end: '2026-12-14', days: [day], totals: { bills: 2, items: '3.000', sales: '2097.00', refunds: '0.00', net_sales: '2097.00' }, payment_mix: [{ method: 'cash', amount: '2097.00' }], top_products: [] }],
+      'GET /reports/daily-sales': [200, { start: '2026-12-08', end: '2026-12-14', days: [day], totals: { bills: 2, items: '3.000', sales: '2097.00', refunds: '0.00', net_sales: '2097.00' }, payment_mix: [{ method: 'cash', amount: '2097.00' }], top_products: [{ product_id: 1, name: 'Classic Tee', quantity: '2.000', revenue: '1398.00' }] }],
     })
     URL.createObjectURL = vi.fn(() => 'blob:x')
     URL.revokeObjectURL = vi.fn()
     renderApp('/reports', { as: 'manager' })
     expect(await screen.findByTestId('stat-Net sales')).toHaveTextContent('₹2,097')
+    expect(screen.getByText('Top products — net units · net revenue')).toBeInTheDocument()
+    expect(screen.getByText('Classic Tee').closest('li')).toHaveTextContent('Classic Tee2 · ₹1,398')
     globalThis.fetch.mockImplementationOnce(() => Promise.resolve(new Response('date,bills\n', { status: 200, headers: { 'Content-Disposition': 'attachment; filename="daily.csv"' } })))
     await user.click(screen.getByRole('button', { name: /csv/i }))
     await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalled())

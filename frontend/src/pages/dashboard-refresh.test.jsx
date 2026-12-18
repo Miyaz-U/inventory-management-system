@@ -94,7 +94,7 @@ describe('dashboard refresh', () => {
     expect(await screen.findByTestId("stat-Today's sales")).toHaveTextContent('₹3,999.00')
     expect(screen.queryByTestId('dashboard-skeleton')).not.toBeInTheDocument()
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
-    expect(screen.getByText('5 bills')).toBeInTheDocument()
+    expect(screen.getByText('Net of refunds · 5 bills issued')).toBeInTheDocument()
     const rows = topProducts()
     expect(rows.queryByText('Classic Crew T-Shirt')).not.toBeInTheDocument() // deleted
     expect(rows.getAllByText('Slim Fit Jeans')).toHaveLength(1) // not duplicated

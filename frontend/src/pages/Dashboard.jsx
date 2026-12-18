@@ -51,8 +51,8 @@ export default function Dashboard() {
     <>
       {header}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <StatCard label="Today's sales" value={formatINR(data.today.sales)} sub={`${data.today.bills} bills`} icon={IndianRupee} />
-        <StatCard label="Items sold today" value={formatNumber(data.today.items_sold)} sub={`Avg bill (30d) ${formatINR(avgBill, { whole: true })}`} icon={ShoppingBag} tone="blue" />
+        <StatCard label="Today's sales" value={formatINR(data.today.sales)} sub={`Net of refunds · ${data.today.bills} bills issued`} icon={IndianRupee} />
+        <StatCard label="Items sold today" value={formatNumber(data.today.items_sold)} sub={`Before returns · avg bill (30d) ${formatINR(avgBill, { whole: true })}`} icon={ShoppingBag} tone="blue" />
         <StatCard label="Stock value" value={formatCompactINR(data.stock_value)} sub={`${data.active_products} active products · at cost`} icon={Package} tone="green" />
         <StatCard label="Low-stock variants" value={formatNumber(data.low_stock_count)} sub="Below reorder level" icon={AlertTriangle} tone="amber" />
       </div>
@@ -132,8 +132,8 @@ export default function Dashboard() {
                 <tr className="text-left text-xs uppercase tracking-wide text-slate-500">
                   <th className="pb-2 font-medium">#</th>
                   <th className="pb-2 font-medium">Product</th>
-                  <th className="pb-2 text-right font-medium">Units sold</th>
-                  <th className="pb-2 text-right font-medium">Revenue</th>
+                  <th className="pb-2 text-right font-medium">Net units</th>
+                  <th className="pb-2 text-right font-medium">Net revenue</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -147,6 +147,7 @@ export default function Dashboard() {
                 ))}
               </tbody>
             </table>
+            <p className="mt-2 text-xs text-slate-500">Net of returns and refunds processed in the last 30 days, the same basis as net sales.</p>
           </div>
         )}
       </Card>

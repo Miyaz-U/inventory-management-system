@@ -265,8 +265,8 @@ def product_ranking_statement(data: dict | None, basis: str) -> str:
     if key == "revenue":
         items = "; ".join(f"{r['name']} ({_inr(r['revenue'])} revenue from {r['quantity']} unit(s) sold)" for r in top)
         return (f"{'Tied for highest' if tie else 'Highest'} revenue from a single product in the last {days} "
-                f"day(s): {items}. Product revenue is the value of its bill lines after line discounts, before "
-                "refunds; store-wide totals are reported separately.")
+                f"day(s): {items}. Product revenue is net revenue: the value of its bill lines after discounts, minus "
+                "refunds processed in the period; store-wide totals are reported separately.")
     items = "; ".join(f"{r['name']} ({r['quantity']} unit(s) sold, {_inr(r['revenue'])} revenue)" for r in top)
     return f"{'Tied best-selling products' if tie else 'Best-selling product'} by units in the last {days} day(s): {items}."
 

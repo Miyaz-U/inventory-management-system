@@ -3,7 +3,7 @@ import { Bone, SkeletonChart, SkeletonRegion, SkeletonStatCard, SkeletonTable } 
 
 export { Bone } // kept for existing imports
 
-const TOP_HEAD = ['#', 'Product', { label: 'Units sold', right: true }, { label: 'Revenue', right: true }]
+const TOP_HEAD = ['#', 'Product', { label: 'Net units', right: true }, { label: 'Net revenue', right: true }]
 
 /**
  * Loading placeholder with the Dashboard's own layout: 4 stat cards, the sales-trend chart, the payment-mix chart

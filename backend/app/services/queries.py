@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.money import ZERO, money
-from app.models import Payment, Product, ProductVariant, Sale, SaleItem, SalesReturn
+from app.models import Payment, Product, ProductVariant, ReturnItem, Sale, SaleItem, SalesReturn
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -81,23 +81,37 @@ def daily_sales(db: Session, start: date, end: date) -> list[dict]:
 
 
 def top_products(db: Session, start: date, end: date, limit: int = 5, by: str = "quantity") -> list[dict]:
-    """Products ranked by units sold (net of returns) or, with by="revenue", by the value of their bill lines
-    (after line discounts, before refunds). Ties are broken by product name."""
+    """Products ranked by net units or, with by="revenue", by net revenue, on the same basis as net sales.
+
+    Net units = units sold on bills in the window − units returned in the window; net revenue = value of those
+    bill lines (after line and bill-discount shares, GST included) − line refunds processed in the window. A return
+    counts on the date it was processed, as refunds do in daily_sales, so a sale and its full return in the window
+    contribute nothing. Products with only returns in the window are not listed. Ties are broken by product name."""
     lo, hi = day_start_utc(start), day_start_utc(end + timedelta(days=1))
-    qty = func.sum(SaleItem.quantity - SaleItem.returned_qty)
-    revenue = func.sum(SaleItem.net_amount)
-    rows = db.execute(
-        select(Product.id, Product.name, func.sum(SaleItem.quantity - SaleItem.returned_qty).label("qty"),
-               func.sum(SaleItem.net_amount).label("revenue"))
+    sold = db.execute(
+        select(Product.id, Product.name, func.sum(SaleItem.quantity), func.sum(SaleItem.net_amount))
         .join(ProductVariant, ProductVariant.id == SaleItem.variant_id)
         .join(Product, Product.id == ProductVariant.product_id)
         .join(Sale, Sale.id == SaleItem.sale_id)
         .where(Sale.created_at >= lo, Sale.created_at < hi)
         .group_by(Product.id, Product.name)
-        .order_by(*((revenue.desc(), qty.desc()) if by == "revenue" else (qty.desc(),)), Product.name)
-        .limit(limit)
     ).all()
-    return [{"product_id": r.id, "name": r.name, "quantity": Decimal(r.qty), "revenue": money(r.revenue)} for r in rows]
+    returned = {pid: (Decimal(q), Decimal(v)) for pid, q, v in db.execute(
+        select(Product.id, func.sum(ReturnItem.quantity), func.sum(ReturnItem.refund_amount))
+        .join(SalesReturn, SalesReturn.id == ReturnItem.return_id)
+        .join(SaleItem, SaleItem.id == ReturnItem.sale_item_id)
+        .join(ProductVariant, ProductVariant.id == SaleItem.variant_id)
+        .join(Product, Product.id == ProductVariant.product_id)
+        .where(SalesReturn.created_at >= lo, SalesReturn.created_at < hi)
+        .group_by(Product.id)
+    )}
+    rows = []
+    for pid, name, qty, value in sold:
+        rq, rv = returned.get(pid, (ZERO, ZERO))
+        rows.append({"product_id": pid, "name": name, "quantity": Decimal(qty) - rq,
+                     "revenue": money(Decimal(value) - rv)})
+    rows.sort(key=lambda r: ((-r["revenue"], -r["quantity"]) if by == "revenue" else (-r["quantity"],)) + (r["name"],))
+    return rows[:limit]
 
 
 def payment_mix(db: Session, start: date, end: date) -> list[dict]:

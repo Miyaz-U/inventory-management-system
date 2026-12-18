@@ -87,7 +87,7 @@ test('Refresh reloads added, changed and removed records from the database', asy
     await expect(page.getByTestId("stat-Today's sales")).toHaveText(inr(after.today.sales))
     await expect(page.getByTestId('dashboard-skeleton')).toHaveCount(0)
     expect(dashboardRequests - initialRequests).toBe(1)
-    await expect(page.getByText(`${after.today.bills} bills`, { exact: true })).toBeVisible()
+    await expect(page.getByText(`Net of refunds · ${after.today.bills} bills issued`, { exact: true })).toBeVisible()
     await expect(page.getByText(`${after.active_products} active products`, { exact: false })).toBeVisible()
     await expect(page.getByTestId('stat-Low-stock variants')).toHaveText(String(after.low_stock_count))
     await expect(topTable.getByText(renamed, { exact: true })).toHaveCount(1) // changed, not duplicated
