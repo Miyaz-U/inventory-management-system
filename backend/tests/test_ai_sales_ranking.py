@@ -22,8 +22,8 @@ REV_Q = "Which product generated the highest sales revenue in the last 30 days?"
 QTY_Q = "What are the best selling products in the last 30 days?"
 TOP_REVENUE = ("Highest revenue from a single product in the last 30 day(s): Bomber Jacket (₹3,999 revenue from 1 "
                "unit(s) sold).")
-FULL_REVENUE = (f"{TOP_REVENUE} Product revenue is the value of its bill lines after line discounts, before refunds; "
-                "store-wide totals are reported separately.")
+FULL_REVENUE = (f"{TOP_REVENUE} Product revenue is net revenue: the value of its bill lines after discounts, minus "
+                "refunds processed in the period; store-wide totals are reported separately.")
 XYZ = "Product XYZ, ₹7,494, 6, 3"  # the reported failure: aggregate figures presented as a product's
 
 
@@ -69,7 +69,7 @@ def test_top_products_ranks_by_quantity_or_revenue_from_the_database(db, store):
     assert [(p["name"], p["quantity"], p["revenue"]) for p in by_qty["products"]] == [
         ("Classic Tee", "5", "3495.00"), ("Bomber Jacket", "1", "3999.00")]
     assert [p["name"] for p in by_rev["products"]] == ["Bomber Jacket", "Classic Tee"]
-    assert "before refunds" in by_rev["revenue_basis"]
+    assert "minus refunds processed in the period" in by_rev["revenue_basis"]
     with pytest.raises(ValueError):
         T.run_tool(db, "sales", "top_products", {"by": "margin"})
     # The dashboard / report ranking (default) is unchanged: by units.
@@ -276,7 +276,7 @@ def test_ranking_statement_reports_ties_and_gaps():
 
 
 def test_refunded_sale_keeps_gross_net_and_refunds_distinct(client, manager_h, store, db):  # noqa: F811
-    """A return lowers net sales (store-wide) and the product's units, but not its pre-refund revenue."""
+    """A full return lowers net sales (store-wide) and removes the product's net units and net revenue."""
     line = db.scalar(select(SaleItem).where(SaleItem.sku == "JKT1-BLA-L"))
     r = client.post(f"{API}/sales/{line.sale_id}/returns", headers=manager_h, json={
         "items": [{"sale_item_id": line.id, "quantity": "1"}], "reason": "Too big"})
@@ -285,7 +285,7 @@ def test_refunded_sale_keeps_gross_net_and_refunds_distinct(client, manager_h, s
     assert (ss["gross_sales"], ss["refunds"], ss["net_sales"]) == ("7494.00", "3999.00", "3495.00")
     jk = next(p for p in T.run_tool(db, "sales", "top_products", {"days": 30, "by": "revenue"})["products"]
               if p["name"] == "Bomber Jacket")
-    assert (jk["quantity"], jk["revenue"]) == ("0", "3999.00")
+    assert (jk["quantity"], jk["revenue"]) == ("0", "0.00")  # a fully returned sale keeps no revenue
     a = ask(client, manager_h, REV_Q).json()["answer"]
     assert "gross sales ₹7,494, refunds ₹3,999, net sales (gross minus refunds) ₹3,495" in a["answer"]
-    assert "before refunds" in a["answer"]
+    assert "minus refunds processed in the period" in a["answer"]

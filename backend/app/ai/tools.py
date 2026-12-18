@@ -170,7 +170,8 @@ def sales_summary(db: Session, a: Period) -> dict:
 def top_products(db: Session, a: TopProductsArgs) -> dict:
     rows = queries.top_products(db, *_range(a.days), limit=a.limit, by=a.by)
     return {"days": a.days, "ranked_by": a.by,
-            "revenue_basis": "value of the product's bill lines after line discounts, before refunds",
+            "revenue_basis": ("net revenue: value of the product's bill lines after discounts, "
+                              "minus refunds processed in the period"),
             "products": [{"name": r["name"], "quantity": s(r["quantity"].normalize()),
                           "revenue": s(r["revenue"])} for r in rows]}
 

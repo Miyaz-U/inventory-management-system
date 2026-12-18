@@ -87,7 +87,7 @@ function DailySales({ lp }) {
                   {data.payment_mix.map((m) => <li key={m.method} className="flex justify-between"><span className="capitalize">{m.method === 'upi' ? 'UPI' : m.method}</span><span>{formatINR(m.amount)}</span></li>)}
                 </ul>
               </Card>
-              <Card title="Top products">
+              <Card title="Top products — net units · net revenue">
                 {data.top_products.length === 0 ? <EmptyState>No sales.</EmptyState> : (
                   <ol className="space-y-1 text-sm">
                     {data.top_products.map((p) => <li key={p.product_id} className="flex justify-between gap-2"><span className="truncate">{p.name}</span><span className="text-slate-500">{formatNumber(p.quantity)} · {formatINR(p.revenue, { whole: true })}</span></li>)}

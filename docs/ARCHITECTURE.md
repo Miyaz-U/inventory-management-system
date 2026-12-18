@@ -13,7 +13,7 @@ reports, and a three-agent AI assistant that answers questions using backend fig
 
 | Module | What it does |
 |---|---|
-| Dashboard | Today's sales, bills, items sold, stock value, low-stock count; 30-day sales chart; top products; payment-method mix |
+| Dashboard | Today's sales (net of refunds), bills issued and items sold (counts before returns), stock value, low-stock count; 30-day net-sales chart; top products by net units with net revenue (returns and refunds deducted on their processing date, the same basis as net sales); payment-method mix |
 | Products | Brands, categories; products (style) with size × colour variants; SKU + barcode per variant; MRP, selling price, cost, GST rate; barcode label printing |
 | Inventory | Single store; stock per variant; stock-in, stock-out (with reason), manual adjustment (set counted quantity); movement history; low-stock list (low stock = stock strictly below the reorder level; equal is not low) |
 | Suppliers & purchases | Supplier records; purchase entries (supplier, invoice no., items, cost) that add stock and update average cost |

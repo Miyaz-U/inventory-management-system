@@ -128,6 +128,16 @@ describe('dashboard', () => {
     expect(screen.getByText('UPI')).toBeInTheDocument()
   })
 
+  it('labels top products as net figures and bills/items as counts before returns', async () => {
+    mockApi({ 'GET /auth/me': [200, USERS.manager], 'GET /dashboard': [200, DASH] })
+    renderApp('/dashboard', { as: 'manager' })
+    const table = (await screen.findByText('Classic Crew T-Shirt')).closest('table')
+    expect(within(table).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['#', 'Product', 'Net units', 'Net revenue'])
+    expect(screen.getByText(/Net of returns and refunds processed in the last 30 days/)).toBeInTheDocument()
+    expect(screen.getByTestId("stat-Today's sales").parentElement).toHaveTextContent(/Net of refunds · \d+ bills issued/)
+    expect(screen.getByTestId('stat-Items sold today').parentElement).toHaveTextContent(/Before returns/)
+  })
+
   it('shows an error when the API fails', async () => {
     mockApi({ 'GET /auth/me': [200, USERS.admin], 'GET /dashboard': [500, null] })
     renderApp('/dashboard', { as: 'admin' })
