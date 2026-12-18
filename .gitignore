@@ -16,3 +16,4 @@ node_modules/
 frontend/dist/
 playwright-report/
 test-results/
+backend/.env.before-ollama
