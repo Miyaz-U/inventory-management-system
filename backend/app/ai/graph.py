@@ -66,8 +66,10 @@ EVIDENCE_RULES = (
     "come only from top_products; if top_products is missing, say that the product ranking cannot be verified."
     " In supplier_options, eligible (has a usable price), can meet date (arrival on or before the required date) "
     "and recommended are different things; a purchase_history price is a historical purchase price, not a current "
-    "quotation; a lead time with lead_time_source 'default' is an assumption, not a supplier figure. If "
-    "supplier_options lists suppliers, never say that no supplier data exists."
+    "quotation; a lead time with lead_time_source 'default' is an assumption, not a supplier figure. Only the "
+    "supplier named in recommended is recommended; if recommended is null, no supplier is recommended (never call "
+    "the lowest historical price a recommendation). If supplier_options lists suppliers, never say that no "
+    "supplier data exists."
 )
 INVENTORY_RECS_NOTE = (" Leave recommendations as an empty list: they are generated from the stock records by the "
                        "backend.")
@@ -409,7 +411,12 @@ def explain_recommendation(r: dict) -> str:
         if r["order_by"]:
             text += f", order by {r['order_by']}" + (" (date passed: order now)" if r["overdue"] else "")
     else:
+        if r.get("price_confirmation_required"):
+            text += ("; no supplier assigned: price confirmation required (no current quotation; historical prices "
+                     "are reference only), so the configured default lead time is used")
         text += f"; {r['no_supplier_reason']}"
+        if r["order_by"]:
+            text += f"; order by {r['order_by']}" + (" (date passed: order now)" if r["overdue"] else "")
     return text + "."
 
 
@@ -420,7 +427,9 @@ def replenishment_summary(data: dict) -> AgentSummary:
     bp = rr["by_priority"]
     summary = (f"{rr['total_recommendations']} of {rr['variants_analysed']} variants need ordering (critical "
                f"{bp['critical']}, high {bp['high']}, medium {bp['medium']}, low {bp['low']}): {rr['total_units']} "
-               f"units, about {_inr(rr['estimated_value'])} at the recommended suppliers. Quantities cover lead time + "
+               f"units, about {_inr(rr['estimated_value'])} at current quotations"
+               + (f" ({rr['unpriced_recommendations']} item(s) need price confirmation and are not valued)"
+                  if rr.get("unpriced_recommendations") else "") + ". Quantities cover lead time + "
                f"{rr['settings']['review_days']} review days + {rr['settings']['safety_days']} days of safety stock, "
                f"from the deterministic calculation on {rr['as_of_date']} ({rr['data']} data).")
     findings = [explain_recommendation(r) for r in rr["recommendations"][:5]]
@@ -430,6 +439,9 @@ def replenishment_summary(data: dict) -> AgentSummary:
     recs = [f"Calculated: order {r['recommended_qty']} × {r['sku']} from {r['supplier']['name']} "
             + ("now (order-by date passed)." if r["overdue"] else f"by {r['order_by']}.")
             for r in rr["recommendations"][:4] if r["supplier"] and r["order_by"]]
+    recs += [f"Price confirmation required: choose a supplier and confirm the unit price for {r['recommended_qty']} "
+             f"× {r['sku']} on the Replenishment page (no current quotation)."
+             for r in rr["recommendations"][:4] if not r["supplier"] and r.get("price_confirmation_required")]
     for r in rr["recommendations"][:5]:
         sup = r["supplier"] or {}
         if sup.get("moq"):
@@ -501,17 +513,26 @@ def supplier_comparison_statement(so: dict | None) -> list[str]:
         if r["moq"]:
             moq = (f"minimum order {r['moq']['min_order_qty']}: ordering {r['moq']['adjusted_qty']} adds "
                    f"{r['moq']['extra_units']} units ({_price(r['moq']['extra_cost'])}), a manager decides")
-        elif r["min_order_qty"] is not None:
+        elif r["min_order_qty"] is not None and Decimal(r["min_order_qty"]) > 1:
             moq = f"minimum order {r['min_order_qty']} (price list)"
+        elif r["min_order_qty"] is not None:
+            moq = "no minimum order (price list minimum 1)"
         else:
             moq = "minimum order none recorded (purchase history)"
-        out.append(f"{r['supplier']}: {_price_text(r)}; {lead}; {feas}; {moq}; on-time record {r['on_time']}.")
+        if r.get("order_charge") is None:
+            charge = "order charge not recorded"
+        else:
+            charge = f"order charge {_price(r['order_charge'])}" + (
+                f" (total {_price(r['total_cost'])} for {r['quantity']} units)" if r.get("total_cost") else "")
+        out.append(f"{r['supplier']}: {_price_text(r)}; {lead}; {feas}; {moq}; {charge}; "
+                   f"on-time record {r['on_time']}.")
     eligible = [r for r in rows if r["eligible"]]
     listed = [r["supplier"] for r in eligible if r.get("price_list_price")]
     history_only = [r["supplier"] for r in eligible if not r.get("price_list_price")]
     if eligible and not listed:
-        out.append("No supplier has a current quotation (price list): every price shown is a historical purchase "
-                   "price, so the lowest price is the lowest past purchase price, not an available offer.")
+        out.append("Historical supplier information is available, but current quotation data is missing: no "
+                   "supplier has a current quotation (price list), so every price shown is a historical purchase "
+                   "price, for reference only, not an available offer.")
     elif listed and history_only:
         out.append(f"Prices are not like-for-like: {', '.join(listed)} have current price lists; "
                    f"{', '.join(history_only)} only historical purchase prices.")
@@ -520,16 +541,30 @@ def supplier_comparison_statement(so: dict | None) -> list[str]:
                    f"default of {assumed[0]['lead_time_days']} days is assumed.")
     if no_moq := [r["supplier"] for r in eligible if r.get("min_order_qty") is None]:
         out.append(f"No minimum order quantity is recorded for {', '.join(no_moq)}.")
-    if so.get("recommended"):
-        low = next((r for r in eligible if r["supplier"] == so["lowest_price"]), None)
-        hist = " (historical purchase price)" if low and not low["price_source"].startswith("price_list") else ""
-        line = (f"Lowest price{hist}: {so['lowest_price']}; lowest that can meet the date: "
-                f"{so['lowest_feasible'] or 'none'}; recommended: {so['recommended']}")
-        if so.get("arrives_late"):
-            line += " (no eligible supplier can meet the required date, so the lowest-priced one is shown)"
+    by_name = {r["supplier"]: r for r in eligible}
+
+    def hist(name, label=" (historical purchase price, reference only)"):
+        r = by_name.get(name)
+        return label if r and not r["price_source"].startswith("price_list") else ""
+
+    if eligible:
+        line = (f"Lowest price{hist(so.get('lowest_price'))}: {so['lowest_price']}; lowest current quotation: "
+                f"{so.get('lowest_current_quotation') or 'none'}; lowest that can meet the date: "
+                f"{so.get('lowest_feasible') or 'none'}{hist(so.get('lowest_feasible'), ' (historical price)')}")
+        if so.get("recommended"):
+            line += (f"; lowest current quotation that can meet the date: "
+                     f"{so.get('lowest_feasible_quotation') or 'none'}; recommended: {so['recommended']} "
+                     f"({so.get('recommendation_basis')})")
+            if so.get("arrives_late"):
+                line += "; no current quotation can meet the required date"
+        else:
+            line += "; recommended: none (price confirmation required)"
         out.append(line + ".")
-    else:
+    if not so.get("recommended"):
         out.append(f"{so.get('no_supplier_reason')}.")
+        if so.get("price_confirmation_required"):
+            out.append("Price confirmation required: no supplier is assigned; a manager chooses a supplier and "
+                       "confirms the unit price before a draft purchase order is created.")
     out += [f"{n}." for n in so.get("tie_notes", [])]
     if so.get("total_cost_note"):
         out.append(f"Total cost is not compared: {so['total_cost_note']}.")
@@ -569,7 +604,8 @@ def uncertainty_notes(data: dict) -> list[str]:
     recs = rr.get("recommendations", [])
     if weak := [r["sku"] for r in recs if r["support"] in ("weak", "none")]:
         notes.append(f"Weak forecast support (little history) for: {', '.join(weak[:5])}.")
-    if assumed := [r["sku"] for r in recs if r["supplier"] and r["supplier"]["lead_time_source"] == "default"]:
+    # No supplier assigned (price confirmation required) → the configured default lead time is assumed too.
+    if assumed := [r["sku"] for r in recs if not r["supplier"] or r["supplier"]["lead_time_source"] == "default"]:
         notes.append(f"Lead time assumed (configured default) for: {', '.join(assumed[:5])}.")
     if (so := data.get("supplier_options")) and (assumed := [r["supplier"] for r in so.get("suppliers", [])
                                                               if r.get("lead_time_source") == "default"]):
@@ -790,9 +826,29 @@ def _compact(data: Any, limit: int = 6000) -> str:
     return text if len(text) <= limit else text[:limit] + "…(truncated)"
 
 
+def _recheck_specialists(results: list[dict]) -> tuple[list[dict], list[str]]:
+    """The inventory and sales agents run before the supplier comparison exists, so their model text is checked
+    again against every agent's data (e.g. "no supplier data available" while suppliers are listed)."""
+    ev = Evidence.from_data(*(r["data"] for r in results))
+    if ev.suppliers is None:
+        return results, []
+    out, notes = [], []
+    for r in results:
+        if r["agent"] != "replenishment" and (wrong := ev.check(r["summary"])):
+            r = {**r, "summary": TEMPLATES[r["agent"]](r["data"]).summary}
+            notes.append(f"{r['agent']} agent summary contradicted the supplier comparison ({wrong[0]}), so the "
+                         "built-in explanation is shown")
+        if r["agent"] != "replenishment" and (bad := [f for f in r["findings"] if ev.check(f)]):
+            r = {**r, "findings": [f for f in r["findings"] if f not in bad]}
+            notes.append(f"{r['agent']} agent: removed a finding that contradicted the supplier comparison "
+                         f"({ev.check(bad[0])[0]})")
+        out.append(r)
+    return out, notes
+
+
 def finalize(state: State, config: RunnableConfig) -> dict:
     ctx = _ctx(config)
-    results = sorted(state.get("results", []), key=lambda r: r["agent"])
+    results, recheck_notes = _recheck_specialists(sorted(state.get("results", []), key=lambda r: r["agent"]))
     figures, findings, recs = {}, [], []
     # The replenishment agent's explanation leads (it is what a replenishment question asks for).
     ordered = sorted(results, key=lambda r: r["agent"] != "replenishment")
@@ -872,11 +928,12 @@ def finalize(state: State, config: RunnableConfig) -> dict:
             reasoning, mode = fa.reasoning_summary, "llm"
         except LLMError as e:
             return {"answer": _answer(answer, reasoning, figures, findings, recs, results, state),
-                    "fallbacks": [f"supervisor summary: {e}"], "limitations": dropped_notes,
+                    "fallbacks": recheck_notes + [f"supervisor summary: {e}"], "limitations": dropped_notes,
                     "trace": [{"step": "finalize", "mode": "deterministic"}
                               | ({"rejected": final_rejected[:400]} if final_rejected else {})]}
     return {"answer": _answer(answer, reasoning, figures, findings, recs, results, state),
-            "limitations": dropped_notes, "trace": [{"step": "finalize", "mode": mode}]}
+            "limitations": dropped_notes, "trace": [{"step": "finalize", "mode": mode}]} | (
+        {"fallbacks": recheck_notes} if recheck_notes else {})
 
 
 def _answer(answer, reasoning, figures, findings, recs, results, state) -> dict:

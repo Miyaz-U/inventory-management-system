@@ -101,7 +101,9 @@ def test_reported_case_historical_price_default_lead_time_cannot_meet_date(clien
     assert (abc["eligible"], abc["price_source"], abc["lead_time_source"]) == (True, "purchase_history", "default")
     assert abc["price_type"] == "historical purchase price (not a current quotation)"
     assert abc["min_order_qty"] is None and abc["moq_source"] == "none recorded (purchase history)"
-    assert abc["feasibility"] == "can't meet date" and so["required_date"] and so["arrives_late"] is True
+    assert abc["feasibility"] == "can't meet date" and so["required_date"]
+    # A historical price alone backs no recommendation (no current quotation), so nothing "arrives late" either.
+    assert (so["recommended"], so["recommendation_basis"], so["arrives_late"]) == (None, None, False)
     assert row(so, "Sunrise")["exclusion_reasons"] == ["supplier inactive"]
 
     a = d["answer"]
@@ -114,7 +116,12 @@ def test_reported_case_historical_price_default_lead_time_cannot_meet_date(clien
     assert "minimum order none recorded (purchase history)" in line and "on-time record insufficient evidence" in line
     assert findings[0].startswith(f"Supplier comparison for {SKU}: required arrival by {so['required_date']}")
     assert "Sunrise Garments Pvt Ltd: excluded (supplier inactive)." in findings
-    assert any("no eligible supplier can meet the required date" in f for f in findings)
+    assert ("Lowest price (historical purchase price, reference only): ABC Fashion Traders; lowest current "
+            "quotation: none; lowest that can meet the date: none; recommended: none (price confirmation "
+            "required).") in findings
+    assert ("No supplier can be recommended based on current pricing: historical supplier information is available "
+            "for ABC Fashion Traders, but current quotation data is missing.") in findings
+    assert "recommended: ABC" not in json.dumps(a)
     assert line in a["answer"]                                             # the answer itself shows the comparison
     assert "No supplier data" not in json.dumps(a)
     assert any("Lead time assumed (configured default) for ABC Fashion Traders" in x for x in a["limitations"])
@@ -127,7 +134,8 @@ def test_no_order_needed_is_stated_and_suppliers_still_shown(client, manager_h, 
     head = repl(d)["findings"][0]
     assert "no order is currently needed (calculated quantity 0)" in head
     assert sum(f.startswith(("ABC Fashion Traders:", "Sunrise Garments Pvt Ltd:")) for f in repl(d)["findings"]) == 2
-    assert "Lowest price (historical purchase price): Sunrise Garments Pvt Ltd" in d["answer"]["answer"]
+    assert "Lowest price (historical purchase price, reference only): Sunrise Garments Pvt Ltd" in d["answer"]["answer"]
+    assert so["recommended"] is None
 
 
 @pytest.mark.parametrize("where", ["summary", "final"])
@@ -176,16 +184,18 @@ def test_cheaper_supplier_that_is_late_is_shown_separately(client, manager_h, sh
     assert so["required_date"], so                        # a stock-out is projected inside the look-ahead window
     sun, abc = row(so, "Sunrise"), row(so, "ABC")
     assert (sun["feasibility"], abc["feasibility"]) == ("can't meet date", "can meet date")
+    # Both prices are historical: the cheapest and the one that can meet the date are reported separately, and
+    # neither is recommended (no current quotation).
     assert (so["lowest_price"], so["lowest_feasible"], so["recommended"]) == (
-        "Sunrise Garments Pvt Ltd", "ABC Fashion Traders", "ABC Fashion Traders")
+        "Sunrise Garments Pvt Ltd", "ABC Fashion Traders", None)
     f = repl(d)["findings"]
     assert any(x.startswith("Sunrise Garments Pvt Ltd: ₹280") and "lead time 60 days (recorded)" in x
                and "cannot meet the required date" in x for x in f)
     assert any(x.startswith("ABC Fashion Traders: ₹300") and "lead time 1 days (recorded)" in x
                and "can meet the required date" in x for x in f)
-    assert ("Lowest price (historical purchase price): Sunrise Garments Pvt Ltd; lowest that can meet the date: "
-            "ABC Fashion Traders; "
-            "recommended: ABC Fashion Traders.") in f
+    assert ("Lowest price (historical purchase price, reference only): Sunrise Garments Pvt Ltd; lowest current "
+            "quotation: none; lowest that can meet the date: ABC Fashion Traders (historical price); recommended: "
+            "none (price confirmation required).") in f
 
 
 # ---------- price list vs history, MOQ, exclusions ----------

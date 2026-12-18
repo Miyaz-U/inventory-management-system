@@ -169,15 +169,20 @@ def test_figures_equal_the_deterministic_calculation(client, manager_h, demo):
         e = to_order[item["sku"]]
         assert D(item["recommended_qty"]) == e["figures"]["recommended_qty"]
         assert item["priority"] == e["priority"] and item["order_by"] == str(e["order_by"])
-        assert item["supplier"]["name"] == next(s["supplier_name"] for s in e["suppliers"]["suppliers"]
-                                                if s["supplier_id"] == e["suppliers"]["recommended"])
+        if e["suppliers"]["recommended"] is None:  # no current quotation: no supplier is assigned or priced
+            assert item["supplier"] is None and item["price_confirmation_required"] is True
+        else:
+            assert item["supplier"]["name"] == next(s["supplier_name"] for s in e["suppliers"]["suppliers"]
+                                                    if s["supplier_id"] == e["suppliers"]["recommended"])
     k = d["answer"]["key_figures"]
     assert k["Items to order"] == str(len(to_order)) and k["Units to order"] == data["total_units"]
     # Evidence-based explanation: the top item's sentence carries the calculation that produced the quantity.
     top = data["recommendations"][0]
     sentence = next(f for f in repl["findings"] if f.startswith(top["sku"]))
+    sup_parts = ((top["supplier"]["name"], top["supplier"]["unit_price"]) if top["supplier"]
+                 else ("no supplier assigned: price confirmation required",))
     for part in (top["units_per_day"], top["window_demand"], top["safety_stock"], top["stock_position"],
-                 top["required_qty"], top["recommended_qty"], top["supplier"]["name"], top["supplier"]["unit_price"]):
+                 top["required_qty"], top["recommended_qty"], *sup_parts):
         assert part in sentence, part
     # The specialists described the same snapshot.
     inv = next(r for r in d["answer"]["agent_results"] if r["agent"] == "inventory")["data"]["inventory_position"]

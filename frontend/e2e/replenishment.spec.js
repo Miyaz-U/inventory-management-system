@@ -47,8 +47,21 @@ test('generate a plan, read the evidence, approve and create a draft purchase or
   await expect(ev.getByTestId('supplier-comparison').getByText('Sunrise Garments Pvt Ltd').first()).toBeVisible()
   await expect(ev.getByTestId('supplier-comparison').getByText('Assumed default').first()).toBeVisible() // demo supplier has no lead time
 
+  // demo data has no price lists: historical prices are reference only, so the manager chooses
+  // a supplier and confirms the unit price before anything can be ordered
+  const sup = rec.data.suppliers.suppliers.find((s) => s.eligible && !s.moq)
   await page.getByRole('button', { name: 'Approve…' }).click()
-  await page.getByRole('dialog').getByRole('button', { name: /^Approve .* units$/ }).click()
+  const dialog = page.getByRole('dialog')
+  if (rec.supplier_id == null) await expect(dialog.getByRole('note')).toContainText('Price confirmation required')
+  await dialog.getByLabel('Supplier').selectOption(String(sup.supplier_id))
+  const price = dialog.getByLabel(/Confirmed unit price/)
+  if (!sup.used.source.startsWith('price_list')) {
+    await expect(price).toHaveValue('')
+    await dialog.getByRole('button', { name: /^Approve .* units$/ }).click()
+    await expect(dialog.getByText('Enter the confirmed unit price.')).toBeVisible()
+  }
+  await price.fill('287.25')
+  await dialog.getByRole('button', { name: /^Approve .* units$/ }).click()
   await expect(page.getByRole('dialog')).toBeHidden()
   await expect(page.getByText(/1 approved/)).toBeVisible()
 
@@ -59,6 +72,7 @@ test('generate a plan, read the evidence, approve and create a draft purchase or
   await expect(page.getByRole('heading', { name: /Purchase order PO\// })).toBeVisible()
   await expect(page.getByText('Draft', { exact: true })).toBeVisible()
   await expect(page.getByText(rec.data.sku)).toBeVisible()
+  await expect(page.getByText('₹287.25', { exact: true }).first()).toBeVisible() // the confirmed price, not the historical one
   // a draft is not incoming stock, and nothing was received
   await expect(page.getByText('Nothing received yet.')).toBeVisible()
 })

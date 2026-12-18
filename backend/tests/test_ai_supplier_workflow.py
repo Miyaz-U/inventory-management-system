@@ -113,12 +113,14 @@ def test_supplier_questions_are_recognised(q, yes):
 def test_historical_prices_only_and_missing_lead_time_and_moq_are_stated(client, manager_h, shop):  # noqa: F811
     d = ask(client, manager_h, f"Compare suppliers for SKU {SKU}")
     f = repl(d)["findings"]
-    assert ("No supplier has a current quotation (price list): every price shown is a historical purchase price, so "
-            "the lowest price is the lowest past purchase price, not an available offer.") in f
+    assert ("Historical supplier information is available, but current quotation data is missing: no supplier has "
+            "a current quotation (price list), so every price shown is a historical purchase price, for reference "
+            "only, not an available offer.") in f
     assert ("No lead time is recorded for Sunrise Garments Pvt Ltd, ABC Fashion Traders; the configured default of "
             "14 days is assumed.") in f
     assert "No minimum order quantity is recorded for Sunrise Garments Pvt Ltd, ABC Fashion Traders." in f
-    assert any(x.startswith("Lowest price (historical purchase price): Sunrise Garments Pvt Ltd") for x in f)
+    assert any(x.startswith("Lowest price (historical purchase price, reference only): Sunrise Garments Pvt Ltd")
+               for x in f)
     so = options(d)
     assert {r["price_type"] for r in so["suppliers"]} == {"historical purchase price (not a current quotation)"}
     assert all(r["min_order_qty"] is None for r in so["suppliers"])
@@ -155,7 +157,7 @@ def test_no_eligible_suppliers(client, manager_h, shop):  # noqa: F811
     f = repl(d)["findings"]
     assert "ABC Fashion Traders: excluded (supplier inactive)." in f
     assert any(x.startswith("No supplier can be recommended: ") for x in f)
-    assert not any(x.startswith(("Lowest price", "No supplier has a current quotation")) for x in f)
+    assert not any(x.startswith(("Lowest price", "Historical supplier information")) for x in f)
 
 
 # ---------- claims about the cheapest / eligible supplier ----------

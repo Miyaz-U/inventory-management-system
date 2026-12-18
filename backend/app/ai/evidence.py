@@ -14,7 +14,8 @@ source of truth. Text written by a model is checked against them before it is sh
   the store-wide totals of sales_summary, and an answer to a product-ranking question must name a ranked product
   (or say the ranking cannot be verified when no product data was retrieved);
 * supplier claims must match supplier_options: no "no supplier data" when suppliers are listed, a historical purchase
-  price is never a current offer or quotation, and a supplier's ability to meet the required date is as calculated.
+  price is never a current offer or quotation, a supplier's ability to meet the required date is as calculated, and
+  only the supplier backed by a current quotation (supplier_options.recommended) may be called recommended.
 
 A text that fails is replaced by the built-in (deterministic) explanation. Nothing here calls a model.
 """
@@ -76,6 +77,7 @@ class Evidence:
     ranking_days: int | None = None
     suppliers: dict[str, dict] | None = None  # supplier_options rows by lower-case name; None = not retrieved
     lowest_price: str | None = None  # supplier with the lowest eligible price (supplier_options)
+    recommended_supplier: str | None = None  # backed by a current quotation; None = no supplier is recommended
 
     @classmethod
     def from_data(cls, *datas: dict) -> "Evidence":
@@ -103,6 +105,7 @@ class Evidence:
             if (so := data.get("supplier_options")) is not None:
                 ev.suppliers = {r["supplier"].lower(): r for r in so.get("suppliers", []) if r.get("supplier")}
                 ev.lowest_price = so.get("lowest_price")
+                ev.recommended_supplier = so.get("recommended")
             if (tp := data.get("top_products")) is not None:
                 ev.products = {p["name"].lower(): p for p in tp.get("products", []) if p.get("name")}
                 ev.ranked_by, ev.ranking_days = tp.get("ranked_by", "quantity"), tp.get("days")
@@ -189,8 +192,14 @@ class Evidence:
                     r["supplier"] != self.lowest_price:
                 problems.append(f"'{r['supplier']}' is described as the cheapest supplier, but the lowest eligible "
                                 f"price is {self.lowest_price}'s")
+            if RECOMMEND_RE.search(clause) and not NEGATION_RE.search(clause) and \
+                    r["supplier"] != self.recommended_supplier:
+                problems.append(
+                    f"'{r['supplier']}' is described as the recommended supplier, but "
+                    + (f"the recommended supplier is {self.recommended_supplier}" if self.recommended_supplier else
+                       "no supplier is recommended (no current quotation backs a recommendation)"))
             if (r["price_type"].startswith("historical") and CURRENT_PRICE_RE.search(clause)
-                    and not NEGATION_RE.search(clause)):
+                    and not NEGATION_RE.search(clause) and not MISSING_RE.search(clause)):
                 problems.append(f"'{r['supplier']}' has only a historical purchase price (from {r['price_date']}), "
                                 "but it is described as a current price or quotation")
             cannot = CANNOT_MEET_RE.search(clause)
@@ -315,6 +324,9 @@ CURRENT_PRICE_RE = re.compile(r"\bcurrent(?:ly)?\b|\bquot(?:e|es|ed|ation|ations
                               r"\bprice[- ]list\b", re.I)
 CHEAPEST_RE = re.compile(r"\bcheapest\b|\blowest[- ](?:unit[- ])?(?:price|priced|cost)\b|\bleast expensive\b|"
                          r"\bbest price\b", re.I)
+MISSING_RE = re.compile(r"\bmissing\b|\bunavailable\b|\black(?:s|ing)?\b|\babsent\b", re.I)
+RECOMMEND_RE = re.compile(r"\brecommend\w*|\bbest supplier\b|\bpreferred supplier\b|\bsuggested supplier\b|"
+                          r"\b(?:should|could) (?:order|buy|purchase) from\b|\bgo with\b", re.I)
 ELIGIBLE_CLAIM_RE = re.compile(r"\beligible\b|\brecommended\b", re.I)
 SUPPLIER_Q_RE = re.compile(r"\b(?:suppliers?|vendors?)\b", re.I)
 SUPPLIER_ASK_RE = re.compile(r"\bcompar\w*|\bcheap\w*|\blowest\b|\bprices?\b|\bmoq\b|\bminimum order\b|"

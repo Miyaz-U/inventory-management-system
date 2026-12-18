@@ -191,6 +191,7 @@ def replenishment_recommendations(db: Session, a: PickPriority) -> dict:
             "overdue": r["order_by"] is not None and r["order_by"] < local_date(snap["as_of"]),
             "lost_sales_value": s(r["lost_sales_value"]), "support": r["support"]["level"],
             "forecast_level": r["forecast_level"], "supplier": sup,
+            "price_confirmation_required": bool(r["suppliers"].get("price_confirmation_required")),
             "no_supplier_reason": r["suppliers"]["no_supplier_reason"],
             "festivals": [{"name": e["festival"], "factor": s(e["u"]), "source": e["source"],
                            "simulated": e["simulated"]} for e in r["festivals"] if e["u"] is not None],
@@ -216,7 +217,9 @@ def replenishment_recommendations(db: Session, a: PickPriority) -> dict:
         "settings": {"review_days": cfg.review_days, "safety_days": cfg.safety_days,
                      "lookahead_days": cfg.lookahead_days, "default_lead_time_days": cfg.default_lead_time_days},
         "total_recommendations": len(all_recs), "by_priority": by_priority, "total_units": s(units),
-        "estimated_value": s(value), "variants_analysed": len(snap["results"]),
+        # Valued only at current quotations; items with no assigned supplier are not valued (no confirmed price).
+        "estimated_value": s(value), "unpriced_recommendations": sum(1 for r in all_recs if not _supplier(r)),
+        "variants_analysed": len(snap["results"]),
         "no_forecast": sum(1 for r in snap["results"].values() if not r["has_forecast"]),
         "recommendations": items,
         "low_stock_not_recommended": low_no_order[:10], "low_stock_not_recommended_total": len(low_no_order),
@@ -260,9 +263,14 @@ def supplier_options(db: Session, a: Sku) -> dict:
                     "lead_time_days": x["lead_time_days"], "lead_time_source": x["lead_time_source"],
                     "lead_time_note": x["lead_time_note"], "arrival_date": s(x["arrival_date"]),
                     "feasibility": x["feasibility"], "quantity": s(x["quantity"]),
-                    # Only a price list records a minimum order; purchase history has none.
+                    # Only a price list records a minimum order; purchase history has none. A price-list minimum
+                    # of 1 is also the stored default, so it is reported as "no minimum", not a recorded minimum.
                     "min_order_qty": s(used["min_order_qty"]) if listed else None,
-                    "moq_source": "price list" if listed else "none recorded (purchase history)",
+                    "moq_source": ("none recorded (purchase history)" if not listed
+                                   else "no minimum (price list minimum 1)" if used["min_order_qty"] <= 1
+                                   else "price list"),
+                    "order_charge": s(x["order_charge"]), "goods_cost": s(x["goods_cost"]),
+                    "total_cost": s(x["total_cost"]),
                     "moq": None if not x["moq"] else {k: s(v) for k, v in x["moq"].items()},
                     "on_time": x["on_time"]["note"]
                     or f"{x['on_time']['on_time']} of {x['on_time']['completed_orders']}"}
@@ -273,9 +281,15 @@ def supplier_options(db: Session, a: Sku) -> dict:
                             "stock_out_date": s(so_date) if so_date else None,
                             "recommended_qty": s(r["figures"]["recommended_qty"]),
                             "order_needed": r["figures"]["recommended_qty"] > 0, "suppliers": rows,
+                            # Only a current quotation backs "recommended" (the engine's rule, same as plans).
                             "recommended": names.get(cmp["recommended"]),
+                            "recommendation_basis": cmp["recommendation_basis"],
+                            "price_confirmation_required": cmp["price_confirmation_required"],
                             "lowest_price": names.get(cmp["lowest_price"]),
-                            "lowest_feasible": names.get(cmp["lowest_feasible"]), "arrives_late": cmp["arrives_late"],
+                            "lowest_current_quotation": names.get(cmp["lowest_current_quotation"]),
+                            "lowest_feasible": names.get(cmp["lowest_feasible"]),
+                            "lowest_feasible_quotation": names.get(cmp["lowest_feasible_quotation"]),
+                            "arrives_late": cmp["arrives_late"],
                             "tie_notes": cmp["tie_notes"], "total_cost_note": cmp["total_cost_note"],
                             "no_supplier_reason": cmp["no_supplier_reason"]}
 

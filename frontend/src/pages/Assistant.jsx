@@ -44,14 +44,30 @@ export function formatValue(v) {
 const SUPPLIER_FACTS = [
   ['sku', 'SKU'], ['required_date', 'Required arrival'], ['stock_out_date', 'Projected stock-out'],
   ['order_needed', 'Order needed'], ['recommended_qty', 'Calculated quantity'], ['lowest_price', 'Lowest price'],
-  ['lowest_feasible', 'Lowest that can meet the date'], ['recommended', 'Recommended'],
+  ['lowest_current_quotation', 'Lowest current quotation'], ['lowest_feasible', 'Lowest that can meet the date'],
+  ['recommended', 'Recommended supplier'],
 ]
+
+/** Only a supplier backed by a current quotation is shown as recommended; a historical lowest price is labelled. */
+function supplierFact(data, k) {
+  if (k === 'recommended') {
+    if (data.recommended) return `${data.recommended}${data.recommendation_basis ? ` (${data.recommendation_basis})` : ''}`
+    return (data.suppliers || []).some((r) => r.eligible) ? 'None: no current quotation' : 'None'
+  }
+  if (k === 'lowest_current_quotation' && !data[k]) return 'None'
+  if (k === 'lowest_price' && data[k]) {
+    const row = (data.suppliers || []).find((r) => r.supplier === data[k])
+    if (row && row.price_source && !row.price_source.startsWith('price_list')) return `${data[k]} (historical purchase price, reference only)`
+  }
+  return formatValue(data[k])
+}
 
 const priceRef = (p) => (p ? `${formatINR(p.unit_price)} (${p.source === 'purchase_history' ? 'historical purchase' : 'price list'}, ${p.date})` : null)
 
 function moqText(r) {
   if (r.moq) return `Min ${r.moq.min_order_qty}: order ${r.moq.adjusted_qty} (+${r.moq.extra_units} units, +${formatINR(r.moq.extra_cost)})`
-  if (r.min_order_qty) return `${r.min_order_qty} (price list)`
+  if (r.moq_source?.startsWith('no minimum')) return 'No minimum (price list minimum 1)'
+  if (r.min_order_qty && r.moq_source === 'price list') return `Min ${r.min_order_qty} (price list)`
   return r.moq_source ? 'Not recorded' : '—'
 }
 
@@ -64,7 +80,7 @@ export function SupplierOptions({ data }) {
       <p className="font-mono text-xs font-semibold text-slate-700">supplier_options</p>
       <dl className="grid grid-cols-1 gap-x-4 gap-y-0.5 text-xs sm:grid-cols-2">
         {SUPPLIER_FACTS.map(([k, label]) => (
-          <div key={k} className="flex justify-between gap-2"><dt className="text-slate-500">{label}</dt><dd className="font-medium">{formatValue(data[k])}</dd></div>
+          <div key={k} className="flex justify-between gap-2"><dt className="text-slate-500">{label}</dt><dd className="font-medium">{supplierFact(data, k)}</dd></div>
         ))}
       </dl>
       {rows.length === 0 ? (
@@ -73,7 +89,7 @@ export function SupplierOptions({ data }) {
         <div className="overflow-x-auto">
           <table className="min-w-full text-xs" aria-label="Supplier comparison">
             <thead>
-              <tr>{['Supplier', 'Eligible', 'Unit price', 'Price type', 'Price date', 'Other price', 'MOQ', 'Lead time', 'Arrival', 'Feasibility', 'On-time record', 'Exclusion reasons'].map((c) => (
+              <tr>{['Supplier', 'Eligible', 'Unit price', 'Price type', 'Price date', 'Other price', 'MOQ', 'Order charge', 'Total cost', 'Lead time', 'Arrival', 'Feasibility', 'On-time record', 'Exclusion reasons'].map((c) => (
                 <th key={c} scope="col" className="whitespace-nowrap pr-3 text-left font-medium text-slate-500">{c}</th>
               ))}</tr>
             </thead>
@@ -90,6 +106,8 @@ export function SupplierOptions({ data }) {
                     <td className="pr-3 whitespace-nowrap">{formatValue(r.price_date)}</td>
                     <td className="pr-3">{formatValue(priceRef(other))}</td>
                     <td className="pr-3">{r.eligible ? moqText(r) : '—'}</td>
+                    <td className="pr-3 whitespace-nowrap">{r.order_charge != null ? formatINR(r.order_charge) : r.eligible ? 'Not recorded' : '—'}</td>
+                    <td className="pr-3 whitespace-nowrap">{r.total_cost != null ? `${formatINR(r.total_cost)}${listed ? '' : ' (historical)'}` : '—'}</td>
                     <td className="pr-3">{r.eligible ? `${r.lead_time_days} days (${r.lead_time_source === 'default' ? 'assumed default' : 'recorded'})` : '—'}</td>
                     <td className="pr-3 whitespace-nowrap">{formatValue(r.arrival_date)}</td>
                     <td className="pr-3">{r.eligible ? (r.feasibility === 'can meet date' ? 'Can meet date' : "Can't meet date") : '—'}</td>
