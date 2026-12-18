@@ -1,6 +1,6 @@
 import { Pencil, Plus } from 'lucide-react'
 import { useState } from 'react'
-import { Alert, Badge, Button, Card, Input, Modal, PageHeader, Select } from '../components/ui.jsx'
+import { Alert, Badge, Button, Card, Input, Modal, PageHeader, PasswordInput, Select } from '../components/ui.jsx'
 import { TableSkeleton } from '../components/Skeleton.jsx'
 import { api } from '../lib/api.js'
 import { useAuth } from '../lib/auth.jsx'
@@ -67,9 +67,8 @@ function UserForm({ user, onDone, onCancel }) {
       <Input label="Username" value={f.username} disabled={!isNew} error={errors.username} onChange={(e) => setF({ ...f, username: e.target.value })} />
       <Input label="Full name" value={f.full_name} error={errors.full_name} onChange={(e) => setF({ ...f, full_name: e.target.value })} />
       <Select label="Role" value={f.role} options={ROLES} disabled={self} onChange={(e) => setF({ ...f, role: e.target.value })} />
-      <Input
+      <PasswordInput
         label={isNew ? 'Password' : 'New password (optional)'}
-        type="password"
         autoComplete="new-password"
         value={f.password}
         error={errors.password}
