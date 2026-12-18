@@ -184,7 +184,7 @@ Open <http://localhost:5173> and sign in. The dev server forwards `/api` to the 
 | `manager` | `password123` | Manager |
 | `cashier` | `password123` | Cashier |
 
-Change these passwords (My profile) before real use.
+Change these passwords (My profile) before real use. On My profile every user can also change their own username (their sign-in name) and full name; every password field has a show/hide button.
 
 ### Run as a single server (no dev server)
 

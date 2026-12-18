@@ -200,7 +200,7 @@ question ─▶ supervisor ──(route: inventory | sales | both)──▶ inve
 
 | Area | Endpoints | Roles |
 |---|---|---|
-| Auth | `POST /auth/login`, `GET /auth/me`, `POST /auth/change-password` | all |
+| Auth | `POST /auth/login`, `GET /auth/me`, `PATCH /auth/me` (own username + full name only; unique case-insensitively; role/status not accepted), `POST /auth/change-password` | all |
 | Users | `GET/POST /users`, `PATCH /users/{id}` | admin |
 | Settings | `GET /settings`, `PUT /settings` | read all / write admin |
 | Dashboard | `GET /dashboard` | admin, manager |

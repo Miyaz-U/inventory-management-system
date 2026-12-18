@@ -175,3 +175,45 @@ test('text areas cannot be resized but still type, select and scroll', async ({ 
   })
   expect(future).toBe('none')
 })
+
+test('a user edits their own username and full name, then signs in with the new username', async ({ page, request }) => {
+  // a throwaway account, so the seeded users the other tests sign in with are never renamed
+  const admin = { Authorization: `Bearer ${await apiToken(request, 'admin', 'admin12345')}` }
+  const tag = Date.now().toString(36)
+  const r = await request.post('/api/v1/users', { headers: admin, data: { username: `pf${tag}`, full_name: 'Profile Tester', password: 'password123', role: 'cashier' } })
+  expect(r.ok()).toBeTruthy()
+  const id = (await r.json()).id
+
+  await login(page, `pf${tag}`)
+  await expect(page.getByRole('heading', { name: 'POS billing' })).toBeVisible()
+  await page.getByRole('link', { name: 'My profile' }).first().click()
+  // show/hide on the change-password fields keeps the typed value
+  const current = page.getByLabel('Current password', { exact: true })
+  await current.fill('password123')
+  await expect(current).toHaveAttribute('type', 'password')
+  await page.getByRole('button', { name: 'Show current password' }).click()
+  await expect(current).toHaveAttribute('type', 'text')
+  await expect(current).toHaveValue('password123')
+
+  // a username taken by another user (any letter case) is refused
+  await page.getByLabel('Username', { exact: true }).fill('ADMIN')
+  await page.getByRole('button', { name: 'Save profile' }).click()
+  await expect(page.getByText('This username is already taken.')).toBeVisible()
+
+  await page.getByLabel('Username', { exact: true }).fill(`PF.${tag}`)
+  await page.getByLabel('Full name', { exact: true }).fill('Renamed Tester')
+  await page.getByRole('button', { name: 'Save profile' }).click()
+  await expect(page.getByText(`Profile saved. Sign in with “PF.${tag}” from now on.`)).toBeVisible()
+  await expect(page.getByText(`Renamed Tester · PF.${tag} · cashier`)).toBeVisible()
+  // the session continues after the rename
+  await page.reload()
+  await expect(page.getByText(`Renamed Tester · PF.${tag} · cashier`)).toBeVisible()
+
+  // the new username is the login identifier; role is unchanged
+  const users = await (await request.get('/api/v1/users', { headers: admin })).json()
+  expect(users.find((u) => u.id === id)).toMatchObject({ username: `PF.${tag}`, full_name: 'Renamed Tester', role: 'cashier' })
+  expect((await request.post('/api/v1/auth/login', { data: { username: `pf${tag}`, password: 'password123' } })).status()).toBe(401)
+  await page.getByRole('button', { name: 'Sign out' }).first().click()
+  await login(page, `pf.${tag}`)
+  await expect(page.getByRole('heading', { name: 'POS billing' })).toBeVisible()
+})

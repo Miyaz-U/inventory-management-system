@@ -1,7 +1,7 @@
-import { Eye, EyeOff, Shirt } from 'lucide-react'
+import { Shirt } from 'lucide-react'
 import { useState } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router-dom'
-import { Alert, Button, Input } from '../components/ui.jsx'
+import { Alert, Button, Input, PasswordInput } from '../components/ui.jsx'
 import { useAuth } from '../lib/auth.jsx'
 import { canAccess, homeFor } from '../lib/nav.js'
 import { ThemeToggle } from '../lib/theme.jsx'
@@ -13,7 +13,6 @@ export default function Login() {
   const [form, setForm] = useState({ username: '', password: '' })
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const [showPassword, setShowPassword] = useState(false)
 
   if (user) return <Navigate to={homeFor(user.role)} replace />
 
@@ -74,23 +73,11 @@ export default function Login() {
             value={form.username}
             onChange={(e) => setForm({ ...form, username: e.target.value })}
           />
-          <Input
+          <PasswordInput
             label="Password"
-            type={showPassword ? 'text' : 'password'}
             autoComplete="current-password"
             value={form.password}
             onChange={(e) => setForm({ ...form, password: e.target.value })}
-            trailing={
-              <button
-                type="button"
-                onClick={() => setShowPassword((v) => !v)}
-                aria-label={showPassword ? 'Hide password' : 'Show password'}
-                aria-pressed={showPassword}
-                className="rounded p-1 text-slate-500 hover:text-slate-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
-              >
-                {showPassword ? <EyeOff className="size-4" aria-hidden /> : <Eye className="size-4" aria-hidden />}
-              </button>
-            }
           />
           <Button type="submit" loading={busy} className="w-full">
             Sign in

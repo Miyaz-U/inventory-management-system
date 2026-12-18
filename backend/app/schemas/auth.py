@@ -35,6 +35,13 @@ class ChangePasswordIn(In):
     new_password: str = Field(min_length=8, max_length=128)
 
 
+class ProfileUpdate(In):
+    """Self-service profile edit: only the signed-in user's own username and full name. Any other field
+    (role, is_active, password, id) is rejected by extra="forbid"."""
+    username: str | None = Field(None, min_length=3, max_length=50, pattern=r"^[A-Za-z0-9_.-]+$")
+    full_name: str | None = Field(None, min_length=1, max_length=120)
+
+
 class UserCreate(In):
     username: str = Field(min_length=3, max_length=50, pattern=r"^[A-Za-z0-9_.-]+$")
     full_name: str = Field(min_length=1, max_length=120)

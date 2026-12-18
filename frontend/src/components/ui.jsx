@@ -1,5 +1,5 @@
-import { AlertCircle, CheckCircle2, Loader2, X } from 'lucide-react'
-import { useEffect, useId } from 'react'
+import { AlertCircle, CheckCircle2, Eye, EyeOff, Loader2, X } from 'lucide-react'
+import { useEffect, useId, useState } from 'react'
 
 const cx = (...c) => c.filter(Boolean).join(' ')
 
@@ -66,6 +66,37 @@ export function Input({ label, error, hint, className, trailing, ...props }) {
         input
       )}
     </Field>
+  )
+}
+
+/**
+ * Password field with a show/hide toggle. Hidden by default; toggling only switches the input type, so the
+ * typed value, validation and form submission are unchanged. The toggle is a real button (keyboard reachable,
+ * aria-pressed) labelled "Show <field>" / "Hide <field>", e.g. "Show password", "Hide current password".
+ */
+export function PasswordInput({ label, ...props }) {
+  const [shown, setShown] = useState(false)
+  const name = label.replace(/\s*\(.*\)\s*$/, '').toLowerCase()
+  return (
+    <Input
+      {...props}
+      label={label}
+      type={shown ? 'text' : 'password'}
+      autoCapitalize="none"
+      autoCorrect="off"
+      spellCheck={false}
+      trailing={
+        <button
+          type="button"
+          onClick={() => setShown((v) => !v)}
+          aria-label={`${shown ? 'Hide' : 'Show'} ${name}`}
+          aria-pressed={shown}
+          className="rounded p-1 text-slate-500 hover:text-slate-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
+        >
+          {shown ? <EyeOff className="size-4" aria-hidden /> : <Eye className="size-4" aria-hidden />}
+        </button>
+      }
+    />
   )
 }
 
