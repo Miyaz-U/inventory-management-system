@@ -316,10 +316,11 @@ received, closed-short, rejected and cancelled orders contribute nothing.
   extra units/cost for the manager to decide; ties by lead time, on-time rate (≥ 3 completed POs, sample shown),
   price recency, name. Never "most recent supplier" by default. **Common quantity:** every eligible supplier is
   compared on the same required quantity, the largest need over the eligible suppliers' lead times (each lead
-  time's own need is kept as evidence), rounded up to that supplier's pack size; the MOQ is shown, never applied
-  without the manager's decision. Total cost = unit price × quantity + order charge; with every order charge
-  recorded, suppliers are ranked by total cost (MOQ-adjusted where the minimum is higher), otherwise by unit
-  price with a "not comparable" note.
+  time's own need is kept as evidence), rounded up to that supplier's pack size (`base_quantity`). When the
+  supplier's minimum is higher, its row's `quantity`, goods and total cost are at the minimum, with the extra units
+  shown; the plan line keeps the pre-minimum quantity and going up to the minimum needs the manager's decision at
+  approval. Total cost = unit price × quantity + order charge; with every order charge recorded, suppliers are
+  ranked by total cost, otherwise by unit price with a "not comparable" note.
   **Recommended = lowest-ranked current quotation** (valid price list), preferring one that meets the required date;
   purchase-history prices are reference only and never recommended. With historical prices only, the plan line has
   no supplier (`price_confirmation_required`) and the quantity uses the configured default lead time.
