@@ -109,9 +109,12 @@ def update_variant(db: Session, v: ProductVariant, body: VariantUpdate, user: Us
     return v
 
 
-def product_stock_totals(db: Session, product_ids: list[int]) -> dict[int, tuple[int, Decimal]]:
+def product_stock_totals(db: Session, product_ids: list[int], store_id: int | None = None
+                         ) -> dict[int, tuple[int, Decimal]]:
+    """(variant count, stock) per product; stock of one store, or of every store when store_id is None."""
+    from app.services.queries import qty_expr
     rows = db.execute(
-        select(ProductVariant.product_id, func.count(), func.coalesce(func.sum(ProductVariant.stock_qty), 0))
+        select(ProductVariant.product_id, func.count(), func.coalesce(func.sum(qty_expr(store_id)), 0))
         .where(ProductVariant.product_id.in_(product_ids))
         .group_by(ProductVariant.product_id)
     )

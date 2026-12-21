@@ -1,4 +1,4 @@
-import { BarChart3, Bot, Boxes, Contact, History, LayoutDashboard, PackagePlus, Receipt, ScanBarcode, Settings, Shirt, ShoppingCart, Tags, Truck, UserCircle, Users } from 'lucide-react'
+import { BarChart3, Building2, Bot, Boxes, Contact, History, LayoutDashboard, PackagePlus, Receipt, ScanBarcode, Settings, Shirt, ShoppingCart, Tags, Truck, UserCircle, Users } from 'lucide-react'
 
 const ALL = ['admin', 'manager', 'cashier']
 const MGR = ['admin', 'manager']
@@ -18,6 +18,7 @@ export const NAV = [
   { to: '/replenishment', label: 'Replenishment', icon: PackagePlus, roles: MGR, section: 'Inventory' },
   { to: '/purchases', label: 'Purchases', icon: ShoppingCart, roles: MGR, section: 'Purchasing' },
   { to: '/suppliers', label: 'Suppliers', icon: Truck, roles: MGR, section: 'Purchasing' },
+  { to: '/stores', label: 'Stores & locations', icon: Building2, roles: MGR, section: 'Administration' },
   { to: '/users', label: 'Users', icon: Users, roles: ['admin'], section: 'Administration' },
   { to: '/settings', label: 'Store settings', icon: Settings, roles: ['admin'], section: 'Administration' },
   { to: '/profile', label: 'My profile', icon: UserCircle, roles: ALL, section: 'Account' },

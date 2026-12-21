@@ -375,7 +375,10 @@ export default function POS() {
 
   return (
     <div>
-      <PageHeader title="POS billing" subtitle={`Cashier: ${user.full_name}`} />
+      <PageHeader
+        title="POS billing"
+        subtitle={`Cashier: ${user.full_name}${store?.store_code ? ` · ${store.store_name} (${store.store_code}) · selling from ${store.sales_location_name}` : ''}`}
+      />
       {done && (
         <div className="mb-4 flex flex-wrap items-center gap-3 rounded-xl bg-emerald-50 px-4 py-3 text-emerald-800 ring-1 ring-emerald-200" role="status">
           <CheckCircle2 className="size-5" aria-hidden />

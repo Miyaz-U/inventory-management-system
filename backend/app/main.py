@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from fastapi import APIRouter, FastAPI
+from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -19,6 +19,7 @@ from app.api import (
     replenishment,
     replenishment_plans,
     reports,
+    stores,
 )
 from app.core.config import get_settings
 from app.core.errors import DomainError, domain_error_handler
@@ -55,7 +56,7 @@ def create_app() -> FastAPI:
 
     for r in (auth.router, admin.router, dashboard.router, catalog.router, inventory.router, purchasing.router,
               purchase_orders.router, replenishment.router, replenishment_plans.router, pos.router, reports.router,
-              ai.router):
+              ai.router, stores.router):
         api.include_router(r)
     app.include_router(api)
 
@@ -65,6 +66,9 @@ def create_app() -> FastAPI:
 
         @app.get("/{path:path}", include_in_schema=False)
         def spa(path: str):
+            if path == "api" or path.startswith("api/"):
+                # Unknown API paths stay JSON 404s; the app page is only for browser routes.
+                raise HTTPException(404, "Not Found")
             f = dist / path
             return FileResponse(f if path and f.is_file() and dist in f.resolve().parents else dist / "index.html")
 

@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, Response
 from sqlalchemy import select
 
 from app.api.pagination import PageParams, paginate
-from app.core.deps import DB, ManagerUser
+from app.core.deps import DB, ActiveStore, ManagerUser
 from app.core.errors import NotFound
 from app.models import ProductVariant, ReplenishmentPlan, ReplenishmentRecommendation
 from app.schemas.replenishment import RecommendationApproveIn, RecommendationDismissIn
@@ -22,8 +22,23 @@ def _rec_out(r: ReplenishmentRecommendation) -> dict:
             "decided_by": r.decided_by, "decided_at": r.decided_at, "reason": r.reason, "data": r.data}
 
 
+def _plan(db, plan_id: int, store) -> ReplenishmentPlan:
+    """A plan of the active store; another store's plan reads as not found."""
+    plan = db.get(ReplenishmentPlan, plan_id)
+    if plan is None or plan.store_id != store.id:
+        raise NotFound("Plan not found")
+    return plan
+
+
+def _rec(db, rec_id: int, store) -> None:
+    rec = db.get(ReplenishmentRecommendation, rec_id)
+    if rec is None or rec.plan.store_id != store.id:
+        raise NotFound("Recommendation not found")
+
+
 def _plan_out(p: ReplenishmentPlan, detail: bool = True) -> dict:
-    out = {"id": p.id, "as_of": p.as_of, "as_of_date": p.as_of_date, "input_fingerprint": p.input_fingerprint,
+    out = {"id": p.id, "store_id": p.store_id,
+           "as_of": p.as_of, "as_of_date": p.as_of_date, "input_fingerprint": p.input_fingerprint,
            "created_by": p.created_by, "created_at": p.created_at, "summary": p.summary, "config": p.config,
            "recommendation_count": len(p.recommendations)}
     if detail:
@@ -32,9 +47,9 @@ def _plan_out(p: ReplenishmentPlan, detail: bool = True) -> dict:
 
 
 @router.post("/plans", status_code=201)
-def generate_plan(user: ManagerUser, db: DB, response: Response):
-    """Generate a plan now. The same inputs on the same day return the existing plan (200)."""
-    plan, created = svc.generate_plan(db, user)
+def generate_plan(user: ManagerUser, store: ActiveStore, db: DB, response: Response):
+    """Generate a plan now for the active store. The same inputs on the same day return the existing plan (200)."""
+    plan, created = svc.generate_plan(db, user, store=store)
     db.commit()
     if not created:
         response.status_code = 200
@@ -42,64 +57,63 @@ def generate_plan(user: ManagerUser, db: DB, response: Response):
 
 
 @router.get("/plans")
-def list_plans(_: ManagerUser, db: DB, p: PageParams = Depends()):
-    out = paginate(db, select(ReplenishmentPlan).order_by(ReplenishmentPlan.id.desc()), p)
+def list_plans(_: ManagerUser, store: ActiveStore, db: DB, p: PageParams = Depends()):
+    out = paginate(db, select(ReplenishmentPlan).where(ReplenishmentPlan.store_id == store.id)
+                   .order_by(ReplenishmentPlan.id.desc()), p)
     return out | {"items": [_plan_out(r, detail=False) for r in out["items"]]}
 
 
 @router.get("/plans/{plan_id}")
-def get_plan(plan_id: int, _: ManagerUser, db: DB):
-    plan = db.get(ReplenishmentPlan, plan_id)
-    if plan is None:
-        raise NotFound("Plan not found")
-    return _plan_out(plan)
+def get_plan(plan_id: int, _: ManagerUser, store: ActiveStore, db: DB):
+    return _plan_out(_plan(db, plan_id, store))
 
 
 @router.post("/recommendations/{rec_id}/approve")
-def approve_recommendation(rec_id: int, body: RecommendationApproveIn, user: ManagerUser, db: DB):
+def approve_recommendation(rec_id: int, body: RecommendationApproveIn, user: ManagerUser, store: ActiveStore, db: DB):
+    _rec(db, rec_id, store)
     rec = svc.approve(db, rec_id, user, body.supplier_id, body.accept_moq, body.reason, body.unit_price)
     db.commit()
     return _rec_out(db.get(ReplenishmentRecommendation, rec.id))
 
 
 @router.post("/recommendations/{rec_id}/dismiss")
-def dismiss_recommendation(rec_id: int, body: RecommendationDismissIn, user: ManagerUser, db: DB):
+def dismiss_recommendation(rec_id: int, body: RecommendationDismissIn, user: ManagerUser, store: ActiveStore, db: DB):
+    _rec(db, rec_id, store)
     rec = svc.dismiss(db, rec_id, user, body.reason)
     db.commit()
     return _rec_out(db.get(ReplenishmentRecommendation, rec.id))
 
 
 @router.post("/plans/{plan_id}/draft-orders", status_code=201)
-def create_draft_orders(plan_id: int, user: ManagerUser, db: DB):
-    """Create draft purchase orders (one per supplier) from approved recommendations.
-    Repeating it creates nothing new."""
-    if db.get(ReplenishmentPlan, plan_id) is None:
-        raise NotFound("Plan not found")
+def create_draft_orders(plan_id: int, user: ManagerUser, store: ActiveStore, db: DB):
+    """Create draft purchase orders (one per supplier) from approved recommendations, received into the store's
+    receiving location. Repeating it creates nothing new."""
+    _plan(db, plan_id, store)
     ids = svc.create_draft_orders(db, plan_id, user)
     db.commit()
     return {"purchase_order_ids": ids}
 
 
 @router.get("/variants/{variant_id}/analysis")
-def variant_analysis(variant_id: int, _: ManagerUser, db: DB):
+def variant_analysis(variant_id: int, _: ManagerUser, store: ActiveStore, db: DB):
     """Live calculation for one variant (forecast, quantity, supplier comparison, evidence). Saves nothing."""
     if db.get(ProductVariant, variant_id) is None:
         raise NotFound("Variant not found")
-    ctx = svc.build_context(db, svc.utcnow())
+    ctx = svc.build_context(db, svc.utcnow(), store=store)
     return svc.jsonable(svc.analyse_variant(ctx, variant_id))
 
 
 @router.get("/variants/{variant_id}/suppliers")
-def supplier_comparison(variant_id: int, _: ManagerUser, db: DB):
+def supplier_comparison(variant_id: int, _: ManagerUser, store: ActiveStore, db: DB):
     """Supplier price comparison for one variant, with per-supplier quantities and feasibility."""
     if db.get(ProductVariant, variant_id) is None:
         raise NotFound("Variant not found")
-    ctx = svc.build_context(db, svc.utcnow())
+    ctx = svc.build_context(db, svc.utcnow(), store=store)
     return svc.jsonable(svc.analyse_variant(ctx, variant_id)["suppliers"])
 
 
 @router.get("/backtest")
-def run_backtest(_: ManagerUser, db: DB):
+def run_backtest(_: ManagerUser, store: ActiveStore, db: DB):
     """Point-in-time forecast check (the only accuracy measure) and, separately, the labelled retrospective report."""
-    return svc.jsonable(svc.backtest(db))
+    return svc.jsonable(svc.backtest(db, store=store))
 

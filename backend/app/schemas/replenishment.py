@@ -215,6 +215,7 @@ class POItemIn(In):
 
 class POIn(In):
     supplier_id: int
+    location_id: int | None = None
     expected_date: date | None = None
     notes: str = Field("", max_length=300)
     items: list[POItemIn] = Field(min_length=1, max_length=500)
@@ -301,6 +302,8 @@ class POOut(ORM):
     status_reason: str
     version: int
     item_count: int
+    location_id: int | None = None
+    location_code: str | None = None
 
 
 class PODetail(POOut):

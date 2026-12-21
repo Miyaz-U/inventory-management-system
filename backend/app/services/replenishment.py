@@ -33,9 +33,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.errors import Conflict, DomainError, NotFound
-from app.models import ReplenishmentPlan, ReplenishmentRecommendation, User, utcnow
+from app.models import ReplenishmentPlan, ReplenishmentRecommendation, Store, User, utcnow
 from app.schemas.replenishment import POIn, POItemIn, ReplenishmentConfig
-from app.services import audit
+from app.services import audit, stores
 from app.services import purchase_orders as po_svc
 from app.services.planning_data import get_config
 from app.services.point_in_time import Festival, History, load_history
@@ -614,18 +614,22 @@ def jsonable(x):
 
 
 def build_context(db: Session, t: datetime, cfg: ReplenishmentConfig | None = None,
-                  hist: History | None = None, persist: bool = True) -> Context:
-    """`persist=False` (AI agents): missing spike rows are computed in memory and nothing is saved."""
+                  hist: History | None = None, persist: bool = True, store: Store | None = None) -> Context:
+    """`persist=False` (AI agents): missing spike rows are computed in memory and nothing is saved.
+    Calculations are per store (default: the first store)."""
     cfg = cfg or get_config(db)
-    hist = hist or load_history(db)
+    hist = hist or load_history(db, store)
     spikes = ensure_rows(db, hist, cfg) if persist else read_rows(db, hist, cfg)
     return Context(hist, cfg, t, spikes)
 
 
-def generate_plan(db: Session, user: User, now: datetime | None = None) -> tuple[ReplenishmentPlan, bool]:
-    """On demand only. Same day + same inputs → the existing plan is returned (created=False)."""
+def generate_plan(db: Session, user: User, now: datetime | None = None,
+                  store: Store | None = None) -> tuple[ReplenishmentPlan, bool]:
+    """On demand only, for one store. Same store + same day + same inputs → the existing plan is returned
+    (created=False)."""
     now = now or utcnow()
-    ctx = build_context(db, now)
+    ctx = build_context(db, now, store=store)
+    sid = ctx.hist.store_id
     results = [analyse_variant(ctx, vid) for vid, v in sorted(ctx.hist.variants.items()) if v.is_active]
     recs = [r for r in results if r["figures"]["recommended_qty"] > 0]
     order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
@@ -642,11 +646,12 @@ def generate_plan(db: Session, user: User, now: datetime | None = None) -> tuple
     }
     payload = jsonable({"config": ctx.cfg.model_dump(mode="json"), "summary": summary, "recs": recs})
     fp = fingerprint(payload)
-    existing = db.scalar(select(ReplenishmentPlan).where(ReplenishmentPlan.as_of_date == ctx.d0,
+    existing = db.scalar(select(ReplenishmentPlan).where(ReplenishmentPlan.store_id == sid,
+                                                         ReplenishmentPlan.as_of_date == ctx.d0,
                                                          ReplenishmentPlan.input_fingerprint == fp))
     if existing:
         return existing, False
-    plan = ReplenishmentPlan(as_of=now, as_of_date=ctx.d0, input_fingerprint=fp, config=payload["config"],
+    plan = ReplenishmentPlan(store_id=sid, as_of=now, as_of_date=ctx.d0, input_fingerprint=fp, config=payload["config"],
                              summary=payload["summary"], backtest={}, created_by=user.id)
     for r, rj in zip(recs, payload["recs"], strict=True):
         moq = next((s["moq"] for s in r["suppliers"]["suppliers"]
@@ -662,10 +667,11 @@ def generate_plan(db: Session, user: User, now: datetime | None = None) -> tuple
         db.flush()
     except IntegrityError:  # a concurrent identical request won
         db.rollback()
-        return db.scalar(select(ReplenishmentPlan).where(ReplenishmentPlan.as_of_date == ctx.d0,
+        return db.scalar(select(ReplenishmentPlan).where(ReplenishmentPlan.store_id == sid,
+                                                         ReplenishmentPlan.as_of_date == ctx.d0,
                                                          ReplenishmentPlan.input_fingerprint == fp)), False
     audit.log(db, user.id, "generate", "replenishment_plan", plan.id, as_of=now.isoformat(),
-              recommendations=len(recs), fingerprint=fp)
+              recommendations=len(recs), fingerprint=fp, store_id=sid)
     return plan, True
 
 
@@ -694,15 +700,17 @@ def _ind(r: dict, name: str) -> dict:
 # ---------- recommendation actions ----------
 
 
-def _latest_plan_id(db: Session) -> int | None:
-    return db.scalar(select(ReplenishmentPlan.id).order_by(ReplenishmentPlan.id.desc()).limit(1))
+def _latest_plan_id(db: Session, store_id: int) -> int | None:
+    """Plans are per store: a plan is superseded only by a newer plan of the same store."""
+    return db.scalar(select(ReplenishmentPlan.id).where(ReplenishmentPlan.store_id == store_id)
+                     .order_by(ReplenishmentPlan.id.desc()).limit(1))
 
 
 def _rec(db: Session, rec_id: int) -> ReplenishmentRecommendation:
     rec = db.get(ReplenishmentRecommendation, rec_id)
     if rec is None:
         raise NotFound("Recommendation not found")
-    if rec.plan_id != _latest_plan_id(db):
+    if rec.plan_id != _latest_plan_id(db, rec.plan.store_id):
         raise Conflict("This plan has been superseded by a newer plan. Use the latest plan.", "superseded_plan")
     return rec
 
@@ -775,7 +783,8 @@ def dismiss(db: Session, rec_id: int, user: User, reason: str) -> ReplenishmentR
 def create_draft_orders(db: Session, plan_id: int, user: User) -> list[int]:
     """Draft purchase orders, one per supplier, from approved recommendations of the latest plan. Each recommendation
     is claimed with a conditional update, so a repeated or concurrent call never orders it twice."""
-    if plan_id != _latest_plan_id(db):
+    plan = db.get(ReplenishmentPlan, plan_id)
+    if plan is None or plan_id != _latest_plan_id(db, plan.store_id):
         raise Conflict("This plan has been superseded by a newer plan. Use the latest plan.", "superseded_plan")
     recs = db.scalars(select(ReplenishmentRecommendation).where(
         ReplenishmentRecommendation.plan_id == plan_id, ReplenishmentRecommendation.status == "approved")).all()
@@ -791,11 +800,12 @@ def create_draft_orders(db: Session, plan_id: int, user: User) -> list[int]:
         if claimed == 1:
             by_supplier[r.supplier_id].append(r)
     created = []
+    receiving = stores.resolve_location(db, user, plan.store, None, "receive") if by_supplier else None
     for sid, rs in sorted(by_supplier.items()):
         body = POIn(supplier_id=sid, notes=f"From replenishment plan #{plan_id}", items=[
             POItemIn(variant_id=r.variant_id, quantity=r.recommended_qty,
                      unit_cost=Decimal(r.data["approved"]["unit_price"])) for r in rs])
-        po = po_svc.create(db, body, user)
+        po = po_svc.create(db, body, user, receiving)
         for item in po.items:
             item.recommendation_id = next(r.id for r in rs if r.variant_id == item.variant_id)
         created.append(po.id)
@@ -817,12 +827,13 @@ def _net_by_day(hist: History) -> dict[int, dict[date, Decimal]]:
 
 
 def backtest(db: Session, cfg: ReplenishmentConfig | None = None, hist: History | None = None,
-             now: datetime | None = None, max_origins: int = 8, step_days: int = 7, persist: bool = True) -> dict:
+             now: datetime | None = None, max_origins: int = 8, step_days: int = 7, persist: bool = True,
+             store: Store | None = None) -> dict:
     """Point-in-time backtest: for each origin T (store midnight) forecast T … T+h−1 with only data known before T,
     compare with actual net units. The retrospective variant (today's calendar) is reported separately and never mixed
     into the accuracy figures."""
     cfg = cfg or get_config(db)
-    hist = hist or load_history(db)
+    hist = hist or load_history(db, store)
     now = now or utcnow()
     spikes = ensure_rows(db, hist, cfg) if persist else read_rows(db, hist, cfg)
     h = cfg.backtest_horizon_days

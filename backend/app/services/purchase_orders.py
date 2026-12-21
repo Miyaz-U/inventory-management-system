@@ -20,7 +20,16 @@ from sqlalchemy.orm.exc import StaleDataError
 
 from app.core.errors import Conflict, DomainError, NotFound
 from app.core.money import ZERO, money
-from app.models import ProductVariant, PurchaseOrder, PurchaseOrderItem, PurchaseOrderReceipt, Supplier, User, utcnow
+from app.models import (
+    ProductVariant,
+    PurchaseOrder,
+    PurchaseOrderItem,
+    PurchaseOrderReceipt,
+    StockLocation,
+    Supplier,
+    User,
+    utcnow,
+)
 from app.schemas.catalog import PurchaseIn, PurchaseItemIn
 from app.schemas.replenishment import POApproveIn, POIn, ReceiveIn
 from app.services import audit
@@ -70,22 +79,26 @@ def _require(po: PurchaseOrder, *allowed: str) -> None:
         raise Conflict(f"Not allowed while the order is {po.status.replace('_', ' ')}", "invalid_status")
 
 
-def create(db: Session, body: POIn, user: User) -> PurchaseOrder:
+def create(db: Session, body: POIn, user: User, location: StockLocation) -> PurchaseOrder:
+    """A draft order; its goods will be received into `location` (by default the store's receiving location)."""
     _supplier(db, body.supplier_id)
     po = PurchaseOrder(number=next_number(db, "PO", today_local()), supplier_id=body.supplier_id,
                        expected_date=body.expected_date, expected_date_source="manual" if body.expected_date else None,
-                       notes=body.notes, created_by=user.id, status="draft")
+                       notes=body.notes, created_by=user.id, status="draft", location_id=location.id)
     db.add(po)
     _set_items(db, po, body)
     db.flush()
     audit.log(db, user.id, "create", "purchase_order", po.id, number=po.number, supplier_id=po.supplier_id,
-              total=po.total, items=len(body.items), created_by=user.id)
+              total=po.total, items=len(body.items), created_by=user.id, location=location.code)
     return po
 
 
-def update_draft(db: Session, po: PurchaseOrder, body: POIn, user: User) -> PurchaseOrder:
+def update_draft(db: Session, po: PurchaseOrder, body: POIn, user: User,
+                 location: StockLocation | None = None) -> PurchaseOrder:
     _require(po, "draft")
     _supplier(db, body.supplier_id)
+    if location is not None:
+        po.location_id = location.id
     po.supplier_id = body.supplier_id
     po.expected_date = body.expected_date
     po.expected_date_source = "manual" if body.expected_date else None
@@ -231,7 +244,7 @@ def receive(db: Session, po: PurchaseOrder, body: ReceiveIn, user: User) -> tupl
         supplier_id=po.supplier_id, supplier_invoice_no=body.supplier_invoice_no, purchase_date=body.received_date,
         notes=body.notes or f"{po.number} delivery {body.delivery_reference}",
         items=[PurchaseItemIn(variant_id=ln.variant_id, quantity=ln.quantity, unit_cost=items[ln.variant_id].unit_cost)
-               for ln in body.lines]), user, purchase_order_id=po.id)
+               for ln in body.lines]), user, po.location, purchase_order_id=po.id)
     receipt.purchase_id = purchase.id
     for ln in body.lines:
         items[ln.variant_id].received_qty = Decimal(items[ln.variant_id].received_qty) + ln.quantity

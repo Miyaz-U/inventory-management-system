@@ -13,7 +13,7 @@ from app.ai.llm import make_llm
 from app.ai.schemas import AIAnswer
 from app.ai.tools import AGENT_TOOLS, agent_tools
 from app.core.config import get_settings
-from app.core.deps import DB, ManagerUser
+from app.core.deps import DB, ActiveStore, ManagerUser
 from app.models import AIRun
 from app.schemas.common import ORM, In
 
@@ -73,8 +73,10 @@ def status(user: ManagerUser, db: DB, llm: LLM):
 
 
 @router.post("/ask", response_model=AskOut)
-def ask(body: AskIn, user: ManagerUser, db: DB, llm: LLM):
+def ask(body: AskIn, user: ManagerUser, store: ActiveStore, db: DB, llm: LLM):
+    """Answers about the active store: every figure the agents read is that store's."""
     model, note = llm
+    db.info["ai_store_id"] = store.id
     run = service.ask(db, user, body.question, model, get_settings(), note)
     return {**RunOut.model_validate(run).model_dump(), "answer": run.response, "trace": run.trace}
 

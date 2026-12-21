@@ -8,6 +8,7 @@ import { api } from '../lib/api.js'
 import { formatINR, formatNumber, toNumber } from '../lib/format.js'
 import { qs, useListParams } from '../lib/hooks.js'
 import { useApi } from '../lib/useApi.js'
+import { activeLocations, useStore } from '../lib/store.jsx'
 
 const OUT_REASONS = [
   { value: 'damaged', label: 'Damaged' },
@@ -28,26 +29,42 @@ export function validateStock(kind, f, unit) {
   return ''
 }
 
-export function StockDialog({ kind, variant, onDone }) {
-  const [f, setF] = useState({ quantity: '', unit_cost: '', reason: kind === 'out' ? 'damaged' : '', note: '', counted_qty: toNumber(variant.stock_qty) })
+/** Quantities of one variant at each location of the active store (only fetched when the store has several). */
+function useLocationStock(variant, multi) {
+  const { data } = useApi(multi ? `/inventory/balances${qs({ q: variant.sku, include_zero: true, page_size: 100 })}` : null)
+  if (!multi || !data) return null
+  return Object.fromEntries(data.items.filter((b) => b.variant_id === variant.id).map((b) => [b.location_id, toNumber(b.quantity)]))
+}
+
+export function StockDialog({ kind, variant, onDone, defaultLocation = null }) {
+  const { store } = useStore()
+  const locations = activeLocations(store)
+  const multi = locations.length > 1
+  const perLocation = useLocationStock(variant, multi)
+  const [locationId, setLocationId] = useState(defaultLocation ? String(defaultLocation) : '')
+  const here = multi ? (locationId && perLocation ? perLocation[Number(locationId)] ?? 0 : null) : toNumber(variant.stock_qty)
+  const [f, setF] = useState({ quantity: '', unit_cost: '', reason: kind === 'out' ? 'damaged' : '', note: '', counted_qty: multi ? '' : toNumber(variant.stock_qty) })
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value })
+  const locName = locations.find((l) => String(l.id) === locationId)?.name
 
   async function submit(e) {
     e.preventDefault()
+    if (multi && !locationId) return setError('Choose the stock location.')
     const v = validateStock(kind, f, variant.unit)
     if (v) return setError(v)
-    if (kind === 'out' && Number(f.quantity) > toNumber(variant.stock_qty)) return setError(`Only ${formatNumber(variant.stock_qty)} in stock.`)
+    if (kind === 'out' && here !== null && Number(f.quantity) > here) return setError(`Only ${formatNumber(here)} in stock${multi ? ` at ${locName}` : ''}.`)
     setBusy(true)
+    const at = multi ? { location_id: Number(locationId) } : {}
     const [path, body] = {
-      in: ['/inventory/stock-in', { variant_id: variant.id, quantity: String(f.quantity), unit_cost: f.unit_cost === '' ? null : String(f.unit_cost), reason: f.reason }],
-      out: ['/inventory/stock-out', { variant_id: variant.id, quantity: String(f.quantity), reason: f.reason, note: f.note }],
-      adjust: ['/inventory/adjust', { variant_id: variant.id, counted_qty: String(f.counted_qty), reason: f.reason || 'Physical count' }],
+      in: ['/inventory/stock-in', { variant_id: variant.id, quantity: String(f.quantity), unit_cost: f.unit_cost === '' ? null : String(f.unit_cost), reason: f.reason, ...at }],
+      out: ['/inventory/stock-out', { variant_id: variant.id, quantity: String(f.quantity), reason: f.reason, note: f.note, ...at }],
+      adjust: ['/inventory/adjust', { variant_id: variant.id, counted_qty: String(f.counted_qty), reason: f.reason || 'Physical count', ...at }],
     }[kind]
     try {
       const updated = await api(path, { method: 'POST', body })
-      onDone(`${variant.sku}: stock is now ${formatNumber(updated.stock_qty)}.`)
+      onDone(`${variant.sku}: stock${multi ? ` at ${locName}` : ''} is now ${formatNumber(updated.stock_qty)}.`)
     } catch (err) {
       setError(err.message)
       setBusy(false)
@@ -60,6 +77,20 @@ export function StockDialog({ kind, variant, onDone }) {
         <p className="font-medium">{variant.product_name} — {variant.size} · {variant.color}</p>
         <p className="text-slate-500">{variant.sku} · In stock: <strong>{formatNumber(variant.stock_qty)}</strong> · Avg cost {formatINR(variant.avg_cost)}</p>
       </div>
+      {multi && (
+        <Select
+          label="Stock location"
+          value={locationId}
+          onChange={(e) => {
+            setLocationId(e.target.value)
+            if (kind === 'adjust' && perLocation) setF({ ...f, counted_qty: perLocation[Number(e.target.value)] ?? 0 })
+          }}
+          options={[
+            { value: '', label: 'Choose a location…' },
+            ...locations.map((l) => ({ value: String(l.id), label: `${l.name} (${l.code})${perLocation ? ` — ${formatNumber(perLocation[l.id] ?? 0)} in stock` : ''}` })),
+          ]}
+        />
+      )}
       {error && <Alert>{error}</Alert>}
       {kind === 'in' && (
         <>
@@ -92,21 +123,47 @@ const STOCK_HEAD = ['Product', 'Variant', { label: 'SKU', className: 'hidden md:
 export default function Inventory() {
   const lp = useListParams()
   const low = lp.get('low') === '1'
-  const { data, error, loading, reload } = useApi(`/inventory${qs({ q: lp.get('q'), low_only: low, page: lp.page, page_size: 25 })}`)
+  const { store } = useStore()
+  const locations = activeLocations(store)
+  const loc = locations.some((l) => String(l.id) === lp.get('loc')) ? lp.get('loc') : ''
+  const { data, error, loading, reload } = useApi(`/inventory${qs({ q: lp.get('q'), low_only: low, location_id: loc, page: lp.page, page_size: 25 })}`)
+  const keep = { low: low ? 1 : '', loc }
   const [dialog, setDialog] = useState(null)
   const [notice, setNotice] = useState('')
 
   return (
     <>
-      <PageHeader title="Stock" subtitle="Current stock for every size and colour" />
+      <PageHeader
+        title="Stock"
+        subtitle={
+          store && locations.length > 1
+            ? `${store.name}: ${loc ? `stock at ${locations.find((l) => String(l.id) === loc)?.name}` : 'store totals across its locations'}`
+            : 'Current stock for every size and colour'
+        }
+      />
       {notice && <div className="mb-4"><Alert type="success" onClose={() => setNotice('')}>{notice}</Alert></div>}
       <Card>
         <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <SearchBox value={lp.get('q')} onChange={(q) => lp.set({ q, low: low ? 1 : '' })} placeholder="Product, SKU or barcode" label="Search stock" />
-          <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" className="size-4 accent-brand-600" checked={low} onChange={(e) => lp.set({ low: e.target.checked ? 1 : '' })} />
-            Low stock only
-          </label>
+          <SearchBox value={lp.get('q')} onChange={(q) => lp.set({ q, ...keep })} placeholder="Product, SKU or barcode" label="Search stock" />
+          <div className="flex flex-wrap items-center gap-3">
+            {locations.length > 1 && (
+              <select
+                aria-label="Stock location"
+                value={loc}
+                onChange={(e) => lp.set({ q: lp.get('q'), low: low ? 1 : '', loc: e.target.value })}
+                className="rounded-lg bg-white px-3 py-2 text-sm text-slate-900 ring-1 ring-field"
+              >
+                <option value="">All locations (store total)</option>
+                {locations.map((l) => (
+                  <option key={l.id} value={l.id}>{l.name} ({l.code})</option>
+                ))}
+              </select>
+            )}
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" className="size-4 accent-brand-600" checked={low} onChange={(e) => lp.set({ q: lp.get('q'), low: e.target.checked ? 1 : '', loc })} />
+              Low stock only
+            </label>
+          </div>
         </div>
         {error ? <Alert>{error}</Alert> : loading ? <TableSkeleton head={STOCK_HEAD} /> : (
           <>
@@ -115,7 +172,8 @@ export default function Inventory() {
               empty={data.items.length === 0 && <EmptyState>{low ? 'No low-stock items.' : 'No stock items found.'}</EmptyState>}
             >
               {data.items.map((v) => {
-                const isLow = toNumber(v.stock_qty) < toNumber(v.reorder_level)
+                // The reorder level applies to the store's total, so a single location's figure is never flagged low.
+                const isLow = !loc && toNumber(v.stock_qty) < toNumber(v.reorder_level)
                 return (
                   <tr key={v.id}>
                     <Td><Link to={`/products/${v.product_id}`} className="font-medium hover:text-brand-600">{v.product_name}</Link></Td>
@@ -134,12 +192,12 @@ export default function Inventory() {
                 )
               })}
             </Table>
-            <Pagination page={data.page} pageSize={data.page_size} total={data.total} onPage={(page) => lp.set({ page, low: low ? 1 : '', q: lp.get('q') })} />
+            <Pagination page={data.page} pageSize={data.page_size} total={data.total} onPage={(page) => lp.set({ page, ...keep, q: lp.get('q') })} />
           </>
         )}
       </Card>
       <Modal open={!!dialog} title={dialog ? TITLES[dialog.kind] : ''} onClose={() => setDialog(null)}>
-        {dialog && <StockDialog kind={dialog.kind} variant={dialog.v} onDone={(msg) => { setDialog(null); setNotice(msg); reload() }} />}
+        {dialog && <StockDialog kind={dialog.kind} variant={dialog.v} defaultLocation={loc ? Number(loc) : null} onDone={(msg) => { setDialog(null); setNotice(msg); reload() }} />}
       </Modal>
     </>
   )

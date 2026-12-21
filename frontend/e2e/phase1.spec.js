@@ -25,7 +25,7 @@ test('admin sees dashboard figures from the real API', async ({ page, request })
   await expect(page.getByText(dash.top_products[0].name)).toBeVisible()
   await expect(page.getByLabel('Sales trend chart').locator('svg').first()).toBeVisible()
   const nav = page.getByRole('navigation', { name: 'Main' })
-  await expect(nav.getByRole('link')).toHaveText(['Dashboard', 'POS billing', 'Sales history', 'Customers', 'Reports', 'AI assistant', 'Products', 'Brands & categories', 'Stock', 'Stock movements', 'Replenishment', 'Purchases', 'Suppliers', 'Users', 'Store settings', 'My profile'])
+  await expect(nav.getByRole('link')).toHaveText(['Dashboard', 'POS billing', 'Sales history', 'Customers', 'Reports', 'AI assistant', 'Products', 'Brands & categories', 'Stock', 'Stock movements', 'Replenishment', 'Purchases', 'Suppliers', 'Stores & locations', 'Users', 'Store settings', 'My profile'])
 })
 
 test('wrong password shows an error', async ({ page }) => {

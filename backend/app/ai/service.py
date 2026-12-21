@@ -57,11 +57,13 @@ def ask(db: Session, user: User, question: str, llm: BaseChatModel | None, s: Se
 
     t0 = time.monotonic()
     bind = db.get_bind()
+    store_id = db.info.get("ai_store_id")
     run_ctx = RunContext()  # one instant T and one shared replenishment snapshot for every agent in this run
 
     def make_db() -> Session:
         session = read_only_session(Session(bind=bind))
         session.info["ai_run"] = run_ctx
+        session.info["ai_store_id"] = store_id  # every agent reads the same store's figures
         return session
 
     run = AIRun(user_id=user.id, question=question[:500], mode="deterministic", agents=[], status="ok",

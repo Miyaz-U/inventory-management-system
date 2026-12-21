@@ -22,6 +22,7 @@ class UserOut(ORM):
     role: Role
     is_active: bool
     created_at: datetime
+    store_ids: list[int] = []
 
 
 class TokenOut(ORM):
@@ -47,6 +48,9 @@ class UserCreate(In):
     full_name: str = Field(min_length=1, max_length=120)
     password: str = Field(min_length=8, max_length=128)
     role: Role
+    # Cashiers exactly one store, managers one or more; administrators none (they may use every store). Omitted:
+    # the only active store when there is exactly one.
+    store_ids: list[int] | None = Field(None, max_length=100)
 
 
 class UserUpdate(In):
@@ -54,6 +58,7 @@ class UserUpdate(In):
     role: Role | None = None
     is_active: bool | None = None
     password: str | None = Field(None, min_length=8, max_length=128)
+    store_ids: list[int] | None = Field(None, max_length=100)
 
 
 class SettingsIO(ORM):

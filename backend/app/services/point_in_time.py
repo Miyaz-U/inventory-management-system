@@ -37,12 +37,15 @@ from app.models import (
     Sale,
     SaleItem,
     SalesReturn,
+    StockLocation,
     StockMovement,
+    Store,
     StoreSettings,
     Supplier,
     SupplierPrice,
 )
 from app.services.queries import as_utc, day_start_utc, local_date
+from app.services.stores import primary_store
 
 D0 = Decimal("0")
 
@@ -144,6 +147,7 @@ class History:
     suppliers: dict[int, SupplierInfo]
     state_code: str
     demo_info: dict | None
+    store_id: int = 0  # the store this history describes (stock, sales, returns and incoming orders are its own)
 
     # ---------- derived, point-in-time ----------
 
@@ -294,21 +298,30 @@ class History:
         return out
 
 
-def load_history(db: Session) -> History:
-    """Load everything once (read-only). Callers then ask point-in-time questions with an explicit T."""
+def load_history(db: Session, store: Store | None = None) -> History:
+    """Load everything once (read-only). Callers then ask point-in-time questions with an explicit T.
+
+    Per store (default: the first store): its sales, returns, stock movements and purchase orders come from its own
+    stock locations, and festivals apply by its state. Catalogue, suppliers, supplier prices and purchase-price
+    history are business-wide (one buying function, one weighted-average cost per variant)."""
+    store = store or primary_store(db)
+    locs = select(StockLocation.id).where(StockLocation.store_id == store.id).scalar_subquery()
     variants = {}
     for v, p in db.execute(select(ProductVariant, Product).join(Product, ProductVariant.product_id == Product.id)):
         variants[v.id] = VariantInfo(v.id, p.id, p.category_id or 0, v.sku, f"{p.name} {v.size}/{v.color}",
                                      Decimal(v.price_override if v.price_override is not None else p.selling_price),
                                      bool(v.is_active and p.is_active))
     sales = sorted((as_utc(ts), v, Decimal(q)) for ts, v, q in db.execute(
-        select(Sale.created_at, SaleItem.variant_id, SaleItem.quantity).join(Sale, SaleItem.sale_id == Sale.id)))
+        select(Sale.created_at, SaleItem.variant_id, SaleItem.quantity).join(Sale, SaleItem.sale_id == Sale.id)
+        .where(Sale.location_id.in_(locs))))
     returns = sorted((as_utc(ts), v, Decimal(q)) for ts, v, q in db.execute(
         select(SalesReturn.created_at, SaleItem.variant_id, ReturnItem.quantity)
         .join(SalesReturn, ReturnItem.return_id == SalesReturn.id)
-        .join(SaleItem, ReturnItem.sale_item_id == SaleItem.id)))
+        .join(SaleItem, ReturnItem.sale_item_id == SaleItem.id)
+        .join(Sale, SaleItem.sale_id == Sale.id).where(Sale.location_id.in_(locs))))
     movements = sorted((as_utc(ts), i, v, Decimal(q)) for ts, i, v, q in db.execute(
-        select(StockMovement.created_at, StockMovement.id, StockMovement.variant_id, StockMovement.quantity)))
+        select(StockMovement.created_at, StockMovement.id, StockMovement.variant_id, StockMovement.quantity)
+        .where(StockMovement.location_id.in_(locs))))
     festivals = [Festival(f.id, f.lineage_id or f.id, f.name, f.type, f.start_date, f.end_date,
                           tuple(f.states or ()), tuple(f.category_ids or ()),
                           None if f.expected_change_pct is None else Decimal(f.expected_change_pct), f.prep_days,
@@ -323,13 +336,14 @@ def load_history(db: Session) -> History:
         select(Purchase.created_at, Purchase.purchase_date, Purchase.supplier_id, PurchaseItem.variant_id,
                PurchaseItem.unit_cost).join(Purchase, PurchaseItem.purchase_id == Purchase.id)))
     orders: dict[int, OrderInfo] = {}
-    for o in db.scalars(select(PurchaseOrder)):
+    for o in db.scalars(select(PurchaseOrder).where(PurchaseOrder.location_id.in_(locs))):
         orders[o.id] = OrderInfo(o.id, o.supplier_id, o.approved_at and as_utc(o.approved_at),
                                  o.cancelled_at and as_utc(o.cancelled_at), o.closed_at and as_utc(o.closed_at),
                                  o.rejected_at and as_utc(o.rejected_at), o.expected_date, {})
-    for i in db.scalars(select(PurchaseOrderItem)):
+    for i in db.scalars(select(PurchaseOrderItem).where(PurchaseOrderItem.purchase_order_id.in_(list(orders)))):
         orders[i.purchase_order_id].items[i.variant_id] = (Decimal(i.quantity), Decimal(i.short_closed_qty or 0))
-    for r in db.scalars(select(PurchaseOrderReceipt).order_by(PurchaseOrderReceipt.id)):
+    for r in db.scalars(select(PurchaseOrderReceipt).where(PurchaseOrderReceipt.purchase_order_id.in_(list(orders)))
+                        .order_by(PurchaseOrderReceipt.id)):
         lines = {int(ln["variant_id"]): Decimal(ln["quantity"]) for ln in (r.request or {}).get("lines", [])}
         orders[r.purchase_order_id].receipts.append((as_utc(r.created_at), r.received_date, lines))
     suppliers = {s.id: SupplierInfo(s.id, s.name, s.is_active, s.lead_time_days,
@@ -337,4 +351,4 @@ def load_history(db: Session) -> History:
                  for s in db.scalars(select(Supplier))}
     st = db.get(StoreSettings, 1)
     return History(variants, sales, returns, movements, festivals, prices, purchases, list(orders.values()), suppliers,
-                   (st.state_code or "") if st else "", st.demo_data_info if st else None)
+                   store.state_code or "", st.demo_data_info if st else None, store.id)

@@ -417,9 +417,42 @@ received, closed-short, rejected and cancelled orders contribute nothing.
 ### 12.5 Known limitations
 Daily stock-out detection is approximate (closing balances); supplier lead time and order charge are current
 values only (historical feasibility labels say so); first 2 days of a real demand jump stay capped; < 24 months
-mixes growth into seasonality; accuracy unproven until real data; one store; untested on PostgreSQL.
+mixes growth into seasonality; accuracy unproven until real data; plans are per store (see §13); untested on PostgreSQL.
 Re-categorising a product changes rebuilt (not stored) category history; seasonality is per category only.
 AI: the numeric check cannot catch a wrong statement that reuses a correct figure; LLM explanations may exceed
 the default token budget on large stores (then the built-in explanation is shown).
 Demo databases seeded before R5 carry no marker and therefore count as actual data (re-seed a fresh database).
 Phone layouts: Replenishment uses cards below 768 px; other wide tables hide secondary columns on phones.
+
+## 13. Multiple stores and stock locations (Phase 1, Option A)
+Approved decisions: replenishment per store; returns go back to the original sale's location (returns at
+another store are Phase 2); one weighted-average cost per variant across stores; one reorder level per variant,
+applied to each store's total; store details per store, business rules stay business-wide; admins use every
+store, managers one or more assigned stores, cashiers exactly one. Stock transfers are Phase 2.
+
+* **Data (migration `ab176ee48d06`).** `stores` (code, name, address, phone, GSTIN, UPI ID, state, invoice
+  prefix, active), `stock_locations` (code unique per store, type, active, one sales and one receiving location
+  per store), `inventory_balances` (variant × location, quantity ≥ 0, optimistic version), `user_store_access`.
+  `location_id` on stock movements, purchases, sales and purchase orders; `store_id` on replenishment plans and
+  frozen spike rows. `product_variants.stock_qty` stays as the business-wide total, written only by
+  `inventory.apply_movement` together with the location balance; `balance_after` is the location balance.
+  The migration creates store `MAIN` (details copied from store settings) and location `MAIN-STOCK`, moves every
+  variant's stock into a balance, backfills the new columns, checks that balances equal stock and no movement
+  was lost, and refuses to downgrade once there is a second store or location.
+* **Active store.** Requests carry `X-Store-Id`; with no header a user with exactly one active store gets it,
+  otherwise `400 store_required`; a store the user may not use is `403 store_forbidden`. `?all_stores=true`
+  gives admins the combined view on dashboard, reports and stock lists.
+* **Locations in workflows.** POS sells from (and returns to) the store's sales location; purchases and purchase
+  orders receive into the receiving location or a chosen location of the same store; manual stock changes need a
+  location when the store has more than one. No workflow picks a location arbitrarily.
+* **APIs.** `GET/POST /stores`, `PATCH /stores/{id}` (admin; deactivation refused with stock or for the last
+  store), `GET/POST /stores/{id}/locations`, `PATCH /locations/{id}` (admin or a manager of that store),
+  `GET /inventory/balances` (per location), `GET /inventory/balances/consolidated` (per store and total).
+  `PUT /settings` still edits store details, on the main store.
+* **Frontend.** Store switcher (only with more than one store; saved per browser as `trendz.store`); pages wait
+  for the store and reload when it changes. Stores & locations page; Stock page location filter and location
+  choice in stock dialogs; "Receive into" on purchases and purchase orders; POS shows store and sales location;
+  Users page assigns stores.
+* **Phase 1 limits.** Suppliers, price history, customers and the festival calendar are business-wide; the
+  receiving step does not re-check that a purchase order's location is still active; no transfers between
+  locations or stores.

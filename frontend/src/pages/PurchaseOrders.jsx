@@ -9,6 +9,7 @@ import { formatDate, formatDateTime, formatINR, formatNumber, toNumber } from '.
 import { qs, useListParams } from '../lib/hooks.js'
 import { PO_STATUS, validateReceipt } from '../lib/replenishment.js'
 import { useApi } from '../lib/useApi.js'
+import { ReceivingLocationSelect } from '../lib/store.jsx'
 
 const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
 const day = (iso) => (iso ? formatDate(iso, { dateStyle: 'medium' }) : '—')
@@ -96,6 +97,7 @@ export function POForm() {
   const suppliers = useApi('/suppliers?active=true&page_size=200')
   const [f, setF] = useState({ supplier_id: '', expected_date: '', notes: '' })
   const [lines, setLines] = useState([])
+  const [locationId, setLocationId] = useState(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [loaded, setLoaded] = useState(!id)
@@ -106,6 +108,7 @@ export function POForm() {
       .then((po) => {
         if (po.status !== 'draft') return navigate(`/purchases/orders/${id}`, { replace: true })
         setF({ supplier_id: String(po.supplier_id), expected_date: po.expected_date ?? '', notes: po.notes })
+        setLocationId(po.location_id ?? null)
         setLines(po.items.map((i) => ({ variant_id: i.variant_id, sku: i.sku, name: i.product_name, label: `${i.size} · ${i.color}`, unit: 'pcs', quantity: String(Number(i.quantity)), unit_cost: String(Number(i.unit_cost)) })))
         setLoaded(true)
       })
@@ -134,6 +137,7 @@ export function POForm() {
       supplier_id: Number(f.supplier_id),
       expected_date: f.expected_date || null,
       notes: f.notes,
+      ...(locationId ? { location_id: locationId } : {}),
       items: lines.map((l) => ({ variant_id: l.variant_id, quantity: String(l.quantity), unit_cost: String(l.unit_cost) })),
     }
     try {
@@ -173,6 +177,7 @@ export function POForm() {
           <Select label="Supplier" value={f.supplier_id} options={supplierOpts} onChange={(e) => setF({ ...f, supplier_id: e.target.value })} />
           <Input label="Expected delivery" type="date" value={f.expected_date} onChange={(e) => setF({ ...f, expected_date: e.target.value })} hint="Blank: worked out from the supplier lead time on approval" />
           <Input label="Notes" value={f.notes} maxLength={300} onChange={(e) => setF({ ...f, notes: e.target.value })} />
+          <ReceivingLocationSelect value={locationId} onChange={setLocationId} />
         </div>
       </Card>
       <Card title="Items">
@@ -274,6 +279,12 @@ export function PODetail() {
                   {po.expected_date_source && <span className="block text-xs text-slate-500">{po.expected_date_source}</span>}
                 </dd>
               </div>
+              {po.location_code && (
+                <div>
+                  <dt className="text-slate-500">Receive into</dt>
+                  <dd>{po.location_code}</dd>
+                </div>
+              )}
               <div>
                 <dt className="text-slate-500">Total</dt>
                 <dd className="font-semibold">{formatINR(po.total)}</dd>

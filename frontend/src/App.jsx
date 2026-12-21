@@ -18,6 +18,7 @@ import { PurchaseDetail, PurchaseList, PurchaseNew } from './pages/Purchases.jsx
 import { PODetail, POForm } from './pages/PurchaseOrders.jsx'
 import Suppliers from './pages/Suppliers.jsx'
 import Settings from './pages/Settings.jsx'
+import Stores from './pages/Stores.jsx'
 import Users from './pages/Users.jsx'
 import POS from './pages/POS.jsx'
 import { SaleDetail, SaleList } from './pages/Sales.jsx'
@@ -68,6 +69,7 @@ export default function App() {
       >
         <Route index element={<Home />} />
         <Route path="/dashboard" element={guarded('/dashboard', <Dashboard />)} />
+        <Route path="/stores" element={guarded('/stores', <Stores />)} />
         <Route path="/users" element={guarded('/users', <Users />)} />
         <Route path="/settings" element={guarded('/settings', <Settings />)} />
         <Route path="/profile" element={guarded('/profile', <Profile />)} />

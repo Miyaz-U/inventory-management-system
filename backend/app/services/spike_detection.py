@@ -141,9 +141,10 @@ def compute_all(hist: History, cfg: ReplenishmentConfig, until: date) -> dict[in
     return out
 
 
-def load_rows(db: Session) -> dict[int, dict[date, SpikeRow]]:
+def load_rows(db: Session, store_id: int) -> dict[int, dict[date, SpikeRow]]:
+    """Frozen rows of one store (spike classification is per store, from that store's own sales)."""
     out: dict[int, dict[date, SpikeRow]] = defaultdict(dict)
-    for r in db.scalars(select(SpikeDayClassification)):
+    for r in db.scalars(select(SpikeDayClassification).where(SpikeDayClassification.store_id == store_id)):
         out[r.category_key][r.day] = SpikeRow(r.day, Decimal(r.gross_units), None if r.cap_level is None else
                                                Decimal(r.cap_level), r.exceeded, r.exceed_count, r.classification,
                                                Decimal(r.adjusted_units))
@@ -175,17 +176,18 @@ def ensure_rows(db: Session, hist: History, cfg: ReplenishmentConfig, until: dat
     continuing from the stored rows. Existing rows are never recomputed. Commits only the new rows;
     a concurrent builder hitting the unique key is harmless (the rows are deterministic),
     so on conflict the stored rows are re-read."""
-    new = [SpikeDayClassification(category_key=c, day=r.day, gross_units=r.gross, cap_level=r.cap,
+    new = [SpikeDayClassification(store_id=hist.store_id, category_key=c,
+                                  day=r.day, gross_units=r.gross, cap_level=r.cap,
                                   exceeded=r.exceeded, exceed_count=r.count, classification=r.classification,
                                   adjusted_units=r.adjusted)
-           for c, r in _missing_rows(load_rows(db), hist, cfg, until)]
+           for c, r in _missing_rows(load_rows(db, hist.store_id), hist, cfg, until)]
     if new:
         try:
             db.add_all(new)
             db.commit()
         except IntegrityError:
             db.rollback()
-    return load_rows(db)
+    return load_rows(db, hist.store_id)
 
 
 def read_rows(db: Session, hist: History, cfg: ReplenishmentConfig, until: date | None = None
@@ -193,7 +195,7 @@ def read_rows(db: Session, hist: History, cfg: ReplenishmentConfig, until: date 
     """Read-only equivalent of `ensure_rows` (used by the AI agents): stored rows plus the missing rows computed in
     memory with the same continuation rule, saving nothing. The result is identical to what `ensure_rows` would
     store, because the classification is deterministic and continues from the stored rows."""
-    rows = load_rows(db)
+    rows = load_rows(db, hist.store_id)
     for c, r in _missing_rows(rows, hist, cfg, until):
         rows[c][r.day] = r
     return rows

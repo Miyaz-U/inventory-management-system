@@ -3,11 +3,11 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import joinedload, selectinload
 
 from app.api.pagination import PageParams, paginate
-from app.core.deps import DB, ManagerUser
-from app.models import ProductVariant, Purchase, PurchaseItem, Supplier
+from app.core.deps import DB, ActiveStore, ManagerUser
+from app.models import ProductVariant, Purchase, PurchaseItem, StockLocation, Supplier
 from app.schemas.catalog import PurchaseDetail, PurchaseIn, PurchaseOut, SupplierIn, SupplierOut
 from app.schemas.common import Page
-from app.services import purchasing
+from app.services import purchasing, stores
 
 router = APIRouter(tags=["purchasing"])
 
@@ -45,7 +45,8 @@ def update_supplier(supplier_id: int, body: SupplierIn, user: ManagerUser, db: D
 def _out(p: Purchase, detail: bool = False):
     data = {c: getattr(p, c) for c in ("id", "number", "supplier_id", "supplier_invoice_no", "purchase_date", "total",
                                        "notes", "created_at")}
-    data |= {"supplier_name": p.supplier.name, "item_count": len(p.items)}
+    data |= {"supplier_name": p.supplier.name, "item_count": len(p.items), "location_id": p.location_id,
+             "location_code": p.location.code}
     if not detail:
         return PurchaseOut.model_validate(data)
     items = [{"id": i.id, "variant_id": i.variant_id, "quantity": i.quantity, "unit_cost": i.unit_cost,
@@ -55,8 +56,11 @@ def _out(p: Purchase, detail: bool = False):
 
 
 @router.get("/purchases", response_model=Page[PurchaseOut])
-def list_purchases(_: ManagerUser, db: DB, p: PageParams = Depends(), supplier_id: int | None = None):
-    stmt = (select(Purchase).options(joinedload(Purchase.supplier), selectinload(Purchase.items))
+def list_purchases(_: ManagerUser, store: ActiveStore, db: DB, p: PageParams = Depends(),
+                   supplier_id: int | None = None):
+    stmt = (select(Purchase).options(joinedload(Purchase.supplier), joinedload(Purchase.location),
+                                     selectinload(Purchase.items))
+            .join(StockLocation, Purchase.location_id == StockLocation.id).where(StockLocation.store_id == store.id)
             .order_by(Purchase.purchase_date.desc(), Purchase.id.desc()))
     if supplier_id:
         stmt = stmt.where(Purchase.supplier_id == supplier_id)
@@ -69,24 +73,26 @@ def list_purchases(_: ManagerUser, db: DB, p: PageParams = Depends(), supplier_i
     return page
 
 
-def _load(db, purchase_id: int) -> Purchase:
+def _load(db, purchase_id: int, store=None) -> Purchase:
     p = db.scalar(select(Purchase).options(
+        joinedload(Purchase.location),
         joinedload(Purchase.supplier),
         selectinload(Purchase.items).joinedload(PurchaseItem.variant).joinedload(ProductVariant.product))
         .where(Purchase.id == purchase_id))
-    if p is None:
+    if p is None or (store is not None and p.location.store_id != store.id):
         raise HTTPException(404, "Purchase not found")
     return p
 
 
 @router.get("/purchases/{purchase_id}", response_model=PurchaseDetail)
-def get_purchase(purchase_id: int, _: ManagerUser, db: DB):
-    return _out(_load(db, purchase_id), detail=True)
+def get_purchase(purchase_id: int, _: ManagerUser, store: ActiveStore, db: DB):
+    return _out(_load(db, purchase_id, store), detail=True)
 
 
 @router.post("/purchases", response_model=PurchaseDetail, status_code=201)
-def create_purchase(body: PurchaseIn, user: ManagerUser, db: DB):
-    p = purchasing.create_purchase(db, body, user)
+def create_purchase(body: PurchaseIn, user: ManagerUser, store: ActiveStore, db: DB):
+    loc = stores.resolve_location(db, user, store, body.location_id, "receive")
+    p = purchasing.create_purchase(db, body, user, loc)
     db.commit()
     return _out(_load(db, p.id), detail=True)
 

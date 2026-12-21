@@ -6,6 +6,7 @@ import { api } from '../lib/api.js'
 import { useAuth } from '../lib/auth.jsx'
 import { formatDate } from '../lib/format.js'
 import { useApi } from '../lib/useApi.js'
+import { useStore } from '../lib/store.jsx'
 
 const ROLES = [
   { value: 'cashier', label: 'Cashier' },
@@ -13,6 +14,14 @@ const ROLES = [
   { value: 'admin', label: 'Administrator' },
 ]
 const ROLE_COLOR = { admin: 'brand', manager: 'blue', cashier: 'slate' }
+
+/** Store assignment rules (mirror the backend): admins use every store, cashiers exactly one, managers one or more. */
+export function storeError(role, storeIds, stores) {
+  if (role === 'admin' || stores.length === 0) return ''
+  if (storeIds.length === 0) return 'Choose at least one store.'
+  if (role === 'cashier' && storeIds.length > 1) return 'A cashier works in exactly one store.'
+  return ''
+}
 
 export function validateUser(f, isNew) {
   const e = {}
@@ -27,6 +36,9 @@ export function validateUser(f, isNew) {
 function UserForm({ user, onDone, onCancel }) {
   const isNew = !user
   const { user: me } = useAuth()
+  const { stores: allStores } = useStore()
+  const stores = allStores.filter((s) => s.is_active || user?.store_ids?.includes(s.id))
+  const [storeIds, setStoreIds] = useState(() => user?.store_ids ?? (stores.length === 1 ? [stores[0].id] : []))
   const [f, setF] = useState({
     username: user?.username ?? '',
     full_name: user?.full_name ?? '',
@@ -42,15 +54,20 @@ function UserForm({ user, onDone, onCancel }) {
   async function submit(e) {
     e.preventDefault()
     const v = validateUser(f, isNew)
+    const se = storeError(f.role, storeIds, stores)
+    if (se) v.stores = se
     setErrors(v)
     if (Object.keys(v).length) return
     setBusy(true)
     setError('')
     try {
       if (isNew) {
-        await api('/users', { method: 'POST', body: { username: f.username, full_name: f.full_name, role: f.role, password: f.password } })
+        const body = { username: f.username, full_name: f.full_name, role: f.role, password: f.password }
+        if (stores.length && f.role !== 'admin') body.store_ids = storeIds
+        await api('/users', { method: 'POST', body })
       } else {
         const body = { full_name: f.full_name, role: f.role, is_active: f.is_active }
+        if (stores.length && f.role !== 'admin') body.store_ids = storeIds
         if (f.password) body.password = f.password
         await api(`/users/${user.id}`, { method: 'PATCH', body })
       }
@@ -66,7 +83,39 @@ function UserForm({ user, onDone, onCancel }) {
       {error && <Alert>{error}</Alert>}
       <Input label="Username" value={f.username} disabled={!isNew} error={errors.username} onChange={(e) => setF({ ...f, username: e.target.value })} />
       <Input label="Full name" value={f.full_name} error={errors.full_name} onChange={(e) => setF({ ...f, full_name: e.target.value })} />
-      <Select label="Role" value={f.role} options={ROLES} disabled={self} onChange={(e) => setF({ ...f, role: e.target.value })} />
+      <Select
+        label="Role"
+        value={f.role}
+        options={ROLES}
+        disabled={self}
+        onChange={(e) => {
+          setF({ ...f, role: e.target.value })
+          if (e.target.value === 'cashier') setStoreIds(storeIds.slice(0, 1))
+        }}
+      />
+      {stores.length > 0 && f.role !== 'admin' && (
+        <fieldset>
+          <legend className="mb-1 text-sm font-medium text-slate-700">{f.role === 'cashier' ? 'Store (exactly one)' : 'Stores'}</legend>
+          <div className="space-y-1">
+            {stores.map((s) => (
+              <label key={s.id} className="flex items-center gap-2 text-sm">
+                <input
+                  type={f.role === 'cashier' ? 'radio' : 'checkbox'}
+                  name="user-stores"
+                  checked={storeIds.includes(s.id)}
+                  onChange={(e) =>
+                    setStoreIds(f.role === 'cashier' ? [s.id] : e.target.checked ? [...storeIds, s.id] : storeIds.filter((x) => x !== s.id))
+                  }
+                  className="size-4 accent-brand-600"
+                />
+                {s.name} ({s.code}){!s.is_active && ' — inactive'}
+              </label>
+            ))}
+          </div>
+          {errors.stores && <p role="alert" className="mt-1 text-xs text-red-600">{errors.stores}</p>}
+        </fieldset>
+      )}
+      {f.role === 'admin' && stores.length > 1 && <p className="text-xs text-slate-500">Administrators can use every store.</p>}
       <PasswordInput
         label={isNew ? 'Password' : 'New password (optional)'}
         autoComplete="new-password"
@@ -94,6 +143,9 @@ const USER_HEAD = ['Name', 'Username', 'Role', 'Status', { label: 'Created', cla
 
 export default function Users() {
   const { data, error, loading, reload } = useApi('/users')
+  const { stores } = useStore()
+  const multi = stores.length > 1
+  const storeCodes = (u) => (u.role === 'admin' ? 'All stores' : stores.filter((s) => u.store_ids?.includes(s.id)).map((s) => s.code).join(', ') || '—')
   const [editing, setEditing] = useState(null) // null | 'new' | user
   const [notice, setNotice] = useState('')
 
@@ -120,6 +172,7 @@ export default function Users() {
                   <th className="pb-2 font-medium">Name</th>
                   <th className="pb-2 font-medium">Username</th>
                   <th className="pb-2 font-medium">Role</th>
+                  {multi && <th className="pb-2 font-medium">Stores</th>}
                   <th className="pb-2 font-medium">Status</th>
                   <th className="hidden pb-2 font-medium sm:table-cell">Created</th>
                   <th className="pb-2" />
@@ -131,6 +184,7 @@ export default function Users() {
                     <td className="py-3 font-medium text-slate-900">{u.full_name}</td>
                     <td className="py-3 text-slate-600">{u.username}</td>
                     <td className="py-3"><Badge color={ROLE_COLOR[u.role]}>{ROLES.find((r) => r.value === u.role)?.label}</Badge></td>
+                    {multi && <td className="py-3 text-slate-600">{storeCodes(u)}</td>}
                     <td className="py-3">{u.is_active ? <Badge color="green">Active</Badge> : <Badge color="red">Inactive</Badge>}</td>
                     <td className="hidden py-3 text-slate-500 sm:table-cell">{formatDate(u.created_at, { dateStyle: 'medium' })}</td>
                     <td className="py-3 text-right">
