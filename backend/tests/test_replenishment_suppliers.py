@@ -131,7 +131,7 @@ def test_moq_shows_adjusted_quantity_and_extra_cost():
     r = row(run(b, qty=30), 1)
     assert r["eligible"] and r["quantity"] == D(36)
     assert r["moq"] == {"min_order_qty": D(50), "adjusted_qty": D(60), "extra_units": D(24), "extra_cost": D("960.00"),
-                        "decision": "needs manager decision"}
+                        "decision": "needs manager decision", "adjusted_total_cost": None}  # order charge unknown
     assert row(run(b, qty=55), 1)["moq"] is None
 
 
@@ -140,10 +140,14 @@ def test_order_charge_total_cost_only_when_comparable():
     b.price(1, "10", T0 - timedelta(days=5), variant=1).price(2, "11", T0 - timedelta(days=5), variant=1)
     res = run(b, qty=100)
     assert (row(res, 1)["total_cost"], row(res, 2)["total_cost"]) == (D("1200.00"), D("1100.00"))
-    assert res["recommended"] == 1  # selection stays on unit price (the agreed rule); totals are shown
+    # With every order charge recorded the lowest total cost wins (₹1,100 < ₹1,200) although Alpha's unit price is lower.
+    assert res["recommended"] == 2 and res["lowest_price"] == 1
+    assert res["ranking_basis"].startswith("total cost")
     b.supplier(2, "Beta")  # order charge unknown
     res = run(b, qty=100)
     assert row(res, 1)["total_cost"] is None and res["total_cost_note"].endswith("order charge missing for Beta")
+    # Not comparable: ranking falls back to unit price and says so.
+    assert res["recommended"] == 1 and res["ranking_basis"] == "unit price (total cost not comparable)"
 
 
 def test_unknown_lead_time_uses_default_and_is_labelled():
@@ -165,11 +169,15 @@ def test_cheapest_cannot_meet_date_so_feasible_one_is_recommended():
     assert (res["recommended"], res["lowest_feasible"], res["arrives_late"]) == (1, None, True)
 
 
-def test_quantity_is_calculated_per_supplier_lead_time():
+def test_quantity_is_common_across_suppliers_with_lead_time_needs_as_evidence():
+    """Needs 30 (3-day lead) and 100 (10-day lead): every supplier is compared on the largest, 100."""
     b = base().supplier(1, "Alpha", lead=3).supplier(2, "Beta", lead=10)
     b.price(1, "40", T0 - timedelta(days=5), variant=1).price(2, "45", T0 - timedelta(days=5), variant=1)
     res = compare(b.build(), 1, T, CFG, lambda lead: D(10 * lead), None)
-    assert (row(res, 1)["quantity"], row(res, 2)["quantity"]) == (D(30), D(100))
+    assert (row(res, 1)["lead_time_need"], row(res, 2)["lead_time_need"]) == (D(30), D(100))
+    assert (row(res, 1)["quantity"], row(res, 2)["quantity"]) == (D(100), D(100))
+    assert (row(res, 1)["required_qty"], res["common_required_qty"], res["common_qty_lead_time_days"]) == \
+        (D(100), D(100), 10)
 
 
 def test_historical_label():
@@ -186,3 +194,89 @@ def test_supplier_prices_lists_everyone_with_information():
     rows = supplier_prices(b.build(), 1, T, CFG)
     assert [(r["supplier_id"], r["eligible"], r["exclusion_reasons"]) for r in rows] == [
         (1, False, ["no price for this item"])]  # inactive price row ignored; Beta's history is for another variant
+
+
+# ---------- common quantity and total-cost selection (supplier comparison fix) ----------
+
+
+def _bomber(required=None):
+    """JKT100-BLA-XL as reported: need 1 at the 7- and 10-day lead times but 0 at Royal's 3-day lead time; pack 1,
+    MOQ 1, all three prices from valid price lists."""
+    b = base().supplier(1, "Sunrise Garments Pvt Ltd", lead=7, charge="0") \
+        .supplier(2, "Royal Textiles", lead=3, charge="100").supplier(3, "Fashion Wholesale Hub", lead=10, charge="150")
+    for sid, price in ((1, "1420"), (2, "1450"), (3, "1480")):
+        b.price(sid, price, T0 - timedelta(days=1), variant=1)
+    return compare(b.build(), 1, T, CFG, lambda lead: D(1) if lead >= 7 else D(0), required)
+
+
+def test_bomber_jacket_example_compares_every_supplier_on_the_same_quantity():
+    res = _bomber()
+    got = [(row(res, s)["quantity"], row(res, s)["order_charge"], row(res, s)["total_cost"]) for s in (1, 2, 3)]
+    assert got == [(D(1), D(0), D("1420.00")), (D(1), D(100), D("1550.00")), (D(1), D(150), D("1630.00"))]
+    assert row(res, 2)["lead_time_need"] == D(0)  # kept as evidence, no longer used as Royal's order quantity
+    assert res["recommended"] == 1 and res["lowest_feasible_quotation"] == 1
+    assert res["recommendation_basis"] == "lowest total-cost current quotation (price list) that can meet the required date"
+
+
+def test_supplier_that_cannot_meet_the_date_loses_to_a_dearer_one_that_can():
+    res = _bomber(required=T0 + timedelta(days=5))  # only Royal (3 days) arrives in time
+    assert [row(res, s)["feasibility"] for s in (1, 2, 3)] == ["can't meet date", "can meet date", "can't meet date"]
+    assert res["recommended"] == 2 and row(res, 2)["total_cost"] == D("1550.00")
+    assert res["lowest_price"] == 1  # still reported: cheapest unit price, but too late
+
+
+def test_pack_sizes_round_the_common_quantity_and_total_cost_decides():
+    """Need 4. Alpha ₹10, pack 6 → 6 units = ₹60; Beta ₹12, pack 1 → 4 units = ₹48: Beta is cheaper overall."""
+    b = base().supplier(1, "Alpha", charge="0").supplier(2, "Beta", charge="0")
+    b.price(1, "10", T0 - timedelta(days=5), variant=1, pack="6").price(2, "12", T0 - timedelta(days=5), variant=1)
+    res = run(b, qty=4)
+    assert [(row(res, s)["quantity"], row(res, s)["total_cost"]) for s in (1, 2)] == [(D(6), D("60.00")), (D(4), D("48.00"))]
+    assert res["recommended"] == 2 and res["lowest_price"] == 1
+
+
+def test_moq_is_shown_for_the_manager_and_ranked_on_the_adjusted_cost_without_changing_the_quantity():
+    """Need 4. Alpha ₹10 with MOQ 10 → quantity stays 4 (₹40), adjusted 10 = ₹100 for ranking; Beta ₹12 → ₹48."""
+    b = base().supplier(1, "Alpha", charge="0").supplier(2, "Beta", charge="0")
+    b.price(1, "10", T0 - timedelta(days=5), variant=1, moq="10").price(2, "12", T0 - timedelta(days=5), variant=1)
+    res = run(b, qty=4)
+    a = row(res, 1)
+    assert (a["quantity"], a["total_cost"]) == (D(4), D("40.00"))  # not raised to the MOQ without a decision
+    assert a["moq"] == {"min_order_qty": D(10), "adjusted_qty": D(10), "extra_units": D(6), "extra_cost": D("60.00"),
+                        "decision": "needs manager decision", "adjusted_total_cost": D("100.00")}
+    assert res["recommended"] == 2
+
+
+def test_equal_moq_and_pack_give_identical_quantities_and_order_charges_add_to_the_total():
+    b = base().supplier(1, "Alpha", lead=3, charge="25").supplier(2, "Beta", lead=12, charge="5")
+    b.price(1, "20", T0 - timedelta(days=5), variant=1, moq="2", pack="2")
+    b.price(2, "20", T0 - timedelta(days=5), variant=1, moq="2", pack="2")
+    res = compare(b.build(), 1, T, CFG, lambda lead: D(lead) / 2, None)  # needs 1.5 and 6
+    assert [(row(res, s)["quantity"], row(res, s)["goods_cost"], row(res, s)["total_cost"]) for s in (1, 2)] == \
+        [(D(6), D("120.00"), D("145.00")), (D(6), D("120.00"), D("125.00"))]
+    assert res["recommended"] == 2
+
+
+def test_history_only_price_is_reference_even_when_cheaper_in_total():
+    b = base().supplier(1, "Alpha", charge="0").supplier(2, "Beta", charge="0").purchase(2, 1, T0 - timedelta(days=10), "5")
+    b.price(1, "30", T0 - timedelta(days=5), variant=1)
+    res = run(b, qty=2)
+    assert row(res, 2)["used"]["source"] == "purchase_history" and row(res, 2)["total_cost"] == D("10.00")
+    assert res["recommended"] == 1 and res["lowest_price"] == 2  # only a current quotation can be recommended
+
+
+def test_missing_or_expired_quotation_is_explained_not_costed():
+    b = base().supplier(1, "Alpha", charge="0")
+    b.price(1, "30", T0 - timedelta(days=90), variant=1, valid_until=T0 - timedelta(days=30))
+    res = run(b, qty=3)
+    r = row(res, 1)
+    assert not r["eligible"] and "quantity" not in r and "total_cost" not in r
+    assert r["exclusion_reasons"][0].startswith("variant price list expired")
+    assert res["recommended"] is None and res["no_supplier_reason"].startswith("No supplier can be recommended: Alpha")
+
+
+def test_no_need_gives_zero_for_everyone_and_ranks_on_unit_price():
+    b = base().supplier(1, "Alpha", charge="100").supplier(2, "Beta", charge="0")
+    b.price(1, "10", T0 - timedelta(days=5), variant=1).price(2, "12", T0 - timedelta(days=5), variant=1)
+    res = run(b, qty=0)
+    assert {row(res, 1)["quantity"], row(res, 2)["quantity"]} == {D(0)}
+    assert res["recommended"] == 1 and res["ranking_basis"] == "unit price"

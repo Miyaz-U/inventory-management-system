@@ -98,11 +98,19 @@ def is_quotation(r: dict) -> bool:
     return bool(r.get("used")) and r["used"]["source"].startswith("price_list")
 
 
-def rank_key(r: dict) -> tuple:
-    """Price order of eligible suppliers: price → lead time (recorded before assumed) → on-time rate (enough
-    orders) → more recent price → name."""
+def comparison_cost(r: dict) -> Decimal:
+    """Total cost used to rank a supplier: unit price × the quantity that would be ordered (MOQ-adjusted when the
+    supplier's minimum is higher; the manager still decides on that) + order charge."""
+    qty = r["moq"]["adjusted_qty"] if r["moq"] else r["quantity"]
+    return (qty * r["used"]["unit_price"]).quantize(Decimal("0.01")) + r["order_charge"]
+
+
+def rank_key(r: dict, by_total: bool = False) -> tuple:
+    """Order of eligible suppliers: total cost when comparable (else unit price) → lead time (recorded before
+    assumed) → on-time rate (enough orders) → more recent price → name."""
     ot = r["on_time"]
-    return (r["used"]["unit_price"], r["lead_time_days"], r["lead_time_source"] == "default",
+    return (comparison_cost(r) if by_total else r["used"]["unit_price"], r["lead_time_days"],
+            r["lead_time_source"] == "default",
             (0, -ot["rate"]) if ot["used"] else (1, Decimal(0)),
             -r["used"]["date"].toordinal(), r["supplier_name"].lower())
 
@@ -128,10 +136,17 @@ def compare(hist: History, variant_id: int, t: datetime, cfg: ReplenishmentConfi
                         "rate": (Decimal(on_time) / n).quantize(Decimal("0.001")) if n else None,
                         "used": n >= cfg.min_on_time_orders,
                         "note": None if n >= cfg.min_on_time_orders else f"insufficient evidence (n={n})"}
+        r["lead_time_need"] = qty_for_lead_time(r["lead_time_days"])  # evidence: need for this lead time alone
+    # One common required quantity for every supplier: the largest need over the eligible suppliers' lead times, so
+    # the stock is covered whichever supplier is chosen and the quantities (and costs) are comparable.
+    common = max((r["lead_time_need"] for r in eligible), default=None)
+    basis = next((r["lead_time_days"] for r in eligible if r["lead_time_need"] == common), None)
+    for r in eligible:
+        sup = hist.suppliers[r["supplier_id"]]
         price = r["used"]["unit_price"]
         pack = r["used"]["pack_size"]
         moq = r["used"]["min_order_qty"]
-        need = qty_for_lead_time(r["lead_time_days"])
+        need = common
         qty = round_up(need, pack)
         r["required_qty"] = need
         r["quantity"] = qty
@@ -150,8 +165,12 @@ def compare(hist: History, variant_id: int, t: datetime, cfg: ReplenishmentConfi
     comparable = bool(eligible) and not missing_charge
     for r in eligible:
         r["total_cost"] = (r["goods_cost"] + r["order_charge"]) if comparable else None
+        if r["moq"]:
+            r["moq"]["adjusted_total_cost"] = comparison_cost(r) if comparable else None
 
-    ranked = sorted(eligible, key=rank_key)
+    by_total = comparable and common is not None and common > 0
+    ranked = sorted(eligible, key=lambda r: rank_key(r, by_total))
+    cheapest = min(eligible, key=rank_key, default=None)
     feasible = [r for r in ranked if r["feasibility"] == "can meet date"]
     # Only a current quotation (valid price list) can back a recommendation. A purchase-history price is reference
     # evidence: with no quotation the supplier stays unassigned and the manager confirms a supplier and price.
@@ -160,10 +179,11 @@ def compare(hist: History, variant_id: int, t: datetime, cfg: ReplenishmentConfi
     recommended = quoted_feasible[0] if quoted_feasible else (quoted[0] if quoted else None)
     tie_notes = []
     if recommended:
-        same = [r for r in (quoted_feasible or quoted)
-                if r["used"]["unit_price"] == recommended["used"]["unit_price"]]
+        top = rank_key(recommended, by_total)[0]
+        same = [r for r in (quoted_feasible or quoted) if rank_key(r, by_total)[0] == top]
         if len(same) > 1:
-            tie_notes.append(f"{len(same)} suppliers share the lowest price; tie broken by lead time → on-time rate "
+            tie_notes.append(f"{len(same)} suppliers share the lowest {'total cost' if by_total else 'price'}; tie "
+                             "broken by lead time → on-time rate "
                              "(≥ {0} orders) → more recent price → name".format(cfg.min_on_time_orders))
     if recommended:
         reason = None
@@ -178,14 +198,21 @@ def compare(hist: History, variant_id: int, t: datetime, cfg: ReplenishmentConfi
         reason = "No supplier can be recommended: no price information for this item"
     return {
         "suppliers": rows,
-        "lowest_price": ranked[0]["supplier_id"] if ranked else None,
+        "lowest_price": cheapest["supplier_id"] if cheapest else None,
+        "common_required_qty": common,
+        "common_qty_lead_time_days": basis,
+        "ranking_basis": None if not eligible else (
+            "total cost (unit price × quantity + order charge; MOQ-adjusted where the supplier's minimum is higher)"
+            if by_total else "unit price" + ("" if comparable else " (total cost not comparable)")),
         "lowest_feasible": feasible[0]["supplier_id"] if feasible else None,
         "lowest_current_quotation": quoted[0]["supplier_id"] if quoted else None,
         "lowest_feasible_quotation": quoted_feasible[0]["supplier_id"] if quoted_feasible else None,
         "recommended": recommended["supplier_id"] if recommended else None,
         "recommendation_basis": None if not recommended else (
-            "lowest current quotation (price list) that can meet the required date" if quoted_feasible
-            else "lowest current quotation (price list); none can meet the required date"),
+            f"lowest {'total-cost ' if by_total else ''}current quotation (price list) that can meet the required "
+            "date" if quoted_feasible
+            else f"lowest {'total-cost ' if by_total else ''}current quotation (price list); none can meet the "
+            "required date"),
         "price_confirmation_required": recommended is None and bool(eligible),
         "arrives_late": bool(recommended) and not quoted_feasible,
         "required_date": required_date,

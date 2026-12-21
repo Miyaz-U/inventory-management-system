@@ -542,6 +542,12 @@ export function SupplierComparison({ s }) {
         Only a current price-list quotation can be recommended; historical purchase prices are reference only. Needed by {day(s.required_date)}. {s.total_cost_note}
         {s.historical_label ? ` · ${s.historical_label}` : ''}
       </p>
+      {s.common_required_qty !== null && s.common_required_qty !== undefined && (
+        <p className="mb-3 text-xs text-slate-600" data-testid="common-quantity">
+          Every supplier is compared on the same required quantity, {qty(s.common_required_qty)} (the largest need over the suppliers&apos; lead times, from the {s.common_qty_lead_time_days}-day lead time), rounded to each supplier&apos;s pack size.
+          {s.ranking_basis ? ` Ranked by ${s.ranking_basis}.` : ''}
+        </p>
+      )}
       {s.no_supplier_reason && <Alert>{s.no_supplier_reason}</Alert>}
       {s.price_confirmation_required && (
         <p className="mb-2 text-xs font-medium text-amber-700">Price confirmation required: choose a supplier and confirm the unit price when approving.</p>
@@ -584,9 +590,15 @@ export function SupplierComparison({ s }) {
                 {day(r.arrival_date)}
                 <div className={r.feasibility === 'can meet date' ? 'text-emerald-700' : 'text-amber-700'}>{r.feasibility}</div>
               </Td>
-              <Td right>{qty(r.quantity)}</Td>
+              <Td right>
+                {qty(r.quantity)}
+                {r.lead_time_need !== undefined && r.lead_time_need !== r.required_qty && (
+                  <div className="text-xs text-slate-500">need for this lead time alone: {qty(r.lead_time_need)}</div>
+                )}
+              </Td>
               <Td className="text-xs">
                 {r.moq ? `Min ${qty(r.moq.min_order_qty)}: +${qty(r.moq.extra_units)} units, +${formatINR(r.moq.extra_cost)}` : moqLabel(r)}
+                {r.moq?.adjusted_total_cost && <div className="text-slate-500">at the minimum: total {formatINR(r.moq.adjusted_total_cost)} (manager decides)</div>}
               </Td>
               <Td right>{r.goods_cost ? formatINR(r.goods_cost) : '—'}</Td>
               <Td right>

@@ -175,7 +175,10 @@ export function PurchaseDetail() {
             </tr>
           ))}
         </Table>
-        <p className="mt-4 border-t border-slate-100 pt-4 text-right font-semibold">Total {formatINR(p.total)}</p>
+        <p className="mt-4 border-t border-slate-100 pt-4 text-right font-semibold">
+          {toNumber(p.order_charge) > 0 && <span className="mr-4 font-normal text-slate-500" data-testid="purchase-order-charge">incl. order charge {formatINR(p.order_charge)}</span>}
+          Total {formatINR(p.total)}
+        </p>
         {p.notes && <p className="mt-2 text-sm text-slate-500">Notes: {p.notes}</p>}
       </Card>
     </>

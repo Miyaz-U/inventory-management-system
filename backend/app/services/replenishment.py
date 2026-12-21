@@ -35,7 +35,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.errors import Conflict, DomainError, NotFound
-from app.models import ReplenishmentPlan, ReplenishmentRecommendation, Store, User, utcnow
+from app.models import ReplenishmentPlan, ReplenishmentRecommendation, Store, Supplier, User, utcnow
 from app.schemas.replenishment import POIn, POItemIn, ReplenishmentConfig
 from app.services import audit, stores
 from app.services import purchase_orders as po_svc
@@ -549,7 +549,10 @@ def analyse_variant(ctx: Context, vid: int, historical: bool = False) -> dict:
     cmp = compare(ctx.hist, vid, ctx.t, cfg, qty_for, required, historical)
     rec = next((s for s in cmp["suppliers"] if s["supplier_id"] == cmp["recommended"]), None)
     lead = rec["lead_time_days"] if rec else cfg.default_lead_time_days
-    need = qty_for(lead)
+    # The required quantity is the comparison's common quantity (largest need over the eligible suppliers' lead
+    # times); with no eligible supplier it is the need for the configured default lead time.
+    basis = cmp["common_qty_lead_time_days"] if cmp["common_required_qty"] is not None else lead
+    need = qty_for(basis)
     qty = rec["quantity"] if rec else round_up(need, ONE)
     order_by_dates = [d - timedelta(days=lead) for d in [so["stock_out_date"], *prep_dates] if d is not None]
     order_by = min(order_by_dates, default=None)
@@ -576,7 +579,8 @@ def analyse_variant(ctx: Context, vid: int, historical: bool = False) -> dict:
             {"order_id": oid, "expected_date": e, "quantity": qy} for e, qy, oid in inc],
             "stock_position": on_hand + incoming, "r": fc.r, "t": fc.t, "si_current_month": fc.si[ctx.d0.month],
             "today_sold": fc.today_sold, "today_demand_remaining": fc.demand(ctx.d0, ctx.d0),
-            "required_qty": need, "recommended_qty": qty, **windows.get(lead, {})},
+            "required_qty": need, "recommended_qty": qty, "required_qty_lead_time_days": basis,
+            **windows.get(basis, {})},
         "rate": fc.evidence["rate"], "trend": fc.evidence["trend"], "seasonal": fc.evidence["seasonal"]["evidence"],
         "seasonal_factors": fc.evidence["seasonal"]["si"], "festivals": fc.evidence["festivals"],
         "notes": fc.evidence["notes"], "stock_out": so, "required_arrival": required, "order_by": order_by,
@@ -748,6 +752,8 @@ def approve(db: Session, rec_id: int, user: User, supplier_id: int | None, accep
         raise DomainError("Confirm the unit price before approving (the comparison price is reference only)",
                           "price_confirmation_required")
     qty = Decimal(row["quantity"])
+    if qty <= 0:
+        raise DomainError("The calculated quantity for this supplier is zero: nothing to order", "zero_quantity")
     decision = None
     if row.get("moq"):
         if accept_moq is None:
@@ -809,7 +815,8 @@ def create_draft_orders(db: Session, plan_id: int, user: User) -> list[int]:
     created = []
     receiving = stores.resolve_location(db, user, plan.store, None, "receive") if by_supplier else None
     for sid, rs in sorted(by_supplier.items()):
-        body = POIn(supplier_id=sid, notes=f"From replenishment plan #{plan_id}", items=[
+        charge = db.get(Supplier, sid).order_charge  # the supplier's recorded per-order charge (none → 0)
+        body = POIn(supplier_id=sid, notes=f"From replenishment plan #{plan_id}", order_charge=charge or ZERO, items=[
             POItemIn(variant_id=r.variant_id, quantity=r.recommended_qty,
                      unit_cost=Decimal(r.data["approved"]["unit_price"])) for r in rs])
         po = po_svc.create(db, body, user, receiving)

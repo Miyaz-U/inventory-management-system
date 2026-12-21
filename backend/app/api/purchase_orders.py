@@ -24,8 +24,8 @@ from app.services import stores
 router = APIRouter(prefix="/purchase-orders", tags=["purchase orders"])
 
 _FIELDS = ("id", "number", "supplier_id", "status", "expected_date", "expected_date_source", "notes", "total",
-           "created_by", "created_at", "submitted_at", "approved_at", "approved_by", "rejected_at", "cancelled_at",
-           "closed_at", "closed_by", "status_reason", "version")
+           "order_charge", "created_by", "created_at", "submitted_at", "approved_at", "approved_by", "rejected_at",
+           "cancelled_at", "closed_at", "closed_by", "status_reason", "version")
 
 
 def _receipt(r: PurchaseOrderReceipt) -> dict:

@@ -280,10 +280,14 @@ class InventoryBalance(Base):
 
 class Purchase(TimestampMixin, Base):
     __tablename__ = "purchases"
+    __table_args__ = (CheckConstraint("order_charge >= 0", name="order_charge"),)
     number: Mapped[str] = mapped_column(String(20), unique=True)
     supplier_id: Mapped[int] = mapped_column(ForeignKey("suppliers.id"), index=True)
     supplier_invoice_no: Mapped[str] = mapped_column(String(50), default="")
     purchase_date: Mapped[date] = mapped_column(Date)
+    # Supplier's per-order charge (delivery/handling) on this delivery; total = goods + order_charge. It is not
+    # added to the stock's average cost.
+    order_charge: Mapped[Decimal] = mapped_column(Money, default=Decimal("0"), server_default="0")
     total: Mapped[Decimal] = mapped_column(Money)
     notes: Mapped[str] = mapped_column(String(300), default="")
     user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
@@ -513,6 +517,7 @@ class PurchaseOrder(TimestampMixin, Base):
         CheckConstraint(_in("status", PO_STATUSES), name="status"),
         CheckConstraint(f"expected_date_source IS NULL OR {_in('expected_date_source', LEAD_TIME_SOURCES)}",
                         name="expected_date_source"),
+        CheckConstraint("order_charge >= 0", name="order_charge"),
     )
     number: Mapped[str] = mapped_column(String(20), unique=True)
     supplier_id: Mapped[int] = mapped_column(ForeignKey("suppliers.id"), index=True)
@@ -521,6 +526,8 @@ class PurchaseOrder(TimestampMixin, Base):
     expected_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     expected_date_source: Mapped[str | None] = mapped_column(String(10), nullable=True)
     notes: Mapped[str] = mapped_column(String(300), default="")
+    # One charge per order (delivery/handling), billed with the first delivery; total = goods + order_charge.
+    order_charge: Mapped[Decimal] = mapped_column(Money, default=Decimal("0"), server_default="0")
     total: Mapped[Decimal] = mapped_column(Money, default=Decimal("0"))
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

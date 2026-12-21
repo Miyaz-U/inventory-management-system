@@ -218,6 +218,7 @@ class POIn(In):
     location_id: int | None = None
     expected_date: date | None = None
     notes: str = Field("", max_length=300)
+    order_charge: Decimal = Field(Decimal("0"), ge=0, le=10_000_000, decimal_places=2)  # billed with 1st delivery
     items: list[POItemIn] = Field(min_length=1, max_length=500)
 
 
@@ -289,6 +290,7 @@ class POOut(ORM):
     expected_date: date | None
     expected_date_source: str | None
     notes: str
+    order_charge: Decimal = Decimal("0")
     total: Decimal
     created_by: int
     created_at: datetime

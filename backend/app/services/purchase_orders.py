@@ -65,7 +65,8 @@ def _set_items(db: Session, po: PurchaseOrder, body: POIn) -> None:
     for i in body.items:
         po.items.append(PurchaseOrderItem(variant_id=i.variant_id, quantity=i.quantity, unit_cost=i.unit_cost))
         total += i.quantity * i.unit_cost
-    po.total = money(total)
+    po.order_charge = money(body.order_charge)
+    po.total = money(total) + po.order_charge
 
 
 def _touch(po: PurchaseOrder, status: str | None = None) -> None:
@@ -89,7 +90,8 @@ def create(db: Session, body: POIn, user: User, location: StockLocation) -> Purc
     _set_items(db, po, body)
     db.flush()
     audit.log(db, user.id, "create", "purchase_order", po.id, number=po.number, supplier_id=po.supplier_id,
-              total=po.total, items=len(body.items), created_by=user.id, location=location.code)
+              total=po.total, order_charge=po.order_charge, items=len(body.items), created_by=user.id,
+              location=location.code)
     return po
 
 
@@ -106,7 +108,7 @@ def update_draft(db: Session, po: PurchaseOrder, body: POIn, user: User,
     _set_items(db, po, body)
     _touch(po)
     audit.log(db, user.id, "update", "purchase_order", po.id, number=po.number, total=po.total,
-              items=len(body.items))
+              order_charge=po.order_charge, items=len(body.items))
     return po
 
 
@@ -240,9 +242,13 @@ def receive(db: Session, po: PurchaseOrder, body: ReceiveIn, user: User) -> tupl
                                    user_id=user.id)
     db.add(receipt)
     db.flush()
+    # The order charge is billed once, with the first delivery; later deliveries carry none.
+    first = not db.scalar(select(PurchaseOrderReceipt.id).where(
+        PurchaseOrderReceipt.purchase_order_id == po.id, PurchaseOrderReceipt.id != receipt.id).limit(1))
     purchase = create_purchase(db, PurchaseIn(
         supplier_id=po.supplier_id, supplier_invoice_no=body.supplier_invoice_no, purchase_date=body.received_date,
         notes=body.notes or f"{po.number} delivery {body.delivery_reference}",
+        order_charge=po.order_charge if first else Decimal("0"),
         items=[PurchaseItemIn(variant_id=ln.variant_id, quantity=ln.quantity, unit_cost=items[ln.variant_id].unit_cost)
                for ln in body.lines]), user, po.location, purchase_order_id=po.id)
     receipt.purchase_id = purchase.id
