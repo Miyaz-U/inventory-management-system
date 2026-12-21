@@ -592,13 +592,18 @@ export function SupplierComparison({ s }) {
               </Td>
               <Td right>
                 {qty(r.quantity)}
+                {r.moq && (
+                  <div className="text-xs text-amber-700" data-testid={`moq-extra-${r.supplier_id}`}>
+                    {qty(r.base_quantity ?? r.moq.adjusted_qty - r.moq.extra_units)} needed + {qty(r.moq.extra_units)} extra (minimum order)
+                  </div>
+                )}
                 {r.lead_time_need !== undefined && r.lead_time_need !== r.required_qty && (
                   <div className="text-xs text-slate-500">need for this lead time alone: {qty(r.lead_time_need)}</div>
                 )}
               </Td>
               <Td className="text-xs">
                 {r.moq ? `Min ${qty(r.moq.min_order_qty)}: +${qty(r.moq.extra_units)} units, +${formatINR(r.moq.extra_cost)}` : moqLabel(r)}
-                {r.moq?.adjusted_total_cost && <div className="text-slate-500">at the minimum: total {formatINR(r.moq.adjusted_total_cost)} (manager decides)</div>}
+                {r.moq && <div className="font-medium text-amber-700">Quantity and cost are at the minimum: the manager decides when approving</div>}
               </Td>
               <Td right>{r.goods_cost ? formatINR(r.goods_cost) : '—'}</Td>
               <Td right>
@@ -662,7 +667,7 @@ function RecActions({ rec, onChanged, onError }) {
     ...(startSupplier ? [] : [{ value: '', label: 'Choose a supplier…' }]),
     ...rows.map((r) => ({
       value: String(r.supplier_id),
-      label: `${r.supplier_name} — ${formatINR(r.used.unit_price)} ${isQuotation(r) ? 'current quotation' : 'historical, not a quotation'} · ${qty(r.quantity)} units · ${r.feasibility}`,
+      label: `${r.supplier_name} — ${formatINR(r.used.unit_price)} ${isQuotation(r) ? 'current quotation' : 'historical, not a quotation'} · ${qty(r.base_quantity ?? r.quantity)} units${r.moq ? ` (minimum order ${qty(r.moq.adjusted_qty)})` : ''} · ${r.feasibility}`,
     })),
   ]
 

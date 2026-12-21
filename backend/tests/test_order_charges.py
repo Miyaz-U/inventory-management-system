@@ -123,9 +123,32 @@ def test_approval_refuses_a_zero_quantity(client, db, manager_h):
     saved = db.get(ReplenishmentRecommendation, rec["id"])
     for s in saved.data["suppliers"]["suppliers"]:
         if s["supplier_id"] == row["supplier_id"]:
-            s["quantity"] = "0"  # a supplier row with nothing to order (e.g. a plan saved before this fix)
+            s["quantity"] = s["base_quantity"] = "0"  # a supplier row with nothing to order
     flag_modified(saved, "data")
     db.commit()
     r = client.post(f"{API}/replenishment/recommendations/{rec['id']}/approve", headers=manager_h,
                     json={"supplier_id": row["supplier_id"], "unit_price": "100"})
     assert r.status_code == 400 and r.json()["detail"]["code"] == "zero_quantity"
+
+
+def test_draft_order_uses_the_moq_quantity_only_after_the_manager_accepts_it(client, db, manager_h):
+    seed_demo(db)
+    vid = _plan(client, manager_h)["recommendations"][0]["variant_id"]
+    q = _supplier(client, manager_h, "Min Co", lead_time_days=2, order_charge="150")
+    _price(client, manager_h, q, vid, 1480, moq=500)
+    rec = next(r for r in _plan(client, manager_h)["recommendations"] if r["variant_id"] == vid)
+    row = next(s for s in rec["data"]["suppliers"]["suppliers"] if s["supplier_id"] == q)
+    base = D(rec["recommended_qty"])
+    assert D(row["base_quantity"]) == base < 500 and D(row["quantity"]) == 500  # the plan line is not raised
+    assert D(row["goods_cost"]) == 500 * 1480 and D(row["moq"]["extra_units"]) == 500 - base
+    url = f"{API}/replenishment/recommendations/{rec['id']}/approve"
+    body = {"supplier_id": q, "unit_price": "1480"}
+    assert client.post(url, headers=manager_h, json=body).json()["detail"]["code"] == "moq_decision_required"
+    assert client.post(url, headers=manager_h, json=body | {"accept_moq": False}).json()["status"] == "open"
+    r = client.post(f"{API}/replenishment/plans/{rec['plan_id']}/draft-orders", headers=manager_h)
+    assert r.status_code == 201 and r.json()["purchase_order_ids"] == []  # nothing ordered without a decision
+    assert client.post(url, headers=manager_h, json=body | {"accept_moq": True}).json()["status"] == "approved"
+    assert client.post(f"{API}/replenishment/plans/{rec['plan_id']}/draft-orders", headers=manager_h).status_code == 201
+    item = db.scalars(select(PurchaseOrderItem).where(PurchaseOrderItem.recommendation_id == rec["id"])).one()
+    po = db.get(PurchaseOrder, item.purchase_order_id)
+    assert (item.quantity, item.unit_cost, po.order_charge, po.total) == (D(500), D(1480), D(150), D(500 * 1480 + 150))

@@ -129,7 +129,8 @@ def test_moq_shows_adjusted_quantity_and_extra_cost():
     """Need 30, MOQ 50, pack 12: order 36 → adjusted to 60 (MOQ rounded up to the pack): 24 extra × ₹40 = ₹960."""
     b = base().supplier(1, "Alpha").price(1, "40", T0 - timedelta(days=5), variant=1, moq="50", pack="12")
     r = row(run(b, qty=30), 1)
-    assert r["eligible"] and r["quantity"] == D(36)
+    # Quantity, goods and (when comparable) total are at the minimum; the pre-minimum quantity is kept alongside.
+    assert r["eligible"] and (r["base_quantity"], r["quantity"], r["goods_cost"]) == (D(36), D(60), D("2400.00"))
     assert r["moq"] == {"min_order_qty": D(50), "adjusted_qty": D(60), "extra_units": D(24), "extra_cost": D("960.00"),
                         "decision": "needs manager decision", "adjusted_total_cost": None}  # order charge unknown
     assert row(run(b, qty=55), 1)["moq"] is None
@@ -234,13 +235,13 @@ def test_pack_sizes_round_the_common_quantity_and_total_cost_decides():
     assert res["recommended"] == 2 and res["lowest_price"] == 1
 
 
-def test_moq_is_shown_for_the_manager_and_ranked_on_the_adjusted_cost_without_changing_the_quantity():
-    """Need 4. Alpha ₹10 with MOQ 10 → quantity stays 4 (₹40), adjusted 10 = ₹100 for ranking; Beta ₹12 → ₹48."""
+def test_moq_adjusted_quantity_is_costed_and_ranked_but_the_plan_quantity_is_unchanged():
+    """Need 4. Alpha ₹10 with MOQ 10 → supplies 10 = ₹100 (4 needed + 6 extra); Beta ₹12 → 4 = ₹48: Beta wins."""
     b = base().supplier(1, "Alpha", charge="0").supplier(2, "Beta", charge="0")
     b.price(1, "10", T0 - timedelta(days=5), variant=1, moq="10").price(2, "12", T0 - timedelta(days=5), variant=1)
     res = run(b, qty=4)
     a = row(res, 1)
-    assert (a["quantity"], a["total_cost"]) == (D(4), D("40.00"))  # not raised to the MOQ without a decision
+    assert (a["base_quantity"], a["quantity"], a["goods_cost"], a["total_cost"]) == (D(4), D(10), D("100.00"), D("100.00"))
     assert a["moq"] == {"min_order_qty": D(10), "adjusted_qty": D(10), "extra_units": D(6), "extra_cost": D("60.00"),
                         "decision": "needs manager decision", "adjusted_total_cost": D("100.00")}
     assert res["recommended"] == 2
@@ -280,3 +281,46 @@ def test_no_need_gives_zero_for_everyone_and_ranks_on_unit_price():
     res = run(b, qty=0)
     assert {row(res, 1)["quantity"], row(res, 2)["quantity"]} == {D(0)}
     assert res["recommended"] == 1 and res["ranking_basis"] == "unit price"
+
+
+# ---------- MOQ above, equal to and without a recorded minimum (MOQ display fix) ----------
+
+
+def _fwh(moq):
+    """JKT100-BLA-XL at Fashion Wholesale Hub: need 1, ₹1,480, order charge ₹150."""
+    b = base().supplier(3, "Fashion Wholesale Hub", lead=10, charge="150")
+    b.price(3, "1480", T0 - timedelta(days=1), variant=1, moq=moq)
+    return row(run(b, qty=1), 3)
+
+
+def test_moq_above_the_need_is_used_for_quantity_goods_and_total():
+    r = _fwh("5")
+    assert (r["base_quantity"], r["quantity"], r["goods_cost"], r["order_charge"], r["total_cost"]) == \
+        (D(1), D(5), D("7400.00"), D(150), D("7550.00"))
+    assert r["moq"] == {"min_order_qty": D(5), "adjusted_qty": D(5), "extra_units": D(4), "extra_cost": D("5920.00"),
+                        "decision": "needs manager decision", "adjusted_total_cost": D("7550.00")}
+
+
+def test_moq_equal_to_the_need_changes_nothing():
+    r = _fwh("1")
+    assert (r["base_quantity"], r["quantity"], r["goods_cost"], r["total_cost"], r["moq"]) == \
+        (D(1), D(1), D("1480.00"), D("1630.00"), None)
+    b = base().supplier(3, "FWH", charge="150").price(3, "1480", T0 - timedelta(days=1), variant=1, moq="5")
+    r5 = row(run(b, qty=5), 3)
+    assert (r5["quantity"], r5["goods_cost"], r5["total_cost"], r5["moq"]) == (D(5), D("7400.00"), D("7550.00"), None)
+
+
+def test_no_recorded_minimum_uses_the_need():
+    b = base().supplier(3, "FWH", charge="150").purchase(3, 1, T0 - timedelta(days=5), "1480")  # history: no MOQ
+    r = row(run(b, qty=1), 3)
+    assert (r["quantity"], r["goods_cost"], r["total_cost"], r["moq"]) == (D(1), D("1480.00"), D("1630.00"), None)
+
+
+def test_bomber_jacket_with_the_moq_ranks_on_the_adjusted_total():
+    b = base().supplier(1, "Sunrise Garments Pvt Ltd", lead=7, charge="0") \
+        .supplier(2, "Royal Textiles", lead=3, charge="100").supplier(3, "Fashion Wholesale Hub", lead=10, charge="150")
+    b.price(1, "1420", T0 - timedelta(days=1), variant=1).price(2, "1450", T0 - timedelta(days=1), variant=1)
+    b.price(3, "1480", T0 - timedelta(days=1), variant=1, moq="5")
+    res = compare(b.build(), 1, T, CFG, lambda lead: D(1) if lead >= 7 else D(0), None)
+    assert [row(res, s)["total_cost"] for s in (1, 2, 3)] == [D("1420.00"), D("1550.00"), D("7550.00")]
+    assert res["recommended"] == 1

@@ -99,10 +99,9 @@ def is_quotation(r: dict) -> bool:
 
 
 def comparison_cost(r: dict) -> Decimal:
-    """Total cost used to rank a supplier: unit price × the quantity that would be ordered (MOQ-adjusted when the
-    supplier's minimum is higher; the manager still decides on that) + order charge."""
-    qty = r["moq"]["adjusted_qty"] if r["moq"] else r["quantity"]
-    return (qty * r["used"]["unit_price"]).quantize(Decimal("0.01")) + r["order_charge"]
+    """Total cost used to rank a supplier: goods (unit price × the quantity this supplier would supply, MOQ-adjusted
+    when its minimum is higher) + order charge."""
+    return r["goods_cost"] + r["order_charge"]
 
 
 def rank_key(r: dict, by_total: bool = False) -> tuple:
@@ -149,13 +148,15 @@ def compare(hist: History, variant_id: int, t: datetime, cfg: ReplenishmentConfi
         need = common
         qty = round_up(need, pack)
         r["required_qty"] = need
-        r["quantity"] = qty
+        r["base_quantity"] = qty  # the common quantity rounded to this supplier's pack size, before its minimum
         r["moq"] = None
         if qty > 0 and moq > qty:
             adjusted = round_up(moq, pack)
             r["moq"] = {"min_order_qty": moq, "adjusted_qty": adjusted, "extra_units": adjusted - qty,
                         "extra_cost": ((adjusted - qty) * price).quantize(Decimal("0.01")),
                         "decision": "needs manager decision"}
+            qty = adjusted  # what this supplier would actually supply; ordering it still needs the manager's decision
+        r["quantity"] = qty
         r["order_charge"] = sup.order_charge
         r["goods_cost"] = (qty * price).quantize(Decimal("0.01"))
         if historical:
@@ -166,7 +167,7 @@ def compare(hist: History, variant_id: int, t: datetime, cfg: ReplenishmentConfi
     for r in eligible:
         r["total_cost"] = (r["goods_cost"] + r["order_charge"]) if comparable else None
         if r["moq"]:
-            r["moq"]["adjusted_total_cost"] = comparison_cost(r) if comparable else None
+            r["moq"]["adjusted_total_cost"] = r["total_cost"]
 
     by_total = comparable and common is not None and common > 0
     ranked = sorted(eligible, key=lambda r: rank_key(r, by_total))
