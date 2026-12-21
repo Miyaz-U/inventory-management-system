@@ -67,10 +67,16 @@ export async function api(path, { method = 'GET', body, signal, cache } = {}) {
     throw new ApiError(0, 'Cannot reach the server. Check your connection.')
   }
   if (res.status === 204) return null
-  const data = await res.json().catch(() => null)
+  const NOT_JSON = Symbol('not-json')
+  const data = await res.json().catch(() => NOT_JSON)
+  if (res.ok && data === NOT_JSON) {
+    // e.g. the single-server SPA page returned for an unknown path: never treat it as an empty result
+    throw new ApiError(res.status, 'Unexpected response from the server.')
+  }
   if (!res.ok) {
+    const body = data === NOT_JSON ? null : data
     if (res.status === 401 && token) window.dispatchEvent(new Event('auth:expired'))
-    throw new ApiError(res.status, messageFrom(res.status, data), data?.detail)
+    throw new ApiError(res.status, messageFrom(res.status, body), body?.detail)
   }
   return data
 }

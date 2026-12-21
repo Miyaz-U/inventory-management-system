@@ -1,8 +1,9 @@
+import re
 from decimal import Decimal
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.api.pagination import PageParams, paginate
@@ -156,14 +157,31 @@ _variant_load = (joinedload(ProductVariant.product).joinedload(Product.brand),
                  joinedload(ProductVariant.product).joinedload(Product.category))
 
 
+def search_terms(q: str) -> list[str]:
+    """Words of a search: "Cotton Kurti XL/Maroon" -> ["Cotton", "Kurti", "XL", "Maroon"]."""
+    return [t for t in re.split(r"[\s/,·]+", q.strip()) if t] or [q.strip()]
+
+
+def _term(t: str, attributes: set[str]):
+    """One word matches the product name or style code (partly), and either the size or colour exactly when the
+    word is a size or colour in use (so "L" does not match every SKU containing an L), or else the SKU (partly)."""
+    like = f"%{t}%"
+    if t.lower() in attributes:
+        exact = or_(func.lower(ProductVariant.size) == t.lower(), func.lower(ProductVariant.color) == t.lower())
+    else:
+        exact = ProductVariant.sku.ilike(like)
+    return or_(Product.name.ilike(like), Product.style_code.ilike(like), exact)
+
+
 @router.get("/variants/search", response_model=list[VariantSearchOut])
 def search_variants(_: CurrentUser, scope: StoreScope, db: DB, q: Annotated[str, Query(min_length=1, max_length=100)],
                     limit: Annotated[int, Query(ge=1, le=50)] = 20, include_inactive: bool = False):
     """stock_qty is the active store's stock."""
-    like = f"%{q.strip()}%"
+    terms = search_terms(q)
+    attributes = {a.lower() for col in (ProductVariant.size, ProductVariant.color)
+                  for a in db.scalars(select(col).distinct().where(func.lower(col).in_([t.lower() for t in terms])))}
     stmt = (select(ProductVariant).join(Product).options(*_variant_load)
-            .where(or_(ProductVariant.barcode == q.strip(), ProductVariant.sku.ilike(like), Product.name.ilike(like),
-                       Product.style_code.ilike(like)))
+            .where(or_(ProductVariant.barcode == q.strip(), and_(*(_term(t, attributes) for t in terms))))
             .order_by(Product.name, ProductVariant.id).limit(limit))
     if not include_inactive:
         stmt = stmt.where(ProductVariant.is_active.is_(True), Product.is_active.is_(True))

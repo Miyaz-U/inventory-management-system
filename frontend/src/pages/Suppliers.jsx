@@ -194,6 +194,7 @@ function PriceForm({ supplier, initial, onCancel, onSaved }) {
   const [busy, setBusy] = useState(false)
   const set = (k) => (e) => setF({ ...f, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value })
   const pick = (v, sc = scope) => {
+    if (!v) return
     setPicked(v)
     setF((x) => ({ ...x, target: sc === 'product' ? { label: `${v.product_name} (whole product)`, product_id: v.product_id, variant_id: null } : { label: `${v.product_name} ${variantLabel(v)} (${v.sku})`, variant_id: v.id, product_id: null } }))
   }
@@ -205,7 +206,7 @@ function PriceForm({ supplier, initial, onCancel, onSaved }) {
     setBusy(true)
     setErr('')
     const body = {
-      product_id: f.target.product_id ?? null, variant_id: f.target.variant_id ?? null,
+      product_id: f.target?.product_id ?? null, variant_id: f.target?.variant_id ?? null,
       unit_price: String(f.unit_price), min_order_qty: String(f.min_order_qty), pack_size: String(f.pack_size),
       valid_from: f.valid_from, valid_until: f.valid_until || null, note: f.note, is_active: f.is_active,
     }
@@ -220,7 +221,7 @@ function PriceForm({ supplier, initial, onCancel, onSaved }) {
   return (
     <form className="space-y-4" onSubmit={save} noValidate>
       {editing ? (
-        <p className="text-sm"><span className="text-slate-500">Item:</span> <span className="font-medium">{f.target.label}</span><span className="block text-xs text-slate-500">Saving creates a new version; the old one stays in the history.</span></p>
+        <p className="text-sm"><span className="text-slate-500">Item:</span> <span className="font-medium">{f.target?.label ?? '—'}</span><span className="block text-xs text-slate-500">Saving creates a new version; the old one stays in the history.</span></p>
       ) : (
         <>
           <Select label="Price applies to" value={scope} onChange={(e) => { setScope(e.target.value); if (picked) pick(picked, e.target.value) }} options={[{ value: 'variant', label: 'This size and colour (variant)' }, { value: 'product', label: 'Whole product (all variants without their own price)' }]} />

@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from fastapi import APIRouter, FastAPI
+from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -66,6 +66,9 @@ def create_app() -> FastAPI:
 
         @app.get("/{path:path}", include_in_schema=False)
         def spa(path: str):
+            if path == "api" or path.startswith("api/"):
+                # Unknown API paths stay JSON 404s; the app page is only for browser routes.
+                raise HTTPException(404, "Not Found")
             f = dist / path
             return FileResponse(f if path and f.is_file() and dist in f.resolve().parents else dist / "index.html")
 

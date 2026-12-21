@@ -78,12 +78,27 @@ export const Td = ({ right, className = '', children, ...p }) => (
 
 export const variantLabel = (v) => `${v.size} · ${v.color}`
 
-/** Search variants by name / SKU / barcode; Enter with an exact barcode picks it immediately. */
+const norm = (t) => String(t ?? '').toLowerCase().replace(/[·/,]/g, ' ').replace(/\s+/g, ' ').trim()
+const isVariant = (v) => !!v && typeof v === 'object' && v.id != null && typeof v.product_name === 'string'
+
+/** The one result that exactly matches what was typed: barcode, SKU, or "name size colour" (e.g. "Cotton Kurti XL/Maroon"). */
+export function exactMatch(results, typed) {
+  const t = norm(typed)
+  const hits = results.filter((v) => v.barcode === typed.trim() || norm(v.sku) === t || norm(`${v.product_name} ${v.size} ${v.color}`) === t)
+  return hits.length === 1 ? hits[0] : null
+}
+
+/**
+ * Search variants by name / SKU / barcode / size / colour. Enter picks the result only when it is unambiguous:
+ * an exact barcode, SKU or "name size colour" match, or a search with a single result. Otherwise it says why
+ * nothing was chosen. Only real variant records are ever passed to onPick.
+ */
 export function VariantPicker({ onPick, placeholder = 'Scan barcode or search product / SKU', autoFocus }) {
   const [q, setQ] = useState('')
   const [results, setResults] = useState([])
   const [open, setOpen] = useState(false)
   const [error, setError] = useState('')
+  const [hint, setHint] = useState('')
   const debounced = useDebounced(q.trim(), 250)
 
   useEffect(() => {
@@ -91,7 +106,7 @@ export function VariantPicker({ onPick, placeholder = 'Scan barcode or search pr
     const ctrl = new AbortController()
     api(`/variants/search?q=${encodeURIComponent(debounced)}&limit=15`, { signal: ctrl.signal })
       .then((r) => {
-        setResults(r)
+        setResults(Array.isArray(r) ? r.filter(isVariant) : [])
         setOpen(true)
       })
       .catch((e) => e.name !== 'AbortError' && setError(e.message))
@@ -99,24 +114,43 @@ export function VariantPicker({ onPick, placeholder = 'Scan barcode or search pr
   }, [debounced])
 
   const pick = (v) => {
+    if (!isVariant(v)) return
     onPick(v)
     setQ('')
     setResults([])
     setOpen(false)
     setError('')
+    setHint('')
   }
 
   async function onKeyDown(e) {
     if (e.key !== 'Enter') return
     e.preventDefault()
     const code = q.trim()
-    if (!code) return
-    try {
-      pick(await api(`/variants/barcode/${encodeURIComponent(code)}`))
-    } catch {
-      if (results.length === 1) pick(results[0])
-      else setError(`No exact match for "${code}"`)
+    setHint('')
+    if (!code) return setHint('Type a product name, SKU or barcode, then press Enter or choose from the list.')
+    // A barcode or SKU is one word; anything else (spaces, "/") is a name search, never a path segment.
+    if (/^[A-Za-z0-9_.-]+$/.test(code)) {
+      try {
+        const v = await api(`/variants/barcode/${encodeURIComponent(code)}`)
+        if (isVariant(v)) return pick(v)
+      } catch {
+        // not a barcode: fall through to the search
+      }
     }
+    let found
+    try {
+      const r = await api(`/variants/search?q=${encodeURIComponent(code)}&limit=15`)
+      found = Array.isArray(r) ? r.filter(isVariant) : []
+    } catch (err) {
+      return setError(err.message)
+    }
+    setResults(found)
+    const chosen = exactMatch(found, code) ?? (found.length === 1 ? found[0] : null)
+    if (chosen) return pick(chosen)
+    if (found.length === 0) return setError(`No product matches "${code}".`)
+    setOpen(true)
+    setError(`${found.length} products match "${code}". Choose one from the list.`)
   }
 
   return (
@@ -129,6 +163,7 @@ export function VariantPicker({ onPick, placeholder = 'Scan barcode or search pr
         onChange={(e) => {
           setQ(e.target.value)
           setError('')
+          setHint('')
         }}
         onKeyDown={onKeyDown}
         onFocus={() => results.length && setOpen(true)}
@@ -137,6 +172,7 @@ export function VariantPicker({ onPick, placeholder = 'Scan barcode or search pr
         className="block w-full rounded-lg border-0 bg-white py-2 pl-9 pr-3 text-sm ring-1 ring-field focus:ring-2 focus:ring-brand-500 focus:outline-none"
       />
       {error && <p className="mt-1 text-xs text-red-600" role="alert">{error}</p>}
+      {hint && !error && <p className="mt-1 text-xs text-slate-500" role="status">{hint}</p>}
       {open && results.length > 0 && (
         <ul role="listbox" className="absolute z-20 mt-1 max-h-72 w-full overflow-y-auto rounded-lg bg-white py-1 shadow-lg ring-1 ring-slate-200">
           {results.map((v) => (
