@@ -118,5 +118,6 @@ class ConsolidatedOut(ORM):
     product_name: str
     size: str
     color: str
-    by_store: dict[str, Decimal]
+    by_store: dict[str, Decimal]  # on hand
+    in_transit: Decimal = Decimal(0)  # dispatched between these stores, not yet received
     total: Decimal

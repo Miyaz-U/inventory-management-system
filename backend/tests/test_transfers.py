@@ -398,3 +398,66 @@ def test_move_refusals(client, db, net, frm, to, qty, status, code):
     assert _balance(db, n["w"], n["b2_floor"]) == 2
     assert not db.scalar(select(func.count()).select_from(InventoryBalance).where(
         InventoryBalance.location_id == n["b2_transit"], InventoryBalance.quantity != 0))
+
+
+# ---------------------------------------------------------------- stock in transit in reads
+
+
+def test_stock_list_consolidated_and_dashboard_show_transit_apart_from_on_hand(client, admin_h, db, net):
+    n = net
+    _dispatched(client, n)
+    b2 = {r["id"]: r for r in client.get(f"{API}/inventory", headers=n["m2"]).json()["items"]}
+    assert (b2[n["v"]]["stock_qty"], b2[n["v"]]["in_transit"]) == ("0.000", "4.000")  # not on hand yet
+    low = [r["id"] for r in client.get(f"{API}/inventory/low-stock", headers=n["m2"]).json()]
+    assert n["v"] in low  # low stock is about stock on the shelves
+    main = {r["id"]: r for r in client.get(f"{API}/inventory", headers=n["m"]).json()["items"]}
+    assert (main[n["v"]]["stock_qty"], main[n["v"]]["in_transit"]) == ("6.000", "0.000")
+    c = client.get(f"{API}/inventory/balances/consolidated?q={b2[n['v']]['sku']}", headers=admin_h).json()
+    row = c["items"][0]
+    assert (row["by_store"], row["in_transit"], row["total"]) == ({"MAIN": "6.000", "B2": "0"}, "4.000", "10.000")
+    assert D(row["total"]) == D(_variant(db, n["v"]).stock_qty)
+    dash = client.get(f"{API}/dashboard", headers=n["m2"]).json()
+    assert D(dash["stock_value"]) == D(2) * D(_variant(db, n["w"]).avg_cost)  # on hand only
+    _receive(client, n, _dispatched(client, n, qty=1)["id"], 1, ref="R1")
+    b2 = {r["id"]: r for r in client.get(f"{API}/inventory", headers=n["m2"]).json()["items"]}
+    assert (b2[n["v"]]["stock_qty"], b2[n["v"]]["in_transit"]) == ("1.000", "4.000")
+
+
+def test_replenishment_counts_transit_in_the_position_but_not_as_in_stock_days(client, db, net):
+    from app.models import Store, utcnow
+    from app.services.point_in_time import load_history
+    from app.services.queries import as_utc
+
+    n = net
+    _dispatched(client, n)
+    hist = load_history(db, db.get(Store, n["b2"]))
+    now = as_utc(utcnow())
+    assert hist.in_transit(now) == {n["v"]: 4}
+    assert hist.on_hand(now).get(n["v"], 0) == 0  # transit is not on hand
+    assert n["v"] not in hist.stock_weights(now, D("0.5"))  # no in-stock days from transit movements
+    main = load_history(db, db.get(Store, n["main"]))
+    assert main.on_hand(now)[n["v"]] == 6 and main.in_transit(now) == {}
+
+    r = client.get(f"{API}/replenishment/variants/{n['v']}/analysis", headers=n["m2"])
+    assert r.status_code == 200, r.text
+    f = r.json()["figures"]
+    assert (D(f["on_hand"]), D(f["in_transit"]), D(f["incoming"]), D(f["stock_position"])) == (0, 4, 4, 4)
+
+
+def test_ai_tools_report_transit_separately(db, net, client):
+    from app.ai import replenishment_tools as rt
+    from app.ai import tools as ai_tools
+
+    n = net
+    _dispatched(client, n)
+    db.info["ai_store_id"] = n["b2"]
+    try:
+        summary = ai_tools.stock_summary(db, ai_tools.NoArgs())
+        assert (summary["units"], summary["in_transit_units"]) == ("2.000", "4.000")
+        rows = ai_tools.variant_stock(db, ai_tools.VariantQuery(query="*"))["variants"]
+        assert {r["sku"]: r["stock"] for r in rows}[_variant(db, n["v"]).sku] == "0"
+        pos = rt.inventory_position(db, rt.Pick(query=_variant(db, n["v"]).sku))
+        item = pos["variants"][0]
+        assert (item["on_hand"], item["in_transit"], item["incoming"]) == ("0", "4", "4")
+    finally:
+        db.info.pop("ai_store_id")

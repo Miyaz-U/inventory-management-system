@@ -91,8 +91,13 @@ def stock_summary(db: Session, _: NoArgs) -> dict:
         .where(ProductVariant.is_active.is_(True))).one()
     out_of_stock = db.scalar(select(func.count()).select_from(ProductVariant).where(
         ProductVariant.is_active.is_(True), q <= 0))
-    return {"stock_value": s(queries.stock_value(db, sid)), "units": s(Decimal(units)), "active_variants": variants,
-            "low_stock_variants": queries.low_stock_count(db, sid), "out_of_stock_variants": out_of_stock}
+    out = {"stock_value": s(queries.stock_value(db, sid)), "units": s(Decimal(units)), "active_variants": variants,
+           "low_stock_variants": queries.low_stock_count(db, sid), "out_of_stock_variants": out_of_stock}
+    if sid is not None:  # per store: units on hand above; transfers dispatched to it and not yet received here
+        transit = db.scalar(select(func.coalesce(func.sum(queries.qty_expr(sid, in_transit=True)), 0))
+                            .where(ProductVariant.is_active.is_(True)))
+        out["in_transit_units"] = s(Decimal(transit or 0))
+    return out
 
 
 def _variant_row(v: ProductVariant, stock) -> dict:

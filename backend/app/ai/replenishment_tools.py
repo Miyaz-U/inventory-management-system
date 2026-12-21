@@ -130,13 +130,15 @@ def demand_signals(db: Session, a: Pick) -> dict:
 
 
 def inventory_position(db: Session, a: Pick) -> dict:
-    """On hand, confirmed incoming (approved POs only), stock position, projected stock-out, excess/dead stock."""
+    """On hand, incoming (approved purchase orders, plus stock transferred to this store and still in transit),
+    stock position, projected stock-out, excess/dead stock."""
     snap = snapshot(db)
     items = []
     for r in _select(snap, a.query, a.limit):
         f, ind = r["figures"], r["indicators"]
         items.append({
             "sku": r["sku"], "item": r["label"], "on_hand": s(f["on_hand"]), "incoming": s(f["incoming"]),
+            "in_transit": s(f.get("in_transit", Decimal(0))),
             "incoming_orders": [{"order_id": o["order_id"], "quantity": s(o["quantity"]),
                                  "expected_date": s(o["expected_date"])} for o in f["incoming_orders"]],
             "stock_position": s(f["stock_position"]), "stock_out_date": s(r["stock_out"]["stock_out_date"]),

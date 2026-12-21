@@ -40,11 +40,12 @@ def _at(db, v: ProductVariant, loc: StockLocation) -> VariantSearchOut:
 def stock_list(user: ManagerUser, store: ActiveStore, db: DB, p: PageParams = Depends(),
                category_id: int | None = None, brand_id: int | None = None, low_only: bool = False,
                location_id: int | None = None):
-    """Stock in the active store (stock_qty is the store's total), or at one of its locations with location_id.
-    Low stock compares the store's total with the reorder level."""
+    """Stock in the active store (stock_qty is the store's stock on hand), or at one of its locations with
+    location_id. in_transit is what other stores have dispatched to this store and it has not yet received; it is
+    not on hand and not counted for low stock. Low stock compares the store's stock on hand with the reorder level."""
     _location(db, store, user, location_id)
     q = qty_expr(store.id, location_id)
-    stmt = (select(ProductVariant, q).join(Product).options(*_variant_load)
+    stmt = (select(ProductVariant, q, qty_expr(store.id, in_transit=True)).join(Product).options(*_variant_load)
             .where(ProductVariant.is_active.is_(True)).order_by(Product.name, ProductVariant.id))
     if p.q:
         like = f"%{p.q}%"
@@ -58,8 +59,12 @@ def stock_list(user: ManagerUser, store: ActiveStore, db: DB, p: PageParams = De
         stmt = stmt.where(low_stock_condition(store.id))
     total = db.scalar(select(func.count()).select_from(stmt.order_by(None).subquery()))
     rows = db.execute(stmt.offset((p.page - 1) * p.page_size).limit(p.page_size)).unique().all()
-    return {"items": [to_search_out(v, qty) for v, qty in rows], "total": total, "page": p.page,
-            "page_size": p.page_size}
+    items = []
+    for v, qty, transit in rows:
+        out = to_search_out(v, qty)
+        out.in_transit = transit
+        items.append(out)
+    return {"items": items, "total": total, "page": p.page, "page_size": p.page_size}
 
 
 @router.get("/low-stock", response_model=list[VariantSearchOut])

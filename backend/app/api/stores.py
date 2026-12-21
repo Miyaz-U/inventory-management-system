@@ -209,7 +209,8 @@ def balances(user: ManagerUser, store: ActiveStore, db: DB, p: PageParams = Depe
 
 @router.get("/inventory/balances/consolidated", response_model=dict)
 def consolidated(user: ManagerUser, db: DB, p: PageParams = Depends()):
-    """Each variant's stock per store over the stores this user may use, and their total."""
+    """Each variant's stock on hand per store over the stores this user may use, what is in transit between them
+    (dispatched, not yet received) and the total of both."""
     ids = stores.store_ids_for(db, user)
     store_rows = db.execute(select(Store.id, Store.code).where(Store.id.in_(ids)).order_by(Store.id)).all()
     stmt = (select(ProductVariant).join(Product).options(joinedload(ProductVariant.product))
@@ -222,12 +223,19 @@ def consolidated(user: ManagerUser, db: DB, p: PageParams = Depends()):
     per = {(v, s): Decimal(q) for v, s, q in db.execute(
         select(InventoryBalance.variant_id, StockLocation.store_id, func.sum(InventoryBalance.quantity))
         .join(StockLocation).where(InventoryBalance.variant_id.in_([v.id for v in variants]),
-                                   StockLocation.store_id.in_(ids))
+                                   StockLocation.store_id.in_(ids), StockLocation.type != "transit")
         .group_by(InventoryBalance.variant_id, StockLocation.store_id))}
+    transit = {v: Decimal(q) for v, q in db.execute(
+        select(InventoryBalance.variant_id, func.sum(InventoryBalance.quantity))
+        .join(StockLocation).where(InventoryBalance.variant_id.in_([v.id for v in variants]),
+                                   StockLocation.store_id.in_(ids), StockLocation.type == "transit")
+        .group_by(InventoryBalance.variant_id))}
     items = []
     for v in variants:
         by_store = {code: per.get((v.id, sid), Decimal(0)) for sid, code in store_rows}
+        moving = transit.get(v.id, Decimal(0))
         items.append(ConsolidatedOut(variant_id=v.id, sku=v.sku, product_name=v.product.name, size=v.size,
-                                     color=v.color, by_store=by_store, total=sum(by_store.values(), Decimal(0))))
+                                     color=v.color, by_store=by_store, in_transit=moving,
+                                     total=sum(by_store.values(), Decimal(0)) + moving))
     return {"stores": [{"id": sid, "code": code} for sid, code in store_rows], "items": items, "total": total,
             "page": p.page, "page_size": p.page_size}

@@ -134,6 +134,7 @@ class VariantSearchOut(VariantOut):
     unit: str
     mrp: Decimal
     gst_rate: Decimal | None
+    in_transit: Decimal | None = None  # stock list only: transferred to this store, not yet received
 
 
 class StockChange(In):

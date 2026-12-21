@@ -14,6 +14,8 @@ backtests. Notation (per variant, store-local days):
   window      = today … today + L + review − 1, extended to a festival's end when it starts within the look-ahead
                 and its order-by date (start − prep − L) falls within the review period
   position    = on hand at T + confirmed incoming at T (ordered − received − written off; approved orders only)
+                + in transit at T (dispatched to this store by another store, not yet received; arrival date unknown,
+                so it is assumed available from today; it never counts as an in-stock day)
   safety      = safety_days · r · t · SI(current month)
   quantity    = max(0, Σ window demand + safety − position), rounded up to the pack size
 """
@@ -98,6 +100,7 @@ class Context:
     today_net: dict = field(init=False)
     on_hand: dict = field(init=False)
     incoming: dict = field(init=False)
+    in_transit: dict = field(init=False)
     _cal: dict = field(default_factory=dict)
     _series: dict = field(default_factory=dict)
     _si: dict = field(default_factory=dict)
@@ -109,6 +112,7 @@ class Context:
         self.gross, self.returned, self.today_net = self.hist.daily_units(self.t, date.min)
         self.on_hand = self.hist.on_hand(self.t)
         self.incoming = self.hist.incoming(self.t)
+        self.in_transit = self.hist.in_transit(self.t)
 
     # ---- calendar (view B) ----
     def calendar(self, cat: int) -> dict[date, list[Festival]]:
@@ -434,9 +438,11 @@ def planning_window(ctx: Context, cat: int, lead: int) -> tuple[date, list[str]]
 
 
 def position(ctx: Context, vid: int) -> tuple[Decimal, Decimal, list]:
+    """(on hand, incoming, approved-order lines). incoming = approved purchase orders + stock in transit to this
+    store; the in-transit part alone is ctx.in_transit[vid]."""
     inc = ctx.incoming.get(vid, [])
     on_hand = ctx.on_hand.get(vid, ZERO)
-    return on_hand, sum((x[1] for x in inc), ZERO), inc
+    return on_hand, sum((x[1] for x in inc), ZERO) + ctx.in_transit.get(vid, ZERO), inc
 
 
 def required_quantity(ctx: Context, fc: Forecast, vid: int, lead: int) -> tuple[Decimal, dict]:
@@ -452,7 +458,7 @@ def required_quantity(ctx: Context, fc: Forecast, vid: int, lead: int) -> tuple[
 
 def stock_out(ctx: Context, fc: Forecast, vid: int) -> dict:
     on_hand, _, inc = position(ctx, vid)
-    bal = on_hand
+    bal = on_hand + ctx.in_transit.get(vid, ZERO)  # in transit: arrival date unknown, counted from today
     pending = sorted(((e or ctx.d0), qty) for e, qty, _ in inc)
     out_day = None
     for i in range(ctx.cfg.lookahead_days):
@@ -565,7 +571,8 @@ def analyse_variant(ctx: Context, vid: int, historical: bool = False) -> dict:
     return {
         "variant_id": vid, "sku": v.sku, "label": v.label, "category_id": v.category_key,
         "forecast_level": fc.level, "has_forecast": fc.r is not None,
-        "figures": {"on_hand": on_hand, "incoming": incoming, "incoming_orders": [
+        "figures": {"on_hand": on_hand, "incoming": incoming, "in_transit": ctx.in_transit.get(vid, ZERO),
+                    "incoming_orders": [
             {"order_id": oid, "expected_date": e, "quantity": qy} for e, qy, oid in inc],
             "stock_position": on_hand + incoming, "r": fc.r, "t": fc.t, "si_current_month": fc.si[ctx.d0.month],
             "today_sold": fc.today_sold, "today_demand_remaining": fc.demand(ctx.d0, ctx.d0),
