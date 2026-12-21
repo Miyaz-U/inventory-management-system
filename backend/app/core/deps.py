@@ -56,3 +56,20 @@ def get_active_store(
 
 
 ActiveStore = Annotated[Store, Depends(get_active_store)]
+
+
+def get_store_scope(
+    db: DB, user: CurrentUser, x_store_id: Annotated[int | None, Header(alias="X-Store-Id")] = None,
+    all_stores: bool = False,
+) -> int | None:
+    """For read-only figures: the active store's id, or None for the combined view over every store, which only
+    administrators may ask for (?all_stores=true)."""
+    if all_stores:
+        if user.role != "admin":
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Only administrators can view all stores combined")
+        return None
+    from app.services.stores import resolve_store
+    return resolve_store(db, user, x_store_id).id
+
+
+StoreScope = Annotated[int | None, Depends(get_store_scope)]

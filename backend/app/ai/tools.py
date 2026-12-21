@@ -67,41 +67,58 @@ def _range(days: int):
     return end - timedelta(days=days - 1), end
 
 
+# ---------------------------------------------------------------- store scope
+# Every figure is the store the question was asked in (set by the /ai/ask endpoint from the active store); tools
+# called outside an assistant run use the first store.
+
+
+def store_id(db: Session) -> int:
+    sid = db.info.get("ai_store_id")
+    if sid is None:
+        from app.services.stores import primary_store
+        sid = primary_store(db).id
+    return sid
+
+
 # ---------------------------------------------------------------- inventory tools
 
 
 def stock_summary(db: Session, _: NoArgs) -> dict:
+    sid = store_id(db)
+    q = queries.qty_expr(sid)
     units, variants = db.execute(
-        select(func.coalesce(func.sum(ProductVariant.stock_qty), 0), func.count(ProductVariant.id))
+        select(func.coalesce(func.sum(q), 0), func.count(ProductVariant.id))
         .where(ProductVariant.is_active.is_(True))).one()
     out_of_stock = db.scalar(select(func.count()).select_from(ProductVariant).where(
-        ProductVariant.is_active.is_(True), ProductVariant.stock_qty <= 0))
-    return {"stock_value": s(queries.stock_value(db)), "units": s(Decimal(units)), "active_variants": variants,
-            "low_stock_variants": queries.low_stock_count(db), "out_of_stock_variants": out_of_stock}
+        ProductVariant.is_active.is_(True), q <= 0))
+    return {"stock_value": s(queries.stock_value(db, sid)), "units": s(Decimal(units)), "active_variants": variants,
+            "low_stock_variants": queries.low_stock_count(db, sid), "out_of_stock_variants": out_of_stock}
 
 
-def _variant_row(v: ProductVariant) -> dict:
+def _variant_row(v: ProductVariant, stock) -> dict:
     return {"sku": v.sku, "product": v.product.name, "size": v.size, "color": v.color,
-            "stock": s(Decimal(v.stock_qty).normalize()), "reorder_level": s(Decimal(v.reorder_level).normalize())}
+            "stock": s(Decimal(stock).normalize()), "reorder_level": s(Decimal(v.reorder_level).normalize())}
 
 
 def low_stock_items(db: Session, a: Limit) -> dict:
-    rows = db.scalars(select(ProductVariant).join(Product).where(
+    sid = store_id(db)
+    q = queries.qty_expr(sid)
+    rows = db.execute(select(ProductVariant, q).join(Product).where(
         ProductVariant.is_active.is_(True), Product.is_active.is_(True),
-        queries.low_stock_condition())
-        .order_by(ProductVariant.stock_qty, Product.name).limit(a.limit)).all()
+        queries.low_stock_condition(sid))
+        .order_by(q, Product.name).limit(a.limit)).all()
     # `_skus`: every variant below its reorder level (the configured threshold) — used to check what the
     # agents and the model claim is low stock; not shown in the assistant's data tables.
     all_low = db.scalars(select(ProductVariant.sku).join(Product).where(
         ProductVariant.is_active.is_(True), Product.is_active.is_(True),
-        queries.low_stock_condition())).all()
-    return {"items": [_variant_row(v) for v in rows], "total_low": len(all_low), "_skus": list(all_low)}
+        queries.low_stock_condition(sid))).all()
+    return {"items": [_variant_row(v, st) for v, st in rows], "total_low": len(all_low), "_skus": list(all_low)}
 
 
 def stock_by_category(db: Session, _: NoArgs) -> dict:
+    q = queries.qty_expr(store_id(db))
     rows = db.execute(
-        select(func.coalesce(Category.name, "Uncategorised"), func.sum(ProductVariant.stock_qty),
-               func.sum(ProductVariant.stock_qty * ProductVariant.avg_cost))
+        select(func.coalesce(Category.name, "Uncategorised"), func.sum(q), func.sum(q * ProductVariant.avg_cost))
         .select_from(ProductVariant).join(Product).outerjoin(Category, Category.id == Product.category_id)
         .where(ProductVariant.is_active.is_(True)).group_by(Category.name).order_by(Category.name)).all()
     return {"categories": [{"category": c, "units": s(Decimal(u or 0).normalize()), "value": s(money(v or 0))}
@@ -126,36 +143,41 @@ def variant_stock(db: Session, a: VariantQuery) -> dict:
         cond.append(or_(ProductVariant.sku.ilike(like), ProductVariant.barcode == term, Product.name.ilike(like),
                         Product.style_code.ilike(like)))
     total = db.scalar(select(func.count()).select_from(ProductVariant).join(Product).where(*cond))
-    rows = db.scalars(select(ProductVariant).join(Product).where(*cond)
+    rows = db.execute(select(ProductVariant, queries.qty_expr(store_id(db))).join(Product).where(*cond)
                       .order_by(Product.name, ProductVariant.id).limit(a.limit)).all()
     return {"query": term or "*", "total": total, "listed": len(rows), "truncated": total > len(rows),
-            "variants": [_variant_row(v) for v in rows]}
+            "variants": [_variant_row(v, st) for v, st in rows]}
 
 
 def recent_movements(db: Session, a: Period) -> dict:
     since = day_start_utc(_range(a.days)[0])
     rows = db.execute(select(StockMovement.type, func.count(), func.sum(StockMovement.quantity))
-                      .where(StockMovement.created_at >= since).group_by(StockMovement.type)).all()
+                      .where(StockMovement.created_at >= since,
+                             StockMovement.location_id.in_(queries.store_locations(store_id(db))))
+                      .group_by(StockMovement.type)).all()
     return {"days": a.days, "by_type": {t: {"count": n, "quantity": s(Decimal(q).normalize())} for t, n, q in rows}}
 
 
 def dead_stock(db: Session, a: PeriodLimit) -> dict:
     since = day_start_utc(_range(a.days)[0])
-    sold = select(SaleItem.variant_id).join(Sale).where(Sale.created_at >= since)
-    cond = (ProductVariant.is_active.is_(True), ProductVariant.stock_qty > 0, ProductVariant.id.not_in(sold))
-    rows = db.scalars(select(ProductVariant).join(Product).where(*cond)
-                      .order_by((ProductVariant.stock_qty * ProductVariant.avg_cost).desc()).limit(a.limit)).all()
+    sid = store_id(db)
+    q = queries.qty_expr(sid)
+    sold = select(SaleItem.variant_id).join(Sale).where(Sale.created_at >= since,
+                                                        Sale.location_id.in_(queries.store_locations(sid)))
+    cond = (ProductVariant.is_active.is_(True), q > 0, ProductVariant.id.not_in(sold))
+    rows = db.execute(select(ProductVariant, q).join(Product).where(*cond)
+                      .order_by((q * ProductVariant.avg_cost).desc()).limit(a.limit)).all()
     all_skus = db.scalars(select(ProductVariant.sku).where(*cond)).all()
-    value = sum((Decimal(v.stock_qty) * Decimal(v.avg_cost) for v in rows), ZERO)
-    return {"days": a.days, "items": [_variant_row(v) | {"value": s(money(Decimal(v.stock_qty) * Decimal(v.avg_cost)))}
-                                      for v in rows], "listed_value": s(money(value)), "_skus": list(all_skus)}
+    value = sum((Decimal(st) * Decimal(v.avg_cost) for v, st in rows), ZERO)
+    return {"days": a.days, "items": [_variant_row(v, st) | {"value": s(money(Decimal(st) * Decimal(v.avg_cost)))}
+                                      for v, st in rows], "listed_value": s(money(value)), "_skus": list(all_skus)}
 
 
 # ---------------------------------------------------------------- sales tools
 
 
 def sales_summary(db: Session, a: Period) -> dict:
-    days = queries.daily_sales(db, *_range(a.days))
+    days = queries.daily_sales(db, *_range(a.days), store_id(db))
     net = sum((d["net_sales"] for d in days), ZERO)
     bills = sum(d["bills"] for d in days)
     half = len(days) // 2
@@ -168,7 +190,7 @@ def sales_summary(db: Session, a: Period) -> dict:
 
 
 def top_products(db: Session, a: TopProductsArgs) -> dict:
-    rows = queries.top_products(db, *_range(a.days), limit=a.limit, by=a.by)
+    rows = queries.top_products(db, *_range(a.days), limit=a.limit, by=a.by, store_id=store_id(db))
     return {"days": a.days, "ranked_by": a.by,
             "revenue_basis": ("net revenue: value of the product's bill lines after discounts, "
                               "minus refunds processed in the period"),
@@ -182,7 +204,8 @@ def _sold(db: Session, days: int, *cols):
         select(*cols, func.sum(SaleItem.quantity - SaleItem.returned_qty), func.sum(SaleItem.net_amount))
         .select_from(SaleItem).join(Sale).join(ProductVariant, ProductVariant.id == SaleItem.variant_id)
         .join(Product, Product.id == ProductVariant.product_id).outerjoin(Category, Category.id == Product.category_id)
-        .where(Sale.created_at >= day_start_utc(start)).group_by(*cols)
+        .where(Sale.created_at >= day_start_utc(start),
+               Sale.location_id.in_(queries.store_locations(store_id(db)))).group_by(*cols)
         .order_by(func.sum(SaleItem.net_amount).desc())).all()
 
 
@@ -202,11 +225,11 @@ def sales_by_size_color(db: Session, a: Period) -> dict:
 
 def payment_mix(db: Session, a: Period) -> dict:
     return {"days": a.days, "methods": [{"method": m["method"], "amount": s(m["amount"])}
-                                        for m in queries.payment_mix(db, *_range(a.days))]}
+                                        for m in queries.payment_mix(db, *_range(a.days), store_id(db))]}
 
 
 def daily_trend(db: Session, a: Period) -> dict:
-    days = queries.daily_sales(db, *_range(min(a.days, 60)))
+    days = queries.daily_sales(db, *_range(min(a.days, 60)), store_id(db))
     return {"days": [{"date": d["date"], "net_sales": s(d["net_sales"]), "bills": d["bills"]} for d in days]}
 
 

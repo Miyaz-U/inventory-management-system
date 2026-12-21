@@ -193,9 +193,10 @@ def test_figures_equal_the_deterministic_calculation(client, manager_h, demo):
 def test_snapshot_is_computed_once_per_question(client, manager_h, demo, monkeypatch):
     calls = []
     real = rp.build_context
-    monkeypatch.setattr(rp, "build_context", lambda *a, **k: calls.append(k) or real(*a, **k))
+    monkeypatch.setattr(rp, "build_context",
+                        lambda *a, **k: calls.append({**k, "store": k["store"].code}) or real(*a, **k))
     ask(client, manager_h)
-    assert calls == [{"persist": False}]
+    assert calls == [{"persist": False, "store": "MAIN"}]  # once, read-only, for the store asked about
 
 
 def test_simulated_data_is_disclosed(client, manager_h, demo):

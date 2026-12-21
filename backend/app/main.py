@@ -19,6 +19,7 @@ from app.api import (
     replenishment,
     replenishment_plans,
     reports,
+    stores,
 )
 from app.core.config import get_settings
 from app.core.errors import DomainError, domain_error_handler
@@ -55,7 +56,7 @@ def create_app() -> FastAPI:
 
     for r in (auth.router, admin.router, dashboard.router, catalog.router, inventory.router, purchasing.router,
               purchase_orders.router, replenishment.router, replenishment_plans.router, pos.router, reports.router,
-              ai.router):
+              ai.router, stores.router):
         api.include_router(r)
     app.include_router(api)
 
