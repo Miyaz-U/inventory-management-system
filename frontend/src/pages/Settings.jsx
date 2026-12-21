@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { Alert, Button, Card, Input, PageHeader, Select } from '../components/ui.jsx'
+import { useStore } from '../lib/store.jsx'
 import { FormSkeleton } from '../components/Skeleton.jsx'
 import { api } from '../lib/api.js'
 import { useApi } from '../lib/useApi.js'
@@ -27,6 +29,8 @@ export function validateSettings(f) {
 
 export default function Settings() {
   const { data, error, loading } = useApi('/settings')
+  const { stores } = useStore()
+  const first = stores.find((s) => s.code === 'MAIN') ?? stores[0]
   const states = useApi('/replenishment/states')
   const [f, setF] = useState(null)
   const [errors, setErrors] = useState({})
@@ -70,6 +74,12 @@ export default function Settings() {
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <Card title="Store details">
           <div className="space-y-4">
+            {stores.length > 1 && (
+              <p className="text-sm text-slate-600" data-testid="settings-store-note">
+                These details belong to the main store ({first.name}, {first.code}). Edit other stores on{' '}
+                <Link to="/stores" className="font-medium text-brand-700 underline">Stores &amp; locations</Link>.
+              </p>
+            )}
             <Input label="Store name" value={f.store_name} error={errors.store_name} onChange={set('store_name')} />
             <Input label="Address" value={f.address} onChange={set('address')} />
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">

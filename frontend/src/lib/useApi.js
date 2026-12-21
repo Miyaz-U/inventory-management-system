@@ -17,6 +17,11 @@ export function useApi(path) {
   const controller = useRef(null)
   const load = useCallback(
     (signal, { clear = false, fresh = false } = {}) => {
+      // A null path means "nothing to load yet" (e.g. an optional lookup).
+      if (!path) {
+        setState({ data: null, error: null, loading: false })
+        return Promise.resolve()
+      }
       setState((s) => ({ data: clear ? null : s.data, error: null, loading: true }))
       return api(path, { signal, cache: fresh ? 'no-store' : undefined })
         .then((data) => setState({ data, error: null, loading: false }))

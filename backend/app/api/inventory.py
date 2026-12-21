@@ -30,6 +30,12 @@ def _location(db, store, user, location_id: int | None) -> StockLocation | None:
     return loc
 
 
+def _at(db, v: ProductVariant, loc: StockLocation) -> VariantSearchOut:
+    """After a manual change, stock_qty is the quantity at the location that changed (the store's only one
+    when it has a single location), so other stores' stock is never reported here."""
+    return to_search_out(_variant(db, v.id), inventory.location_qty(db, v, loc))
+
+
 @router.get("", response_model=Page[VariantSearchOut])
 def stock_list(user: ManagerUser, store: ActiveStore, db: DB, p: PageParams = Depends(),
                category_id: int | None = None, brand_id: int | None = None, low_only: bool = False,
@@ -104,7 +110,7 @@ def stock_in(body: StockChange, user: ManagerUser, store: ActiveStore, db: DB):
     loc = stores.resolve_location(db, user, store, body.location_id, "manual")
     inventory.stock_in(db, v, body.quantity, user, body.unit_cost, body.reason, location=loc)
     db.commit()
-    return to_search_out(_variant(db, v.id))
+    return _at(db, v, loc)
 
 
 @router.post("/stock-out", response_model=VariantSearchOut)
@@ -113,7 +119,7 @@ def stock_out(body: StockOut, user: ManagerUser, store: ActiveStore, db: DB):
     loc = stores.resolve_location(db, user, store, body.location_id, "manual")
     inventory.stock_out(db, v, body.quantity, user, body.reason, body.note, location=loc)
     db.commit()
-    return to_search_out(_variant(db, v.id))
+    return _at(db, v, loc)
 
 
 @router.post("/adjust", response_model=VariantSearchOut)
@@ -123,4 +129,4 @@ def adjust(body: StockAdjust, user: ManagerUser, store: ActiveStore, db: DB, res
     if inventory.adjust_to(db, v, body.counted_qty, user, body.reason, location=loc) is None:
         response.headers["X-No-Change"] = "1"
     db.commit()
-    return to_search_out(_variant(db, v.id))
+    return _at(db, v, loc)

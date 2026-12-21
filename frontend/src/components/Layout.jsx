@@ -1,10 +1,38 @@
-import { FlaskConical, LogOut, Menu, Shirt, X } from 'lucide-react'
+import { FlaskConical, LogOut, Menu, Shirt, Store, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import { useAuth } from '../lib/auth.jsx'
 import { ThemeToggle } from '../lib/theme.jsx'
 import { navFor } from '../lib/nav.js'
 import { useApi } from '../lib/useApi.js'
+import { StoreProvider, useStore } from '../lib/store.jsx'
+import { PageSkeleton } from './Skeleton.jsx'
+
+/** Store switcher: only shown to users who may work in more than one active store. */
+export function StoreSwitcher({ tone = 'page', className = '' }) {
+  const { stores, storeId, select } = useStore()
+  const active = stores.filter((s) => s.is_active)
+  if (active.length < 2) return null
+  const look = tone === 'sidebar' ? 'bg-ink-950 text-chalk ring-chalk/20' : 'bg-white text-slate-900 ring-field'
+  return (
+    <label className={`flex items-center gap-2 text-xs ${className}`}>
+      <Store className="size-4 shrink-0" aria-hidden />
+      <span className="sr-only">Active store</span>
+      <select
+        aria-label="Active store"
+        value={storeId ?? ''}
+        onChange={(e) => select(Number(e.target.value))}
+        className={`w-full min-w-0 rounded-lg px-2 py-1.5 text-sm ring-1 ${look}`}
+      >
+        {active.map((s) => (
+          <option key={s.id} value={s.id}>
+            {s.name} ({s.code})
+          </option>
+        ))}
+      </select>
+    </label>
+  )
+}
 
 const ROLE_LABEL = { admin: 'Administrator', manager: 'Manager', cashier: 'Cashier' }
 
@@ -46,6 +74,7 @@ function Sidebar({ onNavigate }) {
       <div className="border-t border-chalk/10 p-4">
         <p className="truncate text-sm font-medium text-chalk">{user.full_name}</p>
         <p className="text-xs text-ink-400">{ROLE_LABEL[user.role]}</p>
+        <StoreSwitcher tone="sidebar" className="mt-3" />
         <ThemeToggle tone="sidebar" className="mt-3" />
         <button
           onClick={logout}
@@ -77,6 +106,15 @@ export function DemoDataBanner() {
 }
 
 export default function Layout() {
+  return (
+    <StoreProvider>
+      <Shell />
+    </StoreProvider>
+  )
+}
+
+function Shell() {
+  const { ready, storeId } = useStore()
   const [open, setOpen] = useState(false)
   const location = useLocation()
   useEffect(() => setOpen(false), [location.pathname])
@@ -109,9 +147,9 @@ export default function Layout() {
           <span className="font-semibold">Trendz Retail</span>
           <ThemeToggle className="ml-auto" />
         </header>
-        <DemoDataBanner />
+        {ready && <DemoDataBanner key={storeId ?? 'default'} />}
         <main className="mx-auto max-w-7xl p-4 sm:p-6 lg:p-8 print:max-w-none print:p-0">
-          <Outlet />
+          {ready ? <Outlet key={storeId ?? 'default'} /> : <PageSkeleton label="Loading store…" />}
         </main>
       </div>
     </div>

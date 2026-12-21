@@ -9,6 +9,7 @@ import { api } from '../lib/api.js'
 import { formatDate, formatINR, formatNumber, toNumber } from '../lib/format.js'
 import { qs, useListParams } from '../lib/hooks.js'
 import { useApi } from '../lib/useApi.js'
+import { ReceivingLocationSelect } from '../lib/store.jsx'
 
 const PURCHASE_TABS = [['purchases', 'Purchases'], ['orders', 'Purchase orders']]
 
@@ -88,6 +89,7 @@ export function PurchaseNew() {
   const suppliers = useApi('/suppliers?active=true&page_size=200')
   const [f, setF] = useState({ supplier_id: '', supplier_invoice_no: '', purchase_date: today(), notes: '' })
   const [lines, setLines] = useState([])
+  const [locationId, setLocationId] = useState(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -106,7 +108,7 @@ export function PurchaseNew() {
     setBusy(true)
     setError('')
     try {
-      const p = await api('/purchases', { method: 'POST', body: { ...f, supplier_id: Number(f.supplier_id), items: lines.map((l) => ({ variant_id: l.variant_id, quantity: String(l.quantity), unit_cost: String(l.unit_cost) })) } })
+      const p = await api('/purchases', { method: 'POST', body: { ...f, supplier_id: Number(f.supplier_id), ...(locationId ? { location_id: locationId } : {}), items: lines.map((l) => ({ variant_id: l.variant_id, quantity: String(l.quantity), unit_cost: String(l.unit_cost) })) } })
       navigate(`/purchases/${p.id}`, { state: { notice: `Purchase ${p.number} saved and stock updated.` } })
     } catch (err) {
       setError(err.message)
@@ -124,6 +126,7 @@ export function PurchaseNew() {
           <Select label="Supplier" value={f.supplier_id} options={supplierOpts} onChange={(e) => setF({ ...f, supplier_id: e.target.value })} />
           <Input label="Supplier invoice no." value={f.supplier_invoice_no} onChange={(e) => setF({ ...f, supplier_invoice_no: e.target.value })} />
           <Input label="Purchase date" type="date" value={f.purchase_date} onChange={(e) => setF({ ...f, purchase_date: e.target.value })} />
+          <ReceivingLocationSelect value={locationId} onChange={setLocationId} />
         </div>
         {suppliers.data?.items.length === 0 && <p className="mt-3 text-sm text-amber-700">No active suppliers. <Link className="underline" to="/suppliers">Add one first.</Link></p>}
       </Card>
@@ -158,7 +161,7 @@ export function PurchaseDetail() {
   if (error) return <Alert>{error}</Alert>
   return (
     <>
-      <PageHeader title={`Purchase ${p.number}`} subtitle={`${p.supplier_name} · ${formatDate(p.purchase_date, { dateStyle: 'medium' })}${p.supplier_invoice_no ? ` · Invoice ${p.supplier_invoice_no}` : ''}`} actions={<Link to="/purchases"><Button variant="secondary">All purchases</Button></Link>} />
+      <PageHeader title={`Purchase ${p.number}`} subtitle={`${p.supplier_name} · ${formatDate(p.purchase_date, { dateStyle: 'medium' })}${p.supplier_invoice_no ? ` · Invoice ${p.supplier_invoice_no}` : ''}${p.location_code ? ` · Received into ${p.location_code}` : ''}`} actions={<Link to="/purchases"><Button variant="secondary">All purchases</Button></Link>} />
       {notice && <div className="mb-4"><Alert type="success" onClose={() => setNotice('')}>{notice}</Alert></div>}
       <Card>
         <Table head={['Item', 'SKU', { label: 'Qty', right: true }, { label: 'Unit cost', right: true }, { label: 'Line total', right: true }]}>

@@ -7,6 +7,30 @@ export const tokenStore = {
   clear: () => sessionStorage.removeItem(TOKEN_KEY),
 }
 
+const STORE_KEY = 'trendz.store'
+let activeStore = null
+
+/** The store every request works in (sent as X-Store-Id). Remembered per browser so a reload keeps it. */
+export const storeIdStore = {
+  get: () => activeStore,
+  saved: () => Number(localStorage.getItem(STORE_KEY)) || null,
+  set: (id) => {
+    activeStore = id ?? null
+    if (id) localStorage.setItem(STORE_KEY, String(id))
+  },
+  clear: () => {
+    activeStore = null
+  },
+}
+
+function baseHeaders() {
+  const headers = {}
+  const token = tokenStore.get()
+  if (token) headers.Authorization = `Bearer ${token}`
+  if (activeStore) headers['X-Store-Id'] = String(activeStore)
+  return headers
+}
+
 export class ApiError extends Error {
   constructor(status, message, details) {
     super(message)
@@ -26,9 +50,8 @@ function messageFrom(status, body) {
 }
 
 export async function api(path, { method = 'GET', body, signal, cache } = {}) {
-  const headers = { Accept: 'application/json' }
+  const headers = { Accept: 'application/json', ...baseHeaders() }
   const token = tokenStore.get()
-  if (token) headers.Authorization = `Bearer ${token}`
   if (body !== undefined) headers['Content-Type'] = 'application/json'
   let res
   try {
@@ -54,8 +77,7 @@ export async function api(path, { method = 'GET', body, signal, cache } = {}) {
 
 /** Download an authenticated file (e.g. a CSV report) and save it with the server's filename. */
 export async function download(path) {
-  const token = tokenStore.get()
-  const res = await fetch(`${API_BASE}${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} })
+  const res = await fetch(`${API_BASE}${path}`, { headers: baseHeaders() })
   if (!res.ok) throw new ApiError(res.status, messageFrom(res.status, await res.json().catch(() => null)))
   const name = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') || '')?.[1] || 'download.csv'
   const url = URL.createObjectURL(await res.blob())

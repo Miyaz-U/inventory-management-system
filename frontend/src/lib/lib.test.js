@@ -21,8 +21,8 @@ describe('nav permissions', () => {
   it('filters navigation by role', () => {
     const sales = ['/pos', '/sales', '/customers']
     const all = ['/dashboard', ...sales, '/reports', '/assistant', '/products', '/catalog', '/inventory', '/movements', '/replenishment', '/purchases', '/suppliers']
-    expect(navFor('admin').map((n) => n.to)).toEqual([...all, '/users', '/settings', '/profile'])
-    expect(navFor('manager').map((n) => n.to)).toEqual([...all, '/profile'])
+    expect(navFor('admin').map((n) => n.to)).toEqual([...all, '/stores', '/users', '/settings', '/profile'])
+    expect(navFor('manager').map((n) => n.to)).toEqual([...all, '/stores', '/profile'])
     expect(navFor('cashier').map((n) => n.to)).toEqual([...sales, '/products', '/profile'])
   })
   it('decides access and home page', () => {
