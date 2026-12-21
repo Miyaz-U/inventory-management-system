@@ -1,4 +1,4 @@
-import { ArrowDownToLine, ArrowUpFromLine, SlidersHorizontal } from 'lucide-react'
+import { ArrowDownToLine, ArrowLeftRight, ArrowUpFromLine, SlidersHorizontal } from 'lucide-react'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Pagination, SearchBox, Table, Td } from '../components/widgets.jsx'
@@ -17,7 +17,7 @@ const OUT_REASONS = [
   { value: 'internal_use', label: 'Internal use / display' },
   { value: 'other', label: 'Other' },
 ]
-const TITLES = { in: 'Stock in', out: 'Stock out', adjust: 'Adjust to physical count' }
+const TITLES = { in: 'Stock in', out: 'Stock out', adjust: 'Adjust to physical count', move: 'Move between locations' }
 
 export function validateStock(kind, f, unit) {
   const n = Number(kind === 'adjust' ? f.counted_qty : f.quantity)
@@ -26,6 +26,18 @@ export function validateStock(kind, f, unit) {
   if (kind === 'adjust' ? n < 0 : n <= 0) return kind === 'adjust' ? 'Counted quantity cannot be negative.' : 'Quantity must be more than zero.'
   if (unit !== 'm' && !Number.isInteger(n)) return 'Whole numbers only for this unit.'
   if (kind === 'in' && f.unit_cost !== '' && (Number.isNaN(Number(f.unit_cost)) || Number(f.unit_cost) < 0)) return 'Cost must be zero or more.'
+  return ''
+}
+
+/** A move inside one store: two different locations and no more than the source location holds. */
+export function validateMove(f, unit, available) {
+  if (!f.from || !f.to) return 'Choose both locations.'
+  if (f.from === f.to) return 'Choose two different locations.'
+  const n = Number(f.quantity)
+  if (f.quantity === '' || Number.isNaN(n)) return 'Enter a quantity.'
+  if (n <= 0) return 'Quantity must be more than zero.'
+  if (unit !== 'm' && !Number.isInteger(n)) return 'Whole numbers only for this unit.'
+  if (available !== null && available !== undefined && n > available) return `Only ${formatNumber(available)} at the source location.`
   return ''
 }
 
@@ -117,6 +129,52 @@ export function StockDialog({ kind, variant, onDone, defaultLocation = null }) {
   )
 }
 
+/** Move stock between two locations of the active store at once (no approval; the store total does not change). */
+export function MoveDialog({ variant, onDone, defaultLocation = null }) {
+  const { store } = useStore()
+  const locations = activeLocations(store)
+  const perLocation = useLocationStock(variant, true)
+  const [f, setF] = useState({ from: defaultLocation ? String(defaultLocation) : '', to: '', quantity: '', reason: '' })
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value })
+  const name = (id) => locations.find((l) => String(l.id) === id)?.name
+  const available = f.from && perLocation ? (perLocation[Number(f.from)] ?? 0) : null
+  const opts = (placeholder) => [
+    { value: '', label: placeholder },
+    ...locations.map((l) => ({ value: String(l.id), label: `${l.name} (${l.code})${perLocation ? ` — ${formatNumber(perLocation[l.id] ?? 0)} in stock` : ''}` })),
+  ]
+
+  async function submit(e) {
+    e.preventDefault()
+    const v = validateMove(f, variant.unit, available)
+    if (v) return setError(v)
+    setBusy(true)
+    setError('')
+    try {
+      const r = await api('/inventory/move', { method: 'POST', body: { variant_id: variant.id, from_location_id: Number(f.from), to_location_id: Number(f.to), quantity: String(f.quantity), reason: f.reason } })
+      onDone(`${variant.sku}: moved ${formatNumber(f.quantity)} from ${name(f.from)} to ${name(f.to)} (now ${formatNumber(r.from_qty)} and ${formatNumber(r.to_qty)}).`)
+    } catch (err) {
+      setError(err.message)
+      setBusy(false)
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className="space-y-4" noValidate>
+      <div className="rounded-lg bg-slate-50 p-3 text-sm">
+        <p className="font-medium">{variant.product_name} — {variant.size} · {variant.color}</p>
+        <p className="text-slate-500">{variant.sku} · Moves inside {store?.name ?? 'this store'} happen at once; to send stock to another store, create a stock transfer.</p>
+      </div>
+      <Select label="From location" value={f.from} onChange={set('from')} options={opts('Choose a location…')} />
+      <Select label="To location" value={f.to} onChange={set('to')} options={opts('Choose a location…')} />
+      <Input label="Quantity to move" type="number" min="0" value={f.quantity} onChange={set('quantity')} />
+      <Input label="Reason (optional)" value={f.reason} onChange={set('reason')} maxLength={200} placeholder="e.g. Refill the shop floor" />
+      {error && <Alert>{error}</Alert>}
+      <div className="flex justify-end"><Button type="submit" loading={busy}>Move stock</Button></div>
+    </form>
+  )
+}
 
 const STOCK_HEAD = ['Product', 'Variant', { label: 'SKU', className: 'hidden md:table-cell' }, { label: 'Avg cost', right: true, className: 'hidden sm:table-cell' }, { label: 'Stock', right: true }, { label: 'Reorder at', right: true, className: 'hidden sm:table-cell' }, '', { label: 'Actions', right: true }]
 
@@ -180,13 +238,21 @@ export default function Inventory() {
                     <Td>{v.size} · {v.color}</Td>
                     <Td className="hidden font-mono text-xs md:table-cell">{v.sku}</Td>
                     <Td right className="hidden sm:table-cell">{formatINR(v.avg_cost)}</Td>
-                    <Td right className={`font-semibold ${isLow ? 'text-amber-700' : ''}`}>{formatNumber(v.stock_qty)}</Td>
+                    <Td right className={`font-semibold ${isLow ? 'text-amber-700' : ''}`}>
+                      {formatNumber(v.stock_qty)}
+                      {!loc && toNumber(v.in_transit) > 0 && (
+                        <span className="block text-xs font-normal text-sky-700" data-testid={`in-transit-${v.sku}`}>+{formatNumber(v.in_transit)} in transit</span>
+                      )}
+                    </Td>
                     <Td right className="hidden sm:table-cell">{formatNumber(v.reorder_level)}</Td>
                     <Td>{toNumber(v.stock_qty) === 0 ? <Badge color="red">Out</Badge> : isLow && <Badge color="amber">Low</Badge>}</Td>
                     <Td right className="whitespace-nowrap">
                       <button className="rounded p-1.5 text-emerald-700 hover:bg-emerald-50" aria-label={`Stock in ${v.sku}`} title="Stock in" onClick={() => setDialog({ kind: 'in', v })}><ArrowDownToLine className="size-4" /></button>
                       <button className="rounded p-1.5 text-red-700 hover:bg-red-50" aria-label={`Stock out ${v.sku}`} title="Stock out" onClick={() => setDialog({ kind: 'out', v })}><ArrowUpFromLine className="size-4" /></button>
                       <button className="rounded p-1.5 text-slate-700 hover:bg-slate-100" aria-label={`Adjust ${v.sku}`} title="Adjust" onClick={() => setDialog({ kind: 'adjust', v })}><SlidersHorizontal className="size-4" /></button>
+                      {locations.length > 1 && (
+                        <button className="rounded p-1.5 text-sky-700 hover:bg-sky-50" aria-label={`Move ${v.sku}`} title="Move between locations" onClick={() => setDialog({ kind: 'move', v })}><ArrowLeftRight className="size-4" /></button>
+                      )}
                     </Td>
                   </tr>
                 )
@@ -197,7 +263,8 @@ export default function Inventory() {
         )}
       </Card>
       <Modal open={!!dialog} title={dialog ? TITLES[dialog.kind] : ''} onClose={() => setDialog(null)}>
-        {dialog && <StockDialog kind={dialog.kind} variant={dialog.v} defaultLocation={loc ? Number(loc) : null} onDone={(msg) => { setDialog(null); setNotice(msg); reload() }} />}
+        {dialog?.kind === 'move' && <MoveDialog variant={dialog.v} defaultLocation={loc ? Number(loc) : null} onDone={(msg) => { setDialog(null); setNotice(msg); reload() }} />}
+        {dialog && dialog.kind !== 'move' && <StockDialog kind={dialog.kind} variant={dialog.v} defaultLocation={loc ? Number(loc) : null} onDone={(msg) => { setDialog(null); setNotice(msg); reload() }} />}
       </Modal>
     </>
   )

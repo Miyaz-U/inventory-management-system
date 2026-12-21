@@ -91,6 +91,7 @@ class TransferItemOut(ORM):
     product_name: str
     size: str
     color: str
+    unit: str
     quantity: Qty
     dispatched_qty: Qty
     received_qty: Qty

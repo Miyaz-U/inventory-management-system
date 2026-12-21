@@ -12,7 +12,8 @@ export const LOCATION_TYPES = [
   { value: 'warehouse', label: 'Warehouse' },
   { value: 'other', label: 'Other' },
 ]
-const typeLabel = (t) => LOCATION_TYPES.find((x) => x.value === t)?.label ?? t
+const typeLabel = (t) => (t === 'transit' ? 'In transit (system)' : (LOCATION_TYPES.find((x) => x.value === t)?.label ?? t))
+const isSystem = (l) => l.is_system || l.type === 'transit'
 const CODE_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*$/
 const STORE_FIELDS = ['name', 'address', 'phone', 'gstin', 'upi_id', 'state_code', 'invoice_prefix']
 
@@ -208,13 +209,17 @@ function StoreCard({ store, isAdmin, onEditStore, onLocation }) {
                   <span className="flex flex-wrap gap-1">
                     {l.is_sales_location && <Badge color="brand">Sales</Badge>}
                     {l.is_receiving_location && <Badge color="blue">Receiving</Badge>}
+                    {isSystem(l) && <Badge color="slate">System</Badge>}
                   </span>
+                  {isSystem(l) && <span className="mt-1 block text-xs text-slate-500">Holds stock sent from other stores until it is received</span>}
                 </td>
                 <td className="py-2">{l.is_active ? <Badge color="green">Active</Badge> : <Badge color="red">Inactive</Badge>}</td>
                 <td className="py-2 text-right">
-                  <Button variant="ghost" className="px-2" onClick={() => onLocation(store, l)} aria-label={`Edit location ${l.code}`}>
-                    <Pencil className="size-4" aria-hidden />
-                  </Button>
+                  {!isSystem(l) && (
+                    <Button variant="ghost" className="px-2" onClick={() => onLocation(store, l)} aria-label={`Edit location ${l.code}`}>
+                      <Pencil className="size-4" aria-hidden />
+                    </Button>
+                  )}
                 </td>
               </tr>
             ))}

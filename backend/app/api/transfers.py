@@ -63,7 +63,7 @@ def _out(db, user, store, t: StockTransfer, detail: bool = False):
     if not detail:
         return TransferOut.model_validate(data)
     items = [{"id": i.id, "variant_id": i.variant_id, "sku": i.variant.sku, "product_name": i.variant.product.name,
-              "size": i.variant.size, "color": i.variant.color, "quantity": i.quantity,
+              "size": i.variant.size, "color": i.variant.color, "unit": i.variant.product.unit, "quantity": i.quantity,
               "dispatched_qty": i.dispatched_qty, "received_qty": i.received_qty, "lost_qty": i.lost_qty,
               "in_transit_qty": i.in_transit_qty} for i in t.items]
     codes = dict(db.execute(select(StockLocation.id, StockLocation.code)

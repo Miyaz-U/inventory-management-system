@@ -1,4 +1,4 @@
-import { BarChart3, Building2, Bot, Boxes, Contact, History, LayoutDashboard, PackagePlus, Receipt, ScanBarcode, Settings, Shirt, ShoppingCart, Tags, Truck, UserCircle, Users } from 'lucide-react'
+import { ArrowLeftRight, BarChart3, Building2, Bot, Boxes, Contact, History, LayoutDashboard, PackagePlus, Receipt, ScanBarcode, Settings, Shirt, ShoppingCart, Tags, Truck, UserCircle, Users } from 'lucide-react'
 
 const ALL = ['admin', 'manager', 'cashier']
 const MGR = ['admin', 'manager']
@@ -15,6 +15,7 @@ export const NAV = [
   { to: '/catalog', label: 'Brands & categories', icon: Tags, roles: MGR, section: 'Catalogue' },
   { to: '/inventory', label: 'Stock', icon: Boxes, roles: MGR, section: 'Inventory' },
   { to: '/movements', label: 'Stock movements', icon: History, roles: MGR, section: 'Inventory' },
+  { to: '/transfers', label: 'Stock transfers', icon: ArrowLeftRight, roles: MGR, section: 'Inventory' },
   { to: '/replenishment', label: 'Replenishment', icon: PackagePlus, roles: MGR, section: 'Inventory' },
   { to: '/purchases', label: 'Purchases', icon: ShoppingCart, roles: MGR, section: 'Purchasing' },
   { to: '/suppliers', label: 'Suppliers', icon: Truck, roles: MGR, section: 'Purchasing' },
@@ -25,7 +26,7 @@ export const NAV = [
 ]
 
 // Extra routes that are not in the menu: [path prefix, roles]
-const EXTRA = [['/products/new', MGR], ['/products/', ALL], ['/purchases/', MGR], ['/labels', MGR], ['/sales/', ALL]]
+const EXTRA = [['/products/new', MGR], ['/products/', ALL], ['/purchases/', MGR], ['/labels', MGR], ['/sales/', ALL], ['/transfers/', MGR]]
 
 export const navFor = (role) => NAV.filter((n) => n.roles.includes(role))
 export function canAccess(role, path) {

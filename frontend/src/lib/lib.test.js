@@ -20,7 +20,7 @@ describe('format', () => {
 describe('nav permissions', () => {
   it('filters navigation by role', () => {
     const sales = ['/pos', '/sales', '/customers']
-    const all = ['/dashboard', ...sales, '/reports', '/assistant', '/products', '/catalog', '/inventory', '/movements', '/replenishment', '/purchases', '/suppliers']
+    const all = ['/dashboard', ...sales, '/reports', '/assistant', '/products', '/catalog', '/inventory', '/movements', '/transfers', '/replenishment', '/purchases', '/suppliers']
     expect(navFor('admin').map((n) => n.to)).toEqual([...all, '/stores', '/users', '/settings', '/profile'])
     expect(navFor('manager').map((n) => n.to)).toEqual([...all, '/stores', '/profile'])
     expect(navFor('cashier').map((n) => n.to)).toEqual([...sales, '/products', '/profile'])
@@ -43,6 +43,11 @@ describe('nav permissions', () => {
     expect(canAccess('manager', '/replenishment')).toBe(true)
     expect(canAccess('admin', '/replenishment')).toBe(true)
     expect(canAccess('cashier', '/purchases/orders/1')).toBe(false)
+    // stock transfers (multi-store Phase 2): managers and admins only
+    expect(canAccess('cashier', '/transfers')).toBe(false)
+    expect(canAccess('cashier', '/transfers/4')).toBe(false)
+    expect(canAccess('manager', '/transfers/new')).toBe(true)
+    expect(canAccess('manager', '/transfers/4/edit')).toBe(true)
     expect(canAccess('cashier', '/purchases/orders/new')).toBe(false)
     expect(canAccess('manager', '/purchases/orders/1/edit')).toBe(true)
     expect(canAccess('cashier', '/suppliers')).toBe(false)

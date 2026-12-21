@@ -17,6 +17,7 @@ import Profile from './pages/Profile.jsx'
 import { PurchaseDetail, PurchaseList, PurchaseNew } from './pages/Purchases.jsx'
 import { PODetail, POForm } from './pages/PurchaseOrders.jsx'
 import Suppliers from './pages/Suppliers.jsx'
+import { TransferDetail, TransferForm, TransferList } from './pages/Transfers.jsx'
 import Settings from './pages/Settings.jsx'
 import Stores from './pages/Stores.jsx'
 import Users from './pages/Users.jsx'
@@ -81,6 +82,10 @@ export default function App() {
         <Route path="/catalog" element={guarded('/catalog', <Catalog />)} />
         <Route path="/inventory" element={guarded('/inventory', <Inventory />)} />
         <Route path="/movements" element={guarded('/movements', <Movements />)} />
+        <Route path="/transfers" element={guarded('/transfers', <TransferList />)} />
+        <Route path="/transfers/new" element={guarded('/transfers/new', <TransferForm />)} />
+        <Route path="/transfers/:id" element={guarded(null, <TransferDetail />)} />
+        <Route path="/transfers/:id/edit" element={guarded(null, <TransferForm />)} />
         <Route path="/suppliers" element={guarded('/suppliers', <Suppliers />)} />
         <Route path="/purchases" element={guarded('/purchases', <PurchaseList />)} />
         <Route path="/purchases/new" element={guarded(null, <PurchaseNew />)} />
