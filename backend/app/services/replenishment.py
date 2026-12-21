@@ -553,7 +553,8 @@ def analyse_variant(ctx: Context, vid: int, historical: bool = False) -> dict:
     # times); with no eligible supplier it is the need for the configured default lead time.
     basis = cmp["common_qty_lead_time_days"] if cmp["common_required_qty"] is not None else lead
     need = qty_for(basis)
-    qty = rec["quantity"] if rec else round_up(need, ONE)
+    # The plan quantity is before any supplier minimum: going up to an MOQ is the manager's decision at approval.
+    qty = rec["base_quantity"] if rec else round_up(need, ONE)
     order_by_dates = [d - timedelta(days=lead) for d in [so["stock_out_date"], *prep_dates] if d is not None]
     order_by = min(order_by_dates, default=None)
     arrival = ctx.d0 + timedelta(days=lead)
@@ -751,7 +752,9 @@ def approve(db: Session, rec_id: int, user: User, supplier_id: int | None, accep
     if unit_price is None:
         raise DomainError("Confirm the unit price before approving (the comparison price is reference only)",
                           "price_confirmation_required")
-    qty = Decimal(row["quantity"])
+    # Before the supplier's minimum ("quantity" in plans saved before the MOQ display fix); the MOQ-adjusted quantity
+    # is used only when the manager accepts it below.
+    qty = Decimal(row["base_quantity"] if "base_quantity" in row else row["quantity"])
     if qty <= 0:
         raise DomainError("The calculated quantity for this supplier is zero: nothing to order", "zero_quantity")
     decision = None

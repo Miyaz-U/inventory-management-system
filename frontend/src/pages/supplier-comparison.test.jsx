@@ -49,13 +49,33 @@ describe('supplier comparison', () => {
     expect(within(screen.getByText('Royal Textiles').closest('tr')).queryByText('Recommended')).toBeNull()
   })
 
-  it('shows the MOQ choice and its total without changing the quantity', () => {
-    const r = { ...quoted(4, 'Bulk Mills', '1400', 7, '0', '1400', '1'), moq: { min_order_qty: '5', adjusted_qty: '5', extra_units: '4', extra_cost: '5600', decision: 'needs manager decision', adjusted_total_cost: '7000' } }
-    render(<SupplierComparison s={{ ...BOMBER, suppliers: [r] }} />)
-    const row = cells('Bulk Mills')
+  // Fashion Wholesale Hub with a minimum order of 5, as the API now returns it: need 1, supplies 5.
+  const fwhMoq = {
+    ...quoted(3, 'Fashion Wholesale Hub', '1480', 10, '150', '7550', '1'), base_quantity: '1', quantity: '5', goods_cost: '7400',
+    price_list: { source: 'price_list_variant', unit_price: '1480', date: '2026-12-21', valid_until: '2027-12-31', min_order_qty: '5', pack_size: '1' },
+    used: { source: 'price_list_variant', unit_price: '1480', date: '2026-12-21', valid_until: '2027-12-31', min_order_qty: '5', pack_size: '1' },
+    moq: { min_order_qty: '5', adjusted_qty: '5', extra_units: '4', extra_cost: '5920', decision: 'needs manager decision', adjusted_total_cost: '7550' },
+  }
+
+  it('MOQ above the need: quantity, goods and total are at the minimum, with the extra units and the decision shown', () => {
+    render(<SupplierComparison s={{ ...BOMBER, suppliers: [BOMBER.suppliers[0], BOMBER.suppliers[1], fwhMoq] }} />)
+    const row = cells('Fashion Wholesale Hub')
+    expect(row[5]).toMatch(/^5/)
+    expect(screen.getByTestId('moq-extra-3')).toHaveTextContent('1 needed + 4 extra (minimum order)')
+    expect(row[6]).toContain('Min 5: +4 units, +₹5,920.00')
+    expect(row[6]).toContain('the manager decides when approving')
+    expect(row[7]).toContain('7,400')
+    expect(row[8]).toContain('7,550')
+    expect(within(screen.getByText('Sunrise Garments Pvt Ltd').closest('tr')).getByText('Recommended')).toBeInTheDocument()
+  })
+
+  it('MOQ equal to the need or none: no extra units and no decision note', () => {
+    render(<SupplierComparison s={{ ...BOMBER, suppliers: [BOMBER.suppliers[2]] }} />)
+    const row = cells('Fashion Wholesale Hub')
     expect(row[5]).toMatch(/^1/)
-    expect(row[6]).toContain('Min 5: +4 units')
-    expect(row[6]).toContain('total ₹7,000.00 (manager decides)')
+    expect(screen.queryByTestId('moq-extra-3')).toBeNull()
+    expect(row[6]).not.toContain('manager decides')
+    expect(row[8]).toContain('1,630')
   })
 })
 
