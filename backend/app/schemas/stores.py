@@ -66,6 +66,7 @@ class LocationOut(ORM):
     is_active: bool
     is_sales_location: bool
     is_receiving_location: bool
+    is_system: bool = False
 
 
 class StoreOut(ORM):

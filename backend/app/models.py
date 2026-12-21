@@ -29,7 +29,8 @@ Qty = Numeric(12, 3)
 ROLES = ("admin", "manager", "cashier")
 UNITS = ("pcs", "pair", "set", "m")
 GENDERS = ("men", "women", "unisex", "boys", "girls")
-MOVEMENT_TYPES = ("stock_in", "purchase", "sale", "return", "stock_out", "adjustment")
+MOVEMENT_TYPES = ("stock_in", "purchase", "sale", "return", "stock_out", "adjustment", "transfer_out", "transfer_in",
+                  "transit_loss")
 PAYMENT_METHODS = ("cash", "upi", "card", "exchange")  # exchange = credit from a returned item
 PO_STATUSES = ("draft", "pending", "approved", "rejected", "partially_received", "received", "cancelled",
                "closed_short")
@@ -37,7 +38,9 @@ FESTIVAL_TYPES = ("festival", "season", "promotion", "other")
 LEAD_TIME_SOURCES = ("supplier", "default", "manual")
 RECOMMENDATION_STATUSES = ("open", "approved", "dismissed", "ordered")
 MOQ_DECISIONS = ("pending", "accepted", "declined")
-LOCATION_TYPES = ("warehouse", "retail_floor", "backroom", "other")
+LOCATION_TYPES = ("warehouse", "retail_floor", "backroom", "other", "transit")  # transit: system, one per store
+TRANSFER_STATUSES = ("draft", "submitted", "approved", "rejected", "dispatched", "partially_received", "received",
+                     "cancelled", "closed_short")
 SPIKE_CLASSES = ("calendar", "normal", "isolated_spike", "confirmed_change", "skipped")
 
 
@@ -122,6 +125,7 @@ class StockLocation(TimestampMixin, Base):
         Index("uq_store_sales_location", "store_id", unique=True, sqlite_where=text("is_sales_location = 1")),
         Index("uq_store_receiving_location", "store_id", unique=True,
               sqlite_where=text("is_receiving_location = 1")),
+        Index("uq_store_transit_location", "store_id", unique=True, sqlite_where=text("type = 'transit'")),
     )
     store_id: Mapped[int] = mapped_column(ForeignKey("stores.id"), index=True)
     code: Mapped[str] = mapped_column(String(20))
@@ -133,6 +137,12 @@ class StockLocation(TimestampMixin, Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
     store: Mapped[Store] = relationship(back_populates="locations")
+
+    @property
+    def is_system(self) -> bool:
+        """The store's In-transit location: holds stock dispatched to this store and not yet received. It is never
+        sold from, received into, counted or edited by hand; only stock transfers move stock in and out of it."""
+        return self.type == "transit"
 
 
 class UserStoreAccess(Base):
@@ -576,6 +586,87 @@ class PurchaseOrderReceipt(TimestampMixin, Base):
 
     purchase_order: Mapped[PurchaseOrder] = relationship(back_populates="receipts")
     purchase: Mapped[Purchase | None] = relationship()
+
+
+class StockTransfer(TimestampMixin, Base):
+    """Stock sent from one store to another (multi-store Phase 2). Moves between locations of one store are immediate
+    and need no transfer record. Dispatch moves the stock from the source location into the destination store's
+    In-transit location; each receipt moves it from there to the destination location."""
+    __tablename__ = "stock_transfers"
+    __table_args__ = (
+        CheckConstraint(_in("status", TRANSFER_STATUSES), name="status"),
+        CheckConstraint("from_location_id <> to_location_id", name="different_locations"),
+    )
+    number: Mapped[str] = mapped_column(String(20), unique=True)
+    from_location_id: Mapped[int] = mapped_column(ForeignKey("stock_locations.id"), index=True)
+    to_location_id: Mapped[int] = mapped_column(ForeignKey("stock_locations.id"), index=True)
+    transit_location_id: Mapped[int] = mapped_column(ForeignKey("stock_locations.id"), index=True)
+    status: Mapped[str] = mapped_column(String(20), default="draft", index=True)
+    notes: Mapped[str] = mapped_column(String(300), default="")
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    submitted_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    approved_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    rejected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    rejected_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cancelled_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    dispatched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    dispatched_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # received in full or closed short
+    closed_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    status_reason: Mapped[str] = mapped_column(String(300), default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+
+    from_location: Mapped[StockLocation] = relationship(foreign_keys=[from_location_id])
+    to_location: Mapped[StockLocation] = relationship(foreign_keys=[to_location_id])
+    transit_location: Mapped[StockLocation] = relationship(foreign_keys=[transit_location_id])
+    items: Mapped[list["StockTransferItem"]] = relationship(
+        back_populates="transfer", cascade="all, delete-orphan", order_by="StockTransferItem.id")
+    receipts: Mapped[list["StockTransferReceipt"]] = relationship(
+        back_populates="transfer", order_by="StockTransferReceipt.id")
+    __mapper_args__ = {"version_id_col": version}
+
+
+class StockTransferItem(Base):
+    __tablename__ = "stock_transfer_items"
+    __table_args__ = (
+        UniqueConstraint("transfer_id", "variant_id", name="uq_transfer_item_variant"),
+        CheckConstraint("quantity > 0", name="positive"),
+        CheckConstraint("dispatched_qty >= 0 AND dispatched_qty <= quantity", name="dispatched_le_requested"),
+        CheckConstraint("received_qty >= 0 AND lost_qty >= 0 AND received_qty + lost_qty <= dispatched_qty",
+                        name="received_le_dispatched"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    transfer_id: Mapped[int] = mapped_column(ForeignKey("stock_transfers.id", ondelete="CASCADE"), index=True)
+    variant_id: Mapped[int] = mapped_column(ForeignKey("product_variants.id"), index=True)
+    quantity: Mapped[Decimal] = mapped_column(Qty)  # requested
+    dispatched_qty: Mapped[Decimal] = mapped_column(Qty, default=Decimal("0"))
+    received_qty: Mapped[Decimal] = mapped_column(Qty, default=Decimal("0"))
+    # Dispatched but never received, written off by "close short" (a transit_loss movement).
+    lost_qty: Mapped[Decimal] = mapped_column(Qty, default=Decimal("0"))
+
+    transfer: Mapped[StockTransfer] = relationship(back_populates="items")
+    variant: Mapped[ProductVariant] = relationship()
+
+    @property
+    def in_transit_qty(self) -> Decimal:
+        return Decimal(self.dispatched_qty) - Decimal(self.received_qty) - Decimal(self.lost_qty)
+
+
+class StockTransferReceipt(TimestampMixin, Base):
+    __tablename__ = "stock_transfer_receipts"
+    __table_args__ = (UniqueConstraint("transfer_id", "delivery_reference", name="uq_transfer_delivery_reference"),)
+    transfer_id: Mapped[int] = mapped_column(ForeignKey("stock_transfers.id"), index=True)
+    delivery_reference: Mapped[str] = mapped_column(String(50))  # normalised: trimmed, upper case
+    request_fingerprint: Mapped[str] = mapped_column(String(64))
+    request: Mapped[dict] = mapped_column(JSON, default=dict)
+    received_date: Mapped[date] = mapped_column(Date)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+
+    transfer: Mapped[StockTransfer] = relationship(back_populates="receipts")
 
 
 class SpikeDayClassification(Base):
