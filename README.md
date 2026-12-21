@@ -2,7 +2,8 @@
 
 A system for tracking and managing product inventory, including stock levels and item records.
 
-This repository contains a **basic, single-store fashion retail inventory and POS system** with a
+This repository contains a **basic fashion retail inventory and POS system** (one or more stores, each with
+its own stock locations) with a
 zero-cost AI assistant: products with size/colour variants, barcode billing with GST, stock control,
 purchases and purchase orders, customers, returns/exchanges, reports, stock replenishment planning
 (demand forecast, festival calendar, supplier price comparison), and four read-only AI agents.
@@ -28,11 +29,14 @@ purchases and purchase orders, customers, returns/exchanges, reports, stock repl
 | Reports | Daily sales (refunds, payment mix, top products), inventory valuation, low stock — all with CSV download |
 | AI assistant | Four agents (see below); answers show the agents used, key figures, findings, advice-only recommendations and the supporting data; usage limits and a run history |
 | Themes | Light, Dark and System (default) themes, saved per browser; see [Themes and accessibility](#themes-and-accessibility) |
-| Administration | Users and roles (admin, manager, cashier), store settings (GST slabs, discount limit, return window, invoice prefix, UPI ID, store state), audit log |
+| Stores | Several stores, each with stock locations (e.g. retail floor, backroom, warehouse); stock is kept per variant and location; a store switcher for users with more than one store; POS sells from the store's sales location and purchases arrive at its receiving location |
+| Administration | Users and roles (admin, manager, cashier) with store assignment, store settings (GST slabs, discount limit, return window, invoice prefix, UPI ID, store state), audit log |
 
 **Roles:** *admin* — everything; *manager* — everything except users and store settings;
 *cashier* — POS, sales history, customers and product lookup (no costs, returns, reports, purchasing,
 replenishment or AI). Purchase-order approval and replenishment are for managers and admins.
+Admins can use every store and create stores; managers work in the stores assigned to them and manage their
+locations; a cashier is assigned exactly one store.
 
 ## AI agents
 
@@ -201,6 +205,16 @@ The backend then serves the built app from `frontend\dist` at <http://localhost:
 on your network can use `http://<this-PC-IP>:8000`). For real use set `ENVIRONMENT=production` and a
 long random `SECRET_KEY` in `backend\.env`.
 
+### Updating an existing database
+
+The migrations run automatically when you start `app.seed`. The multi-store update moves your existing stock
+into store `MAIN`, location `MAIN-STOCK`, without changing any quantity. Back up first, with the backend stopped:
+
+```bat
+copy retail.db retail_backup.db
+uv run python -m app.seed
+```
+
 ### Start again with fresh demo data
 
 Stop the backend (Ctrl + C in its window), then from the `backend` folder:
@@ -291,10 +305,13 @@ docs\      architecture, roadmap, checklist, Ollama Windows guide
 
 ## Limitations
 
-**Out of scope by design:** single store and stock location (no multi-store/warehouse or stock
-transfers), no loyalty, promotion engine, e-invoicing/e-way bills, payment-gateway integration
+**Multiple stores (Phase 1):** stores and locations keep separate stock, but there are no stock transfers
+between locations or stores yet, and returns go back to the store of the original sale. Suppliers, price
+history, customers and the festival calendar are shared by all stores.
+
+**Out of scope by design:** no loyalty, promotion engine, e-invoicing/e-way bills, payment-gateway integration
 (payments are recorded, not processed), offline billing or batch/expiry tracking. GST defaults are
-editable and should be confirmed with your tax adviser. SQLite suits one store; the models avoid
+editable and should be confirmed with your tax adviser. SQLite suits a small business on one server; the models avoid
 SQLite-only features, but PostgreSQL has not been tested.
 
 **Replenishment forecasting** is a transparent, rule-based method (sales rates with trend, seasonal
