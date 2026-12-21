@@ -21,6 +21,8 @@ from app.models import (
     Sale,
     SaleItem,
     SalesReturn,
+    StockLocation,
+    Store,
     StoreSettings,
     User,
 )
@@ -38,6 +40,7 @@ sale_load = (
     selectinload(Sale.returns).selectinload(SalesReturn.items),
     joinedload(Sale.customer),
     joinedload(Sale.cashier),
+    joinedload(Sale.location),
 )
 
 
@@ -48,8 +51,10 @@ def _discount_amount(d: Discount | None, base: Decimal) -> Decimal:
 
 
 def quote(db: Session, lines: list[CartLine], bill_discount: Discount | None, s: StoreSettings,
-          user: User) -> dict:
-    """Price a cart. Problems are collected in `errors`; checkout refuses a quote with errors."""
+          user: User, location: StockLocation) -> dict:
+    """Price a cart. Problems are collected in `errors`; checkout refuses a quote with errors.
+
+    Stock is checked at `location` (the store's sales location); stock at other locations cannot be sold."""
     errors: list[str] = []
     ids = {ln.variant_id for ln in lines}
     variants = {
@@ -57,6 +62,7 @@ def quote(db: Session, lines: list[CartLine], bill_discount: Discount | None, s:
             select(ProductVariant).options(joinedload(ProductVariant.product)).where(ProductVariant.id.in_(ids))
         )
     }
+    stock_at = {vid: inventory.location_qty(db, v, location) for vid, v in variants.items()}
     priced = []
     for ln in lines:
         v = variants.get(ln.variant_id)
@@ -102,12 +108,12 @@ def quote(db: Session, lines: list[CartLine], bill_discount: Discount | None, s:
             "quantity": p["quantity"], "unit_price": money(v.price), "mrp": money(v.product.mrp),
             "line_discount": p["line_discount"], "bill_discount_share": share, "discount": discount,
             "net_amount": net, "gst_rate": rate, "taxable_value": taxable, "tax_amount": tax,
-            "stock_qty": qty(v.stock_qty), "unit_cost": Decimal(v.avg_cost),
+            "stock_qty": stock_at[v.id], "unit_cost": Decimal(v.avg_cost),
         })
     for vid, q in wanted.items():
         v = variants[vid]
-        if q > Decimal(v.stock_qty):
-            errors.append(f"{v.sku}: only {Decimal(v.stock_qty).normalize():f} in stock")
+        if q > stock_at[vid]:
+            errors.append(f"{v.sku}: only {stock_at[vid].normalize():f} in stock")
 
     subtotal = sum((ln["unit_price"] * ln["quantity"] for ln in out_lines), ZERO)
     subtotal = money(subtotal)
@@ -150,11 +156,12 @@ def _validate_payments(payments: list[PaymentIn], due: Decimal) -> tuple[list[tu
     return rows, change
 
 
-def _create_sale(db: Session, q: dict, rows: list[tuple[str, Decimal, str]], user: User, s: StoreSettings,
-                 customer_id: int | None, key: str) -> Sale:
+def _create_sale(db: Session, q: dict, rows: list[tuple[str, Decimal, str]], user: User, store: Store,
+                 location: StockLocation, customer_id: int | None, key: str) -> Sale:
     if customer_id is not None and db.get(Customer, customer_id) is None:
         raise NotFound("Customer not found")
-    sale = Sale(invoice_no=next_number(db, s.invoice_prefix, today_local()), customer_id=customer_id,
+    sale = Sale(invoice_no=next_number(db, store.invoice_prefix, today_local()), customer_id=customer_id,
+                location_id=location.id,
                 cashier_id=user.id, subtotal=q["subtotal"], discount_total=q["discount_total"],
                 taxable_total=q["taxable_total"], cgst=q["cgst"], sgst=q["sgst"], round_off=q["round_off"],
                 total=q["total"], status="completed", idempotency_key=key)
@@ -168,7 +175,7 @@ def _create_sale(db: Session, q: dict, rows: list[tuple[str, Decimal, str]], use
             tax_amount=ln["tax_amount"], unit_cost=ln["unit_cost"], returned_qty=ZERO,
         ))
         inventory.apply_movement(db, q["_variants"][ln["variant_id"]], -ln["quantity"], "sale", user,
-                                 ref_type="sale", ref_id=sale.id, reason=sale.invoice_no)
+                                 ref_type="sale", ref_id=sale.id, reason=sale.invoice_no, location=location)
     for method, amount, ref in rows:
         sale.payments.append(Payment(method=method, amount=amount, reference=ref, direction="in"))
     db.flush()
@@ -186,17 +193,19 @@ def _replay(existing: Sale, user: User) -> Sale:
     return existing
 
 
-def checkout(db: Session, data: CheckoutIn, user: User, s: StoreSettings) -> tuple[Sale, Decimal]:
-    """Create a bill atomically. Repeating the same idempotency_key returns the original bill."""
+def checkout(db: Session, data: CheckoutIn, user: User, s: StoreSettings, store: Store,
+             location: StockLocation) -> tuple[Sale, Decimal]:
+    """Create a bill atomically at the store's sales location. Repeating the same idempotency_key returns the
+    original bill."""
     existing = find_by_key(db, data.idempotency_key)
     if existing:
         return _replay(existing, user), ZERO
-    q = quote(db, data.lines, data.bill_discount, s, user)
+    q = quote(db, data.lines, data.bill_discount, s, user, location)
     if q["errors"]:
         raise DomainError("; ".join(q["errors"]), "invalid_cart")
     rows, change = _validate_payments(data.payments, q["total"])
     try:
-        sale = _create_sale(db, q, rows, user, s, data.customer_id, data.idempotency_key)
+        sale = _create_sale(db, q, rows, user, store, location, data.customer_id, data.idempotency_key)
         audit.log(db, user.id, "sale.create", "sale", sale.id, invoice_no=sale.invoice_no, total=str(sale.total))
         db.commit()
     except IntegrityError:
@@ -214,9 +223,10 @@ def checkout(db: Session, data: CheckoutIn, user: User, s: StoreSettings) -> tup
 # ---------------------------------------------------------------- returns
 
 
-def get_sale(db: Session, sale_id: int) -> Sale:
+def get_sale(db: Session, sale_id: int, store: Store | None = None) -> Sale:
+    """A sale; with `store`, only a sale made at one of that store's locations (others read as not found)."""
     sale = db.scalar(select(Sale).options(*sale_load).where(Sale.id == sale_id))
-    if sale is None:
+    if sale is None or (store is not None and sale.location.store_id != store.id):
         raise NotFound("Sale not found")
     return sale
 
@@ -260,8 +270,10 @@ def _build_return(db: Session, sale: Sale, items: list[ReturnLineIn], reason: st
         ret.items.append(ReturnItem(sale_item_id=it.id, quantity=q, refund_amount=refund, tax_amount=tax))
         it.returned_qty = Decimal(it.returned_qty) + q
         raw_total += refund
+        # Returned goods go back to the location the sale was made from (Phase 1: no cross-store returns).
         inventory.apply_movement(db, variants[it.variant_id], q, "return", user, unit_cost=Decimal(it.unit_cost),
-                                 ref_type="return", ref_id=ret.id, reason=f"{ret.number} ({sale.invoice_no})")
+                                 ref_type="return", ref_id=ret.id, reason=f"{ret.number} ({sale.invoice_no})",
+                                 location=sale.location)
 
     previous = sum((Decimal(r.refund_total) for r in sale.returns if r.id != ret.id), ZERO)
     fully = all(Decimal(it.returned_qty) == Decimal(it.quantity) for it in sale.items)
@@ -273,8 +285,9 @@ def _build_return(db: Session, sale: Sale, items: list[ReturnLineIn], reason: st
     return ret
 
 
-def create_return(db: Session, sale_id: int, data: ReturnIn, user: User, s: StoreSettings) -> SalesReturn:
-    sale = get_sale(db, sale_id)
+def create_return(db: Session, sale_id: int, data: ReturnIn, user: User, s: StoreSettings,
+                  store: Store) -> SalesReturn:
+    sale = get_sale(db, sale_id, store)
     try:
         ret = _build_return(db, sale, data.items, data.reason, user, s, data.refund_method)
         if ret.refund_total > ZERO:
@@ -289,7 +302,8 @@ def create_return(db: Session, sale_id: int, data: ReturnIn, user: User, s: Stor
     return ret
 
 
-def create_exchange(db: Session, sale_id: int, data: ExchangeIn, user: User, s: StoreSettings) -> dict:
+def create_exchange(db: Session, sale_id: int, data: ExchangeIn, user: User, s: StoreSettings, store: Store,
+                    location: StockLocation) -> dict:
     """Return items and sell replacements in one transaction; the return credit pays the new bill first."""
     existing = find_by_key(db, data.idempotency_key)
     if existing:
@@ -301,10 +315,10 @@ def create_exchange(db: Session, sale_id: int, data: ExchangeIn, user: User, s: 
         credit = sum((Decimal(p.amount) for p in existing.payments if p.method == "exchange"), ZERO)
         return {"sales_return": ret, "sale": existing, "credit_used": money(credit),
                 "refund_due": money(Decimal(ret.refund_total) - credit) if ret else ZERO}
-    original = get_sale(db, sale_id)
+    original = get_sale(db, sale_id, store)
     try:
         ret = _build_return(db, original, data.return_items, data.reason, user, s, "exchange")
-        q = quote(db, data.new_lines, data.bill_discount, s, user)
+        q = quote(db, data.new_lines, data.bill_discount, s, user, location)
         if q["errors"]:
             raise DomainError("; ".join(q["errors"]), "invalid_cart")
         credit = Decimal(ret.refund_total)
@@ -312,7 +326,7 @@ def create_exchange(db: Session, sale_id: int, data: ExchangeIn, user: User, s: 
         rows, _change = _validate_payments(data.payments, q["total"] - credit_used)
         if credit_used > ZERO:
             rows.insert(0, ("exchange", money(credit_used), ret.number))
-        sale = _create_sale(db, q, rows, user, s, original.customer_id, data.idempotency_key)
+        sale = _create_sale(db, q, rows, user, store, location, original.customer_id, data.idempotency_key)
         refund_due = money(credit - credit_used)
         if refund_due > ZERO:
             ret.refund_method = data.refund_method

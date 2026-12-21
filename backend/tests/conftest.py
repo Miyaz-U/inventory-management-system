@@ -14,6 +14,7 @@ _config.get_settings.cache_clear()
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
 from app.api import auth as auth_api
@@ -22,6 +23,7 @@ from app.core.db import Base
 from app.core.security import hash_password
 from app.main import create_app
 from app.models import StoreSettings, User
+from app.services.stores import ensure_default_store, grant_access
 
 
 @pytest.fixture
@@ -39,6 +41,10 @@ def db(engine):
         s.add(StoreSettings(id=1))
         for name, role in (("admin", "admin"), ("manager", "manager"), ("cashier", "cashier")):
             s.add(User(username=name, full_name=name.title(), role=role, password_hash=hash_password("password123")))
+        s.flush()
+        main = ensure_default_store(s)
+        for u in s.scalars(select(User)):
+            grant_access(s, u, main)
         s.commit()
         yield s
 

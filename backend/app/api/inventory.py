@@ -4,11 +4,11 @@ from sqlalchemy.orm import joinedload
 
 from app.api.catalog import _variant_load, to_search_out
 from app.api.pagination import PageParams, paginate
-from app.core.deps import DB, ManagerUser
+from app.core.deps import DB, ActiveStore, ManagerUser
 from app.models import Product, ProductVariant, StockMovement, User
 from app.schemas.catalog import MovementOut, StockAdjust, StockChange, StockOut, VariantSearchOut
 from app.schemas.common import Page
-from app.services import inventory
+from app.services import inventory, stores
 from app.services.queries import low_stock_condition
 
 router = APIRouter(prefix="/inventory", tags=["inventory"])
@@ -68,32 +68,36 @@ def movements(_: ManagerUser, db: DB, p: PageParams = Depends(), variant_id: int
     users = {u.id: u.full_name for u in db.scalars(select(User))}
     page["items"] = [MovementOut.model_validate({
         **{c: getattr(m, c) for c in ("id", "created_at", "variant_id", "type", "quantity", "balance_after",
-                                     "unit_cost", "reason", "ref_type", "ref_id", "user_id")},
+                                     "unit_cost", "reason", "ref_type", "ref_id", "user_id", "location_id")},
+        "location_code": m.location.code if m.location else None,
         "sku": m.variant.sku, "product_name": m.variant.product.name, "size": m.variant.size,
         "color": m.variant.color, "user_name": users.get(m.user_id)}) for m in page["items"]]
     return page
 
 
 @router.post("/stock-in", response_model=VariantSearchOut)
-def stock_in(body: StockChange, user: ManagerUser, db: DB):
+def stock_in(body: StockChange, user: ManagerUser, store: ActiveStore, db: DB):
     v = _variant(db, body.variant_id)
-    inventory.stock_in(db, v, body.quantity, user, body.unit_cost, body.reason)
+    loc = stores.resolve_location(db, user, store, body.location_id, "manual")
+    inventory.stock_in(db, v, body.quantity, user, body.unit_cost, body.reason, location=loc)
     db.commit()
     return to_search_out(_variant(db, v.id))
 
 
 @router.post("/stock-out", response_model=VariantSearchOut)
-def stock_out(body: StockOut, user: ManagerUser, db: DB):
+def stock_out(body: StockOut, user: ManagerUser, store: ActiveStore, db: DB):
     v = _variant(db, body.variant_id)
-    inventory.stock_out(db, v, body.quantity, user, body.reason, body.note)
+    loc = stores.resolve_location(db, user, store, body.location_id, "manual")
+    inventory.stock_out(db, v, body.quantity, user, body.reason, body.note, location=loc)
     db.commit()
     return to_search_out(_variant(db, v.id))
 
 
 @router.post("/adjust", response_model=VariantSearchOut)
-def adjust(body: StockAdjust, user: ManagerUser, db: DB, response: Response):
+def adjust(body: StockAdjust, user: ManagerUser, store: ActiveStore, db: DB, response: Response):
     v = _variant(db, body.variant_id)
-    if inventory.adjust_to(db, v, body.counted_qty, user, body.reason) is None:
+    loc = stores.resolve_location(db, user, store, body.location_id, "manual")
+    if inventory.adjust_to(db, v, body.counted_qty, user, body.reason, location=loc) is None:
         response.headers["X-No-Change"] = "1"
     db.commit()
     return to_search_out(_variant(db, v.id))

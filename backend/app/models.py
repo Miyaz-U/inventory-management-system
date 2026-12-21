@@ -1,4 +1,4 @@
-"""All SQLAlchemy models (single-store fashion retail)."""
+"""All SQLAlchemy models (fashion retail: stores, each with one or more stock locations)."""
 
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -10,6 +10,7 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     Numeric,
     String,
@@ -17,6 +18,7 @@ from sqlalchemy import (
     UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.sql import text
 
 from app.core.db import Base
 
@@ -35,6 +37,7 @@ FESTIVAL_TYPES = ("festival", "season", "promotion", "other")
 LEAD_TIME_SOURCES = ("supplier", "default", "manual")
 RECOMMENDATION_STATUSES = ("open", "approved", "dismissed", "ordered")
 MOQ_DECISIONS = ("pending", "accepted", "declined")
+LOCATION_TYPES = ("warehouse", "retail_floor", "backroom", "other")
 SPIKE_CLASSES = ("calendar", "normal", "isolated_spike", "confirmed_change", "skipped")
 
 
@@ -60,6 +63,14 @@ class User(TimestampMixin, Base):
     role: Mapped[str] = mapped_column(String(16))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
 
+    store_access: Mapped[list["UserStoreAccess"]] = relationship(cascade="all, delete-orphan",
+                                                                 order_by="UserStoreAccess.store_id")
+
+    @property
+    def store_ids(self) -> list[int]:
+        """Stores assigned to this user (administrators have none and may use every store)."""
+        return [a.store_id for a in self.store_access]
+
 
 class StoreSettings(Base):
     __tablename__ = "store_settings"
@@ -81,6 +92,54 @@ class StoreSettings(Base):
     state_code: Mapped[str] = mapped_column(String(2), default="", server_default="")
     replenishment_config: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     demo_data_info: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
+
+class Store(TimestampMixin, Base):
+    """A shop. Its details (name, address, GSTIN, UPI ID, state, invoice prefix) are per store; business-wide rules
+    stay in StoreSettings."""
+    __tablename__ = "stores"
+    code: Mapped[str] = mapped_column(String(20), unique=True)
+    name: Mapped[str] = mapped_column(String(120))
+    address: Mapped[str] = mapped_column(String(300), default="")
+    phone: Mapped[str] = mapped_column(String(20), default="")
+    gstin: Mapped[str] = mapped_column(String(15), default="")
+    upi_id: Mapped[str] = mapped_column(String(60), default="")
+    state_code: Mapped[str] = mapped_column(String(2), default="")
+    invoice_prefix: Mapped[str] = mapped_column(String(6), default="INV")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+    locations: Mapped[list["StockLocation"]] = relationship(back_populates="store", order_by="StockLocation.id")
+
+
+class StockLocation(TimestampMixin, Base):
+    """A place inside a store where stock is kept. At most one sales location (the tills sell from it) and one
+    receiving location (deliveries arrive there unless another is chosen) per store."""
+    __tablename__ = "stock_locations"
+    __table_args__ = (
+        UniqueConstraint("store_id", "code", name="uq_location_store_code"),
+        CheckConstraint(_in("type", LOCATION_TYPES), name="type"),
+        Index("uq_store_sales_location", "store_id", unique=True, sqlite_where=text("is_sales_location = 1")),
+        Index("uq_store_receiving_location", "store_id", unique=True,
+              sqlite_where=text("is_receiving_location = 1")),
+    )
+    store_id: Mapped[int] = mapped_column(ForeignKey("stores.id"), index=True)
+    code: Mapped[str] = mapped_column(String(20))
+    name: Mapped[str] = mapped_column(String(120))
+    type: Mapped[str] = mapped_column(String(20), default="retail_floor")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    is_sales_location: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_receiving_location: Mapped[bool] = mapped_column(Boolean, default=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+    store: Mapped[Store] = relationship(back_populates="locations")
+
+
+class UserStoreAccess(Base):
+    """Stores a manager or cashier may work in. Administrators can access every store without rows here."""
+    __tablename__ = "user_store_access"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    store_id: Mapped[int] = mapped_column(ForeignKey("stores.id"), primary_key=True, index=True)
 
 
 class Brand(TimestampMixin, Base):
@@ -175,6 +234,7 @@ class StockMovement(TimestampMixin, Base):
         CheckConstraint("balance_after >= 0", name="balance_non_negative"),
     )
     variant_id: Mapped[int] = mapped_column(ForeignKey("product_variants.id"), index=True)
+    location_id: Mapped[int] = mapped_column(ForeignKey("stock_locations.id"), index=True)
     type: Mapped[str] = mapped_column(String(16))
     quantity: Mapped[Decimal] = mapped_column(Qty)
     balance_after: Mapped[Decimal] = mapped_column(Qty)
@@ -185,6 +245,27 @@ class StockMovement(TimestampMixin, Base):
     user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
 
     variant: Mapped[ProductVariant] = relationship()
+    location: Mapped[StockLocation] = relationship()
+
+
+class InventoryBalance(Base):
+    """Stock of one variant at one location. ProductVariant.stock_qty is the total over all locations; both are
+    changed only by inventory.apply_movement, in the same transaction."""
+    __tablename__ = "inventory_balances"
+    __table_args__ = (
+        UniqueConstraint("variant_id", "location_id", name="uq_balance_variant_location"),
+        CheckConstraint("quantity >= 0", name="quantity_non_negative"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    variant_id: Mapped[int] = mapped_column(ForeignKey("product_variants.id"), index=True)
+    location_id: Mapped[int] = mapped_column(ForeignKey("stock_locations.id"), index=True)
+    quantity: Mapped[Decimal] = mapped_column(Qty, default=Decimal("0"))
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+    variant: Mapped[ProductVariant] = relationship()
+    location: Mapped[StockLocation] = relationship()
+    __mapper_args__ = {"version_id_col": version}
 
 
 class Purchase(TimestampMixin, Base):
@@ -197,8 +278,10 @@ class Purchase(TimestampMixin, Base):
     notes: Mapped[str] = mapped_column(String(300), default="")
     user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     purchase_order_id: Mapped[int | None] = mapped_column(ForeignKey("purchase_orders.id"), index=True)
+    location_id: Mapped[int] = mapped_column(ForeignKey("stock_locations.id"), index=True)  # where goods arrived
 
     supplier: Mapped[Supplier] = relationship()
+    location: Mapped[StockLocation] = relationship()
     items: Mapped[list["PurchaseItem"]] = relationship(back_populates="purchase", cascade="all, delete-orphan")
 
 
@@ -237,6 +320,7 @@ class Sale(TimestampMixin, Base):
     invoice_no: Mapped[str] = mapped_column(String(20), unique=True)
     customer_id: Mapped[int | None] = mapped_column(ForeignKey("customers.id"), index=True)
     cashier_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    location_id: Mapped[int] = mapped_column(ForeignKey("stock_locations.id"), index=True)  # where goods left from
     subtotal: Mapped[Decimal] = mapped_column(Money)
     discount_total: Mapped[Decimal] = mapped_column(Money)
     taxable_total: Mapped[Decimal] = mapped_column(Money)
@@ -249,6 +333,7 @@ class Sale(TimestampMixin, Base):
 
     customer: Mapped[Customer | None] = relationship()
     cashier: Mapped[User] = relationship()
+    location: Mapped[StockLocation] = relationship()
     items: Mapped[list["SaleItem"]] = relationship(back_populates="sale", cascade="all, delete-orphan")
     payments: Mapped[list["Payment"]] = relationship(
         primaryjoin="Sale.id == Payment.sale_id", cascade="all, delete-orphan"
@@ -421,6 +506,7 @@ class PurchaseOrder(TimestampMixin, Base):
     )
     number: Mapped[str] = mapped_column(String(20), unique=True)
     supplier_id: Mapped[int] = mapped_column(ForeignKey("suppliers.id"), index=True)
+    location_id: Mapped[int] = mapped_column(ForeignKey("stock_locations.id"), index=True)  # delivery location
     status: Mapped[str] = mapped_column(String(20), default="draft", index=True)
     expected_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     expected_date_source: Mapped[str | None] = mapped_column(String(10), nullable=True)
@@ -442,6 +528,7 @@ class PurchaseOrder(TimestampMixin, Base):
     version: Mapped[int] = mapped_column(Integer, default=1)
 
     supplier: Mapped[Supplier] = relationship()
+    location: Mapped[StockLocation] = relationship()
     items: Mapped[list["PurchaseOrderItem"]] = relationship(
         back_populates="purchase_order", cascade="all, delete-orphan", order_by="PurchaseOrderItem.id")
     receipts: Mapped[list["PurchaseOrderReceipt"]] = relationship(
@@ -495,10 +582,11 @@ class SpikeDayClassification(Base):
     """One frozen row per category-day (filled in R2): depends only on that day and earlier days."""
     __tablename__ = "spike_day_classifications"
     __table_args__ = (
-        UniqueConstraint("category_key", "day", name="uq_spike_category_day"),
+        UniqueConstraint("store_id", "category_key", "day", name="uq_spike_store_category_day"),
         CheckConstraint(_in("classification", SPIKE_CLASSES), name="classification"),
     )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    store_id: Mapped[int] = mapped_column(ForeignKey("stores.id"), index=True)
     category_key: Mapped[int] = mapped_column(Integer)  # category id, 0 = uncategorised
     day: Mapped[date] = mapped_column(Date, index=True)
     gross_units: Mapped[Decimal] = mapped_column(Qty)
@@ -512,7 +600,9 @@ class SpikeDayClassification(Base):
 
 class ReplenishmentPlan(TimestampMixin, Base):
     __tablename__ = "replenishment_plans"
-    __table_args__ = (UniqueConstraint("as_of_date", "input_fingerprint", name="uq_plan_date_fingerprint"),)
+    __table_args__ = (UniqueConstraint("store_id", "as_of_date", "input_fingerprint",
+                                       name="uq_plan_store_date_fingerprint"),)
+    store_id: Mapped[int] = mapped_column(ForeignKey("stores.id"), index=True)
     as_of: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     as_of_date: Mapped[date] = mapped_column(Date, index=True)
     input_fingerprint: Mapped[str] = mapped_column(String(64))
@@ -521,6 +611,7 @@ class ReplenishmentPlan(TimestampMixin, Base):
     backtest: Mapped[dict] = mapped_column(JSON, default=dict)
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
 
+    store: Mapped[Store] = relationship()
     recommendations: Mapped[list["ReplenishmentRecommendation"]] = relationship(
         back_populates="plan", cascade="all, delete-orphan", order_by="ReplenishmentRecommendation.id")
 

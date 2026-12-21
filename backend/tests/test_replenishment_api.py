@@ -61,8 +61,8 @@ def test_plan_on_demand_is_idempotent_and_manager_only(client, db, manager_h, ca
 def test_spike_rows_are_frozen_and_match_a_full_rebuild(client, db, manager_h):
     seed_demo(db)
     _plan(client, manager_h)
-    stored = load_rows(db)
     hist = load_history(db)
+    stored = load_rows(db, hist.store_id)  # spike rows are per store
     yesterday = today_local() - timedelta(days=1)
     rebuilt = compute_all(hist, ReplenishmentConfig(), yesterday)
     assert stored and {c: {d: r.key() for d, r in rows.items()} for c, rows in stored.items()} == {

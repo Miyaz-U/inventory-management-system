@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 
 from app.core.errors import Conflict, DomainError, NotFound
 from app.core.money import ZERO, money
-from app.models import ProductVariant, Purchase, PurchaseItem, Supplier, User
+from app.models import ProductVariant, Purchase, PurchaseItem, StockLocation, Supplier, User
 from app.schemas.catalog import PurchaseIn, SupplierIn
 from app.services import audit
 from app.services.inventory import apply_movement
@@ -33,8 +33,10 @@ def save_supplier(db: Session, body: SupplierIn, user: User, supplier: Supplier 
     return supplier
 
 
-def create_purchase(db: Session, body: PurchaseIn, user: User, purchase_order_id: int | None = None) -> Purchase:
-    """Record goods received and add stock. purchase_order_id is set only by purchase-order receiving."""
+def create_purchase(db: Session, body: PurchaseIn, user: User, location: StockLocation,
+                    purchase_order_id: int | None = None) -> Purchase:
+    """Record goods received and add stock at `location`. purchase_order_id is set only by purchase-order
+    receiving."""
     supplier = db.get(Supplier, body.supplier_id)
     if supplier is None:
         raise NotFound("Supplier not found")
@@ -50,7 +52,8 @@ def create_purchase(db: Session, body: PurchaseIn, user: User, purchase_order_id
 
     p = Purchase(number=next_number(db, "PUR", body.purchase_date), supplier_id=supplier.id,
                  supplier_invoice_no=body.supplier_invoice_no, purchase_date=body.purchase_date,
-                 notes=body.notes, total=ZERO, user_id=user.id, purchase_order_id=purchase_order_id)
+                 notes=body.notes, total=ZERO, user_id=user.id, purchase_order_id=purchase_order_id,
+                 location_id=location.id)
     db.add(p)
     db.flush()
     total = ZERO
@@ -59,9 +62,9 @@ def create_purchase(db: Session, body: PurchaseIn, user: User, purchase_order_id
         line = money(item.quantity * item.unit_cost)
         p.items.append(PurchaseItem(variant_id=v.id, quantity=item.quantity, unit_cost=item.unit_cost, line_total=line))
         apply_movement(db, v, item.quantity, "purchase", user, unit_cost=item.unit_cost,
-                       reason=f"Purchase {p.number}", ref_type="purchase", ref_id=p.id)
+                       reason=f"Purchase {p.number}", ref_type="purchase", ref_id=p.id, location=location)
         total += line
     p.total = money(total)
     audit.log(db, user.id, "create", "purchase", p.id, number=p.number, supplier=supplier.name, total=p.total,
-              items=len(body.items), purchase_order_id=purchase_order_id)
+              items=len(body.items), purchase_order_id=purchase_order_id, location=location.code)
     return p

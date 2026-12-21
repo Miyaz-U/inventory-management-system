@@ -138,6 +138,7 @@ class VariantSearchOut(VariantOut):
 
 class StockChange(In):
     variant_id: int
+    location_id: int | None = None
     quantity: Decimal = Field(gt=0, le=1_000_000, decimal_places=3)
     unit_cost: Decimal | None = Field(None, ge=0, le=10_000_000, decimal_places=4)
     reason: str = Field("", max_length=200)
@@ -145,6 +146,7 @@ class StockChange(In):
 
 class StockOut(In):
     variant_id: int
+    location_id: int | None = None
     quantity: Decimal = Field(gt=0, le=1_000_000, decimal_places=3)
     reason: Literal["damaged", "lost", "returned_to_supplier", "internal_use", "other"]
     note: str = Field("", max_length=150)
@@ -152,6 +154,7 @@ class StockOut(In):
 
 class StockAdjust(In):
     variant_id: int
+    location_id: int | None = None
     counted_qty: Decimal = Field(ge=0, le=1_000_000, decimal_places=3)
     reason: str = Field("Physical count", max_length=200)
 
@@ -163,6 +166,8 @@ class MovementOut(ORM):
     type: str
     quantity: Decimal
     balance_after: Decimal
+    location_id: int | None = None
+    location_code: str | None = None
     unit_cost: Decimal
     reason: str
     ref_type: str | None
@@ -207,6 +212,7 @@ class PurchaseItemIn(In):
 
 class PurchaseIn(In):
     supplier_id: int
+    location_id: int | None = None
     supplier_invoice_no: str = Field("", max_length=50)
     purchase_date: date
     notes: str = Field("", max_length=300)
@@ -236,6 +242,8 @@ class PurchaseOut(ORM):
     notes: str
     created_at: datetime
     item_count: int
+    location_id: int | None = None
+    location_code: str | None = None
 
 
 class PurchaseDetail(PurchaseOut):

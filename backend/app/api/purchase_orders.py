@@ -3,9 +3,9 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import joinedload, selectinload
 
 from app.api.pagination import PageParams, paginate
-from app.core.deps import DB, ManagerUser
+from app.core.deps import DB, ActiveStore, ManagerUser
 from app.core.errors import NotFound
-from app.models import ProductVariant, PurchaseOrder, PurchaseOrderItem, PurchaseOrderReceipt, Supplier
+from app.models import ProductVariant, PurchaseOrder, PurchaseOrderItem, PurchaseOrderReceipt, StockLocation, Supplier
 from app.schemas.common import Page
 from app.schemas.replenishment import (
     POApproveIn,
@@ -19,6 +19,7 @@ from app.schemas.replenishment import (
     ReceiveResult,
 )
 from app.services import purchase_orders as svc
+from app.services import stores
 
 router = APIRouter(prefix="/purchase-orders", tags=["purchase orders"])
 
@@ -34,7 +35,8 @@ def _receipt(r: PurchaseOrderReceipt) -> dict:
 
 
 def _out(po: PurchaseOrder, detail: bool = False):
-    data = {f: getattr(po, f) for f in _FIELDS} | {"supplier_name": po.supplier.name, "item_count": len(po.items)}
+    data = {f: getattr(po, f) for f in _FIELDS} | {"supplier_name": po.supplier.name, "item_count": len(po.items),
+                                                   "location_id": po.location_id, "location_code": po.location.code}
     if not detail:
         return POOut.model_validate(data)
     items = [{"id": i.id, "variant_id": i.variant_id, "sku": i.variant.sku, "product_name": i.variant.product.name,
@@ -45,28 +47,31 @@ def _out(po: PurchaseOrder, detail: bool = False):
     return PODetail.model_validate(data | {"items": items, "receipts": [_receipt(r) for r in po.receipts]})
 
 
-def _load(db, po_id: int) -> PurchaseOrder:
+def _load(db, po_id: int, store) -> PurchaseOrder:
+    """An order of the active store; another store's order reads as not found."""
     po = db.scalar(select(PurchaseOrder).options(
-        joinedload(PurchaseOrder.supplier),
+        joinedload(PurchaseOrder.supplier), joinedload(PurchaseOrder.location),
         selectinload(PurchaseOrder.items).joinedload(PurchaseOrderItem.variant).joinedload(ProductVariant.product),
         selectinload(PurchaseOrder.receipts).joinedload(PurchaseOrderReceipt.purchase))
         .where(PurchaseOrder.id == po_id))
-    if po is None:
+    if po is None or po.location.store_id != store.id:
         raise NotFound("Purchase order not found")
     return po
 
 
-def _done(db, po_id: int) -> PODetail:
+def _done(db, po_id: int, store) -> PODetail:
     db.commit()
     db.expire_all()
-    return _out(_load(db, po_id), detail=True)
+    return _out(_load(db, po_id, store), detail=True)
 
 
 @router.get("", response_model=Page[POOut])
-def list_orders(_: ManagerUser, db: DB, p: PageParams = Depends(), status: POStatus | None = None,
-                supplier_id: int | None = None):
-    stmt = (select(PurchaseOrder).options(joinedload(PurchaseOrder.supplier), selectinload(PurchaseOrder.items))
-            .order_by(PurchaseOrder.id.desc()))
+def list_orders(_: ManagerUser, store: ActiveStore, db: DB, p: PageParams = Depends(),
+                status: POStatus | None = None, supplier_id: int | None = None):
+    stmt = (select(PurchaseOrder).options(joinedload(PurchaseOrder.supplier), joinedload(PurchaseOrder.location),
+                                          selectinload(PurchaseOrder.items))
+            .join(StockLocation, PurchaseOrder.location_id == StockLocation.id)
+            .where(StockLocation.store_id == store.id).order_by(PurchaseOrder.id.desc()))
     if status:
         stmt = stmt.where(PurchaseOrder.status == status)
     if supplier_id:
@@ -80,62 +85,66 @@ def list_orders(_: ManagerUser, db: DB, p: PageParams = Depends(), status: POSta
 
 
 @router.get("/{po_id}", response_model=PODetail)
-def get_order(po_id: int, _: ManagerUser, db: DB):
-    return _out(_load(db, po_id), detail=True)
+def get_order(po_id: int, _: ManagerUser, store: ActiveStore, db: DB):
+    return _out(_load(db, po_id, store), detail=True)
 
 
 @router.post("", response_model=PODetail, status_code=201)
-def create_order(body: POIn, user: ManagerUser, db: DB):
-    po = svc.create(db, body, user)
-    return _done(db, po.id)
+def create_order(body: POIn, user: ManagerUser, store: ActiveStore, db: DB):
+    loc = stores.resolve_location(db, user, store, body.location_id, "receive")
+    po = svc.create(db, body, user, loc)
+    return _done(db, po.id, store)
 
 
 @router.put("/{po_id}", response_model=PODetail)
-def update_order(po_id: int, body: POIn, user: ManagerUser, db: DB):
-    svc.update_draft(db, _load(db, po_id), body, user)
-    return _done(db, po_id)
+def update_order(po_id: int, body: POIn, user: ManagerUser, store: ActiveStore, db: DB):
+    po = _load(db, po_id, store)
+    loc = stores.resolve_location(db, user, store, body.location_id, "receive") if body.location_id else None
+    svc.update_draft(db, po, body, user, loc)
+    return _done(db, po_id, store)
 
 
 @router.post("/{po_id}/submit", response_model=PODetail)
-def submit_order(po_id: int, user: ManagerUser, db: DB):
-    svc.submit(db, _load(db, po_id), user)
-    return _done(db, po_id)
+def submit_order(po_id: int, user: ManagerUser, store: ActiveStore, db: DB):
+    svc.submit(db, _load(db, po_id, store), user)
+    return _done(db, po_id, store)
 
 
 @router.post("/{po_id}/approve", response_model=PODetail)
-def approve_order(po_id: int, user: ManagerUser, db: DB, body: POApproveIn | None = None):
-    svc.approve(db, _load(db, po_id), body or POApproveIn(), user)
-    return _done(db, po_id)
+def approve_order(po_id: int, user: ManagerUser, store: ActiveStore, db: DB, body: POApproveIn | None = None):
+    svc.approve(db, _load(db, po_id, store), body or POApproveIn(), user)
+    return _done(db, po_id, store)
 
 
 @router.post("/{po_id}/reject", response_model=PODetail)
-def reject_order(po_id: int, body: PORejectIn, user: ManagerUser, db: DB):
-    svc.reject(db, _load(db, po_id), body.reason, user)
-    return _done(db, po_id)
+def reject_order(po_id: int, body: PORejectIn, user: ManagerUser, store: ActiveStore, db: DB):
+    svc.reject(db, _load(db, po_id, store), body.reason, user)
+    return _done(db, po_id, store)
 
 
 @router.post("/{po_id}/cancel", response_model=PODetail)
-def cancel_order(po_id: int, user: ManagerUser, db: DB, body: POReason | None = None):
-    svc.cancel(db, _load(db, po_id), (body or POReason()).reason, user)
-    return _done(db, po_id)
+def cancel_order(po_id: int, user: ManagerUser, store: ActiveStore, db: DB, body: POReason | None = None):
+    svc.cancel(db, _load(db, po_id, store), (body or POReason()).reason, user)
+    return _done(db, po_id, store)
 
 
 @router.post("/{po_id}/close-short", response_model=PODetail)
-def close_short_order(po_id: int, body: PORejectIn, user: ManagerUser, db: DB):
+def close_short_order(po_id: int, body: PORejectIn, user: ManagerUser, store: ActiveStore, db: DB):
     """Close a partially received order: the undelivered remainder is written off (reason required). Received
     goods, purchases and stock movements are untouched; no further receiving is possible."""
-    svc.close_short(db, _load(db, po_id), body.reason, user)
-    return _done(db, po_id)
+    svc.close_short(db, _load(db, po_id, store), body.reason, user)
+    return _done(db, po_id, store)
 
 
 @router.post("/{po_id}/receive", response_model=ReceiveResult, status_code=201)
-def receive_order(po_id: int, body: ReceiveIn, user: ManagerUser, db: DB, response: Response):
+def receive_order(po_id: int, body: ReceiveIn, user: ManagerUser, store: ActiveStore, db: DB, response: Response):
     """Receive goods (fully or partly). Repeating an identical request returns the existing receipt (200, replayed)
     without changing stock; reusing the reference with different details is rejected (409)."""
+    _load(db, po_id, store)  # 404 for another store's order
     receipt_id, replayed = svc.receive_and_commit(db, po_id, body, user)
     if replayed:
         response.status_code = 200
     db.expire_all()
-    po = _load(db, po_id)
+    po = _load(db, po_id, store)
     receipt = next(r for r in po.receipts if r.id == receipt_id)
     return {"replayed": replayed, "receipt": _receipt(receipt), "purchase_order": _out(po, detail=True)}
