@@ -46,28 +46,42 @@ def day_start_utc(d: date) -> datetime:
 
 
 def store_locations(store_id: int):
+    """Every location of the store, its In-transit location included (movement history, sales)."""
     return select(StockLocation.id).where(StockLocation.store_id == store_id).scalar_subquery()
 
 
-def qty_expr(store_id: int | None = None, location_id: int | None = None):
-    """A variant's quantity as a SQL expression: at one location, in one store, or in total (stock_qty)."""
+def on_hand_locations(store_id: int):
+    """The store's locations whose stock is on hand: all but the In-transit location."""
+    return select(StockLocation.id).where(StockLocation.store_id == store_id,
+                                          StockLocation.type != "transit").scalar_subquery()
+
+
+def transit_locations(store_id: int):
+    return select(StockLocation.id).where(StockLocation.store_id == store_id,
+                                          StockLocation.type == "transit").scalar_subquery()
+
+
+def qty_expr(store_id: int | None = None, location_id: int | None = None, *, in_transit: bool = False):
+    """A variant's quantity as a SQL expression: at one location, on hand in one store (its In-transit location
+    left out), in transit to one store (in_transit=True), or the business total (stock_qty, in transit included)."""
     if store_id is None and location_id is None:
         return ProductVariant.stock_qty
     where = [InventoryBalance.variant_id == ProductVariant.id]
     where.append(InventoryBalance.location_id == location_id if location_id is not None
-                 else InventoryBalance.location_id.in_(store_locations(store_id)))
+                 else InventoryBalance.location_id.in_(transit_locations(store_id) if in_transit
+                                                       else on_hand_locations(store_id)))
     return (select(func.coalesce(func.sum(InventoryBalance.quantity), 0)).where(*where)
             .correlate(ProductVariant).scalar_subquery())
 
 
 def store_quantities(db: Session, variant_ids: list[int], store_id: int) -> dict[int, Decimal]:
-    """Each variant's stock in one store (summed over its locations)."""
+    """Each variant's stock on hand in one store (summed over its locations, In-transit left out)."""
     if not variant_ids:
         return {}
     return {v: Decimal(q) for v, q in db.execute(
         select(InventoryBalance.variant_id, func.sum(InventoryBalance.quantity))
         .where(InventoryBalance.variant_id.in_(variant_ids),
-               InventoryBalance.location_id.in_(store_locations(store_id)))
+               InventoryBalance.location_id.in_(on_hand_locations(store_id)))
         .group_by(InventoryBalance.variant_id))}
 
 

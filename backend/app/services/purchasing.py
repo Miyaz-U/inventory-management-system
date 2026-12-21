@@ -64,7 +64,9 @@ def create_purchase(db: Session, body: PurchaseIn, user: User, location: StockLo
         apply_movement(db, v, item.quantity, "purchase", user, unit_cost=item.unit_cost,
                        reason=f"Purchase {p.number}", ref_type="purchase", ref_id=p.id, location=location)
         total += line
-    p.total = money(total)
+    p.order_charge = money(body.order_charge)
+    p.total = money(total + body.order_charge)  # the charge is not part of any item's unit cost
     audit.log(db, user.id, "create", "purchase", p.id, number=p.number, supplier=supplier.name, total=p.total,
-              items=len(body.items), purchase_order_id=purchase_order_id, location=location.code)
+              order_charge=p.order_charge, items=len(body.items), purchase_order_id=purchase_order_id,
+              location=location.code)
     return p

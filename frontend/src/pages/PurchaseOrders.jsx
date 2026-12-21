@@ -87,6 +87,7 @@ export function validatePO(f, lines) {
     if (l.unit !== 'm' && !Number.isInteger(q)) return `${l.sku}: whole numbers only.`
     if (l.unit_cost === '' || !(Number(l.unit_cost) >= 0)) return `${l.sku}: enter a unit cost.`
   }
+  if (f.order_charge !== undefined && f.order_charge !== '' && !(Number(f.order_charge) >= 0)) return 'Order charge cannot be negative.'
   return ''
 }
 
@@ -95,7 +96,7 @@ export function POForm() {
   const { id } = useParams()
   const navigate = useNavigate()
   const suppliers = useApi('/suppliers?active=true&page_size=200')
-  const [f, setF] = useState({ supplier_id: '', expected_date: '', notes: '' })
+  const [f, setF] = useState({ supplier_id: '', expected_date: '', notes: '', order_charge: '' })
   const [lines, setLines] = useState([])
   const [locationId, setLocationId] = useState(null)
   const [error, setError] = useState('')
@@ -107,7 +108,7 @@ export function POForm() {
     api(`/purchase-orders/${id}`)
       .then((po) => {
         if (po.status !== 'draft') return navigate(`/purchases/orders/${id}`, { replace: true })
-        setF({ supplier_id: String(po.supplier_id), expected_date: po.expected_date ?? '', notes: po.notes })
+        setF({ supplier_id: String(po.supplier_id), expected_date: po.expected_date ?? '', notes: po.notes, order_charge: String(Number(po.order_charge ?? 0)) })
         setLocationId(po.location_id ?? null)
         setLines(po.items.map((i) => ({ variant_id: i.variant_id, sku: i.sku, name: i.product_name, label: `${i.size} · ${i.color}`, unit: 'pcs', quantity: String(Number(i.quantity)), unit_cost: String(Number(i.unit_cost)) })))
         setLoaded(true)
@@ -125,7 +126,14 @@ export function POForm() {
         : [...ls, { variant_id: v.id, sku: v.sku, name: v.product_name, label: variantLabel(v), unit: v.unit, quantity: '1', unit_cost: String(toNumber(v.avg_cost) || '') }],
     )
   const update = (vid, k, val) => setLines((ls) => ls.map((l) => (l.variant_id === vid ? { ...l, [k]: val } : l)))
-  const total = lines.reduce((s, l) => s + toNumber(l.quantity) * toNumber(l.unit_cost), 0)
+  const goods = lines.reduce((s, l) => s + toNumber(l.quantity) * toNumber(l.unit_cost), 0)
+  const total = goods + toNumber(f.order_charge)
+  // Choosing a supplier fills in its recorded per-order charge (still editable); blank means no charge.
+  const chooseSupplier = (sid) => {
+    const sup = (suppliers.data?.items ?? []).find((x) => String(x.id) === sid)
+    const charge = sup?.order_charge !== null && sup?.order_charge !== undefined ? String(Number(sup.order_charge)) : ''
+    setF((x) => ({ ...x, supplier_id: sid, order_charge: charge }))
+  }
 
   async function submit(e) {
     e.preventDefault()
@@ -137,6 +145,7 @@ export function POForm() {
       supplier_id: Number(f.supplier_id),
       expected_date: f.expected_date || null,
       notes: f.notes,
+      order_charge: f.order_charge === '' ? '0' : String(f.order_charge),
       ...(locationId ? { location_id: locationId } : {}),
       items: lines.map((l) => ({ variant_id: l.variant_id, quantity: String(l.quantity), unit_cost: String(l.unit_cost) })),
     }
@@ -174,9 +183,10 @@ export function POForm() {
       )}
       <Card title="Order" className="mb-6">
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <Select label="Supplier" value={f.supplier_id} options={supplierOpts} onChange={(e) => setF({ ...f, supplier_id: e.target.value })} />
+          <Select label="Supplier" value={f.supplier_id} options={supplierOpts} onChange={(e) => chooseSupplier(e.target.value)} />
           <Input label="Expected delivery" type="date" value={f.expected_date} onChange={(e) => setF({ ...f, expected_date: e.target.value })} hint="Blank: worked out from the supplier lead time on approval" />
           <Input label="Notes" value={f.notes} maxLength={300} onChange={(e) => setF({ ...f, notes: e.target.value })} />
+          <Input label="Order charge (₹)" type="number" min="0" step="0.01" value={f.order_charge} onChange={(e) => setF({ ...f, order_charge: e.target.value })} hint="Supplier's delivery/handling charge for the whole order; billed with the first delivery" />
           <ReceivingLocationSelect value={locationId} onChange={setLocationId} />
         </div>
       </Card>
@@ -207,6 +217,7 @@ export function POForm() {
           ))}
         </Table>
         <div className="mt-4 flex justify-end border-t border-slate-100 pt-4 text-sm font-semibold" data-testid="po-total">
+          {toNumber(f.order_charge) > 0 && <span className="mr-4 font-normal text-slate-500">Goods {formatINR(goods)} + order charge {formatINR(toNumber(f.order_charge))}</span>}
           Total {formatINR(total)}
         </div>
       </Card>
@@ -285,6 +296,10 @@ export function PODetail() {
                   <dd>{po.location_code}</dd>
                 </div>
               )}
+              <div>
+                <dt className="text-slate-500">Order charge</dt>
+                <dd data-testid="po-order-charge">{formatINR(po.order_charge ?? 0)}</dd>
+              </div>
               <div>
                 <dt className="text-slate-500">Total</dt>
                 <dd className="font-semibold">{formatINR(po.total)}</dd>

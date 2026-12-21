@@ -21,7 +21,7 @@ purchases and purchase orders, customers, returns/exchanges, reports, stock repl
 | Dashboard | Today's sales, bills, items sold, stock value, low-stock count, 30-day trend, top products, payment mix |
 | Products | Brands, categories, products (MRP, selling price, cost, GST rate), size × colour variants, SKU + EAN-13 barcodes, label printing, search and barcode lookup |
 | Inventory | Stock in/out, adjustments to a counted quantity, full movement ledger, weighted-average cost, negative stock blocked, low-stock alerts |
-| Purchasing | Suppliers (lead time, order charge, versioned price lists), direct purchase records that add stock at cost, and purchase orders: draft → submitted → approved/rejected → partially received → received, cancel, close short; each delivery has a unique delivery reference so it is never counted twice |
+| Purchasing | Suppliers (lead time, order charge, versioned price lists), direct purchase records that add stock at cost, and purchase orders (with an optional per-order charge, billed with the first delivery): draft → submitted → approved/rejected → partially received → received, cancel, close short; each delivery has a unique delivery reference so it is never counted twice |
 | Replenishment | On-demand plan per variant: forecast demand from sales history (recent and longer windows, trend, category seasonality, festival calendar), safety stock, review period and look-ahead, stock on hand plus unreceived quantities on approved purchase orders; recommended quantity, projected stock-out and order-by dates, priority, lowest-priced eligible supplier with delivery feasibility and minimum-order cost; approve/dismiss and create draft purchase orders. Also falling demand, excess and dead stock, a versioned festival calendar, planning settings and a forecast check (backtest). Every figure is labelled actual, simulated, configured assumption or calculated |
 | POS billing | Scan/search, change size/colour in the cart, line and bill discounts (cashier limit), GST-inclusive prices calculated by the server, split cash/UPI/card payments, UPI QR (display only — cashier confirms receipt), safe retries (no duplicate bills), `INV/2627/000001` invoice numbers |
 | Sales | Sales history, printable GST invoice, returns and exchanges (manager/admin) with refunds that reconcile to the bill |
@@ -30,6 +30,7 @@ purchases and purchase orders, customers, returns/exchanges, reports, stock repl
 | AI assistant | Four agents (see below); answers show the agents used, key figures, findings, advice-only recommendations and the supporting data; usage limits and a run history |
 | Themes | Light, Dark and System (default) themes, saved per browser; see [Themes and accessibility](#themes-and-accessibility) |
 | Stores | Several stores, each with stock locations (e.g. retail floor, backroom, warehouse); stock is kept per variant and location; a store switcher for users with more than one store; POS sells from the store's sales location and purchases arrive at its receiving location |
+| Stock transfers | Move stock between locations of one store at once; send stock to another store with approval, dispatch, partial receipt and close short; goods on the way are shown as "in transit" (managers and admins) |
 | Administration | Users and roles (admin, manager, cashier) with store assignment, store settings (GST slabs, discount limit, return window, invoice prefix, UPI ID, store state), audit log |
 
 **Roles:** *admin* — everything; *manager* — everything except users and store settings;
@@ -208,7 +209,8 @@ long random `SECRET_KEY` in `backend\.env`.
 ### Updating an existing database
 
 The migrations run automatically when you start `app.seed`. The multi-store update moves your existing stock
-into store `MAIN`, location `MAIN-STOCK`, without changing any quantity. Back up first, with the backend stopped:
+into store `MAIN`, location `MAIN-STOCK`, without changing any quantity. The stock-transfer update adds a
+hidden "In transit" location to every store and changes no stock. Back up first, with the backend stopped:
 
 ```bat
 copy retail.db retail_backup.db
@@ -305,9 +307,9 @@ docs\      architecture, roadmap, checklist, Ollama Windows guide
 
 ## Limitations
 
-**Multiple stores (Phase 1):** stores and locations keep separate stock, but there are no stock transfers
-between locations or stores yet, and returns go back to the store of the original sale. Suppliers, price
-history, customers and the festival calendar are shared by all stores.
+**Multiple stores:** returns go back to the store of the original sale (no returns at another store);
+replenishment does not suggest transfers; transfers carry no cost or freight. Suppliers, price history,
+customers and the festival calendar are shared by all stores.
 
 **Out of scope by design:** no loyalty, promotion engine, e-invoicing/e-way bills, payment-gateway integration
 (payments are recorded, not processed), offline billing or batch/expiry tracking. GST defaults are

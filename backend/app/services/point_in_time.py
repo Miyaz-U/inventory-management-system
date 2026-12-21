@@ -139,7 +139,7 @@ class History:
     variants: dict[int, VariantInfo]
     sales: list[tuple[datetime, int, Decimal]]  # (ts, variant, qty), sorted
     returns: list[tuple[datetime, int, Decimal]]
-    movements: list[tuple[datetime, int, int, Decimal]]  # (ts, id, variant, qty), sorted
+    movements: list[tuple[datetime, int, int, Decimal]]  # (ts, id, variant, qty), sorted; the store's own locations
     festivals: list[Festival]
     prices: list[PriceVersion]
     purchases: list[tuple[datetime, date, int, int, Decimal]]  # (ts, purchase_date, supplier, variant, unit_cost)
@@ -148,6 +148,9 @@ class History:
     state_code: str
     demo_info: dict | None
     store_id: int = 0  # the store this history describes (stock, sales, returns and incoming orders are its own)
+    # Movements at the store's In-transit location (stock dispatched to it and not yet received). Kept apart so that
+    # transit stock is never "on hand" and never makes a day count as in stock; it is part of the stock position.
+    transit_movements: list[tuple[datetime, int, int, Decimal]] = field(default_factory=list)
 
     # ---------- derived, point-in-time ----------
 
@@ -197,6 +200,15 @@ class History:
                 break
             out[v] += q
         return out
+
+    def in_transit(self, t: datetime) -> dict[int, Decimal]:
+        """Stock transferred to this store from another and not yet received (or written off) at t."""
+        out: dict[int, Decimal] = defaultdict(lambda: D0)
+        for ts, _, v, q in self.transit_movements:
+            if ts >= t:
+                break
+            out[v] += q
+        return {v: q for v, q in out.items() if q != 0}
 
     def incoming(self, t: datetime) -> dict[int, list[tuple[date | None, Decimal, int]]]:
         """Confirmed incoming stock at t: ordered − received − written off, on orders approved before t that were not
@@ -305,7 +317,10 @@ def load_history(db: Session, store: Store | None = None) -> History:
     stock locations, and festivals apply by its state. Catalogue, suppliers, supplier prices and purchase-price
     history are business-wide (one buying function, one weighted-average cost per variant)."""
     store = store or primary_store(db)
-    locs = select(StockLocation.id).where(StockLocation.store_id == store.id).scalar_subquery()
+    locs = select(StockLocation.id).where(StockLocation.store_id == store.id,
+                                          StockLocation.type != "transit").scalar_subquery()
+    transit = select(StockLocation.id).where(StockLocation.store_id == store.id,
+                                             StockLocation.type == "transit").scalar_subquery()
     variants = {}
     for v, p in db.execute(select(ProductVariant, Product).join(Product, ProductVariant.product_id == Product.id)):
         variants[v.id] = VariantInfo(v.id, p.id, p.category_id or 0, v.sku, f"{p.name} {v.size}/{v.color}",
@@ -322,6 +337,9 @@ def load_history(db: Session, store: Store | None = None) -> History:
     movements = sorted((as_utc(ts), i, v, Decimal(q)) for ts, i, v, q in db.execute(
         select(StockMovement.created_at, StockMovement.id, StockMovement.variant_id, StockMovement.quantity)
         .where(StockMovement.location_id.in_(locs))))
+    transit_movements = sorted((as_utc(ts), i, v, Decimal(q)) for ts, i, v, q in db.execute(
+        select(StockMovement.created_at, StockMovement.id, StockMovement.variant_id, StockMovement.quantity)
+        .where(StockMovement.location_id.in_(transit))))
     festivals = [Festival(f.id, f.lineage_id or f.id, f.name, f.type, f.start_date, f.end_date,
                           tuple(f.states or ()), tuple(f.category_ids or ()),
                           None if f.expected_change_pct is None else Decimal(f.expected_change_pct), f.prep_days,
@@ -351,4 +369,4 @@ def load_history(db: Session, store: Store | None = None) -> History:
                  for s in db.scalars(select(Supplier))}
     st = db.get(StoreSettings, 1)
     return History(variants, sales, returns, movements, festivals, prices, purchases, list(orders.values()), suppliers,
-                   store.state_code or "", st.demo_data_info if st else None, store.id)
+                   store.state_code or "", st.demo_data_info if st else None, store.id, transit_movements)

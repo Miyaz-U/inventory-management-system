@@ -77,7 +77,12 @@ def test_default_store_is_created_once_with_one_sales_and_receiving_location(db)
     again = ensure_default_store(db)
     assert first.id == again.id and first.code == "MAIN"
     locs = db.scalars(select(StockLocation).where(StockLocation.store_id == first.id)).all()
-    assert len(locs) == 1 and locs[0].is_sales_location and locs[0].is_receiving_location
+    usable = [loc for loc in locs if not loc.is_system]
+    assert len(usable) == 1 and usable[0].is_sales_location and usable[0].is_receiving_location
+    # plus exactly one In-transit system location (multi-store Phase 2), which neither sells nor receives
+    transit = [loc for loc in locs if loc.is_system]
+    assert len(transit) == 1 and transit[0].type == "transit"
+    assert not transit[0].is_sales_location and not transit[0].is_receiving_location
     assert db.scalar(select(func.count()).select_from(Store)) == 1
 
 

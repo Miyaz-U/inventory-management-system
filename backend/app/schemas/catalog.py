@@ -134,6 +134,7 @@ class VariantSearchOut(VariantOut):
     unit: str
     mrp: Decimal
     gst_rate: Decimal | None
+    in_transit: Decimal | None = None  # stock list only: transferred to this store, not yet received
 
 
 class StockChange(In):
@@ -216,6 +217,7 @@ class PurchaseIn(In):
     supplier_invoice_no: str = Field("", max_length=50)
     purchase_date: date
     notes: str = Field("", max_length=300)
+    order_charge: Decimal = Field(Decimal("0"), ge=0, le=10_000_000, decimal_places=2)
     items: list[PurchaseItemIn] = Field(min_length=1, max_length=500)
 
 
@@ -238,6 +240,7 @@ class PurchaseOut(ORM):
     supplier_name: str
     supplier_invoice_no: str
     purchase_date: date
+    order_charge: Decimal = Decimal("0")
     total: Decimal
     notes: str
     created_at: datetime

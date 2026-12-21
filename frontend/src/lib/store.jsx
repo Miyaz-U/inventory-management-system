@@ -57,8 +57,9 @@ export function StoreProvider({ children }) {
 
 export const useStore = () => useContext(StoreContext)
 
-/** The active store's locations that are open for use. */
-export const activeLocations = (store) => (store?.locations ?? []).filter((l) => l.is_active)
+/** The active store's locations that are open for use. The In-transit system location is left out: only stock
+ * transfers move stock in and out of it. */
+export const activeLocations = (store) => (store?.locations ?? []).filter((l) => l.is_active && !l.is_system && l.type !== 'transit')
 
 /**
  * Where purchased goods go in the active store. Hidden when the store has one location.

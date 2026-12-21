@@ -14,6 +14,8 @@ backtests. Notation (per variant, store-local days):
   window      = today … today + L + review − 1, extended to a festival's end when it starts within the look-ahead
                 and its order-by date (start − prep − L) falls within the review period
   position    = on hand at T + confirmed incoming at T (ordered − received − written off; approved orders only)
+                + in transit at T (dispatched to this store by another store, not yet received; arrival date unknown,
+                so it is assumed available from today; it never counts as an in-stock day)
   safety      = safety_days · r · t · SI(current month)
   quantity    = max(0, Σ window demand + safety − position), rounded up to the pack size
 """
@@ -33,7 +35,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.errors import Conflict, DomainError, NotFound
-from app.models import ReplenishmentPlan, ReplenishmentRecommendation, Store, User, utcnow
+from app.models import ReplenishmentPlan, ReplenishmentRecommendation, Store, Supplier, User, utcnow
 from app.schemas.replenishment import POIn, POItemIn, ReplenishmentConfig
 from app.services import audit, stores
 from app.services import purchase_orders as po_svc
@@ -98,6 +100,7 @@ class Context:
     today_net: dict = field(init=False)
     on_hand: dict = field(init=False)
     incoming: dict = field(init=False)
+    in_transit: dict = field(init=False)
     _cal: dict = field(default_factory=dict)
     _series: dict = field(default_factory=dict)
     _si: dict = field(default_factory=dict)
@@ -109,6 +112,7 @@ class Context:
         self.gross, self.returned, self.today_net = self.hist.daily_units(self.t, date.min)
         self.on_hand = self.hist.on_hand(self.t)
         self.incoming = self.hist.incoming(self.t)
+        self.in_transit = self.hist.in_transit(self.t)
 
     # ---- calendar (view B) ----
     def calendar(self, cat: int) -> dict[date, list[Festival]]:
@@ -434,9 +438,11 @@ def planning_window(ctx: Context, cat: int, lead: int) -> tuple[date, list[str]]
 
 
 def position(ctx: Context, vid: int) -> tuple[Decimal, Decimal, list]:
+    """(on hand, incoming, approved-order lines). incoming = approved purchase orders + stock in transit to this
+    store; the in-transit part alone is ctx.in_transit[vid]."""
     inc = ctx.incoming.get(vid, [])
     on_hand = ctx.on_hand.get(vid, ZERO)
-    return on_hand, sum((x[1] for x in inc), ZERO), inc
+    return on_hand, sum((x[1] for x in inc), ZERO) + ctx.in_transit.get(vid, ZERO), inc
 
 
 def required_quantity(ctx: Context, fc: Forecast, vid: int, lead: int) -> tuple[Decimal, dict]:
@@ -452,7 +458,7 @@ def required_quantity(ctx: Context, fc: Forecast, vid: int, lead: int) -> tuple[
 
 def stock_out(ctx: Context, fc: Forecast, vid: int) -> dict:
     on_hand, _, inc = position(ctx, vid)
-    bal = on_hand
+    bal = on_hand + ctx.in_transit.get(vid, ZERO)  # in transit: arrival date unknown, counted from today
     pending = sorted(((e or ctx.d0), qty) for e, qty, _ in inc)
     out_day = None
     for i in range(ctx.cfg.lookahead_days):
@@ -543,7 +549,10 @@ def analyse_variant(ctx: Context, vid: int, historical: bool = False) -> dict:
     cmp = compare(ctx.hist, vid, ctx.t, cfg, qty_for, required, historical)
     rec = next((s for s in cmp["suppliers"] if s["supplier_id"] == cmp["recommended"]), None)
     lead = rec["lead_time_days"] if rec else cfg.default_lead_time_days
-    need = qty_for(lead)
+    # The required quantity is the comparison's common quantity (largest need over the eligible suppliers' lead
+    # times); with no eligible supplier it is the need for the configured default lead time.
+    basis = cmp["common_qty_lead_time_days"] if cmp["common_required_qty"] is not None else lead
+    need = qty_for(basis)
     qty = rec["quantity"] if rec else round_up(need, ONE)
     order_by_dates = [d - timedelta(days=lead) for d in [so["stock_out_date"], *prep_dates] if d is not None]
     order_by = min(order_by_dates, default=None)
@@ -565,11 +574,13 @@ def analyse_variant(ctx: Context, vid: int, historical: bool = False) -> dict:
     return {
         "variant_id": vid, "sku": v.sku, "label": v.label, "category_id": v.category_key,
         "forecast_level": fc.level, "has_forecast": fc.r is not None,
-        "figures": {"on_hand": on_hand, "incoming": incoming, "incoming_orders": [
+        "figures": {"on_hand": on_hand, "incoming": incoming, "in_transit": ctx.in_transit.get(vid, ZERO),
+                    "incoming_orders": [
             {"order_id": oid, "expected_date": e, "quantity": qy} for e, qy, oid in inc],
             "stock_position": on_hand + incoming, "r": fc.r, "t": fc.t, "si_current_month": fc.si[ctx.d0.month],
             "today_sold": fc.today_sold, "today_demand_remaining": fc.demand(ctx.d0, ctx.d0),
-            "required_qty": need, "recommended_qty": qty, **windows.get(lead, {})},
+            "required_qty": need, "recommended_qty": qty, "required_qty_lead_time_days": basis,
+            **windows.get(basis, {})},
         "rate": fc.evidence["rate"], "trend": fc.evidence["trend"], "seasonal": fc.evidence["seasonal"]["evidence"],
         "seasonal_factors": fc.evidence["seasonal"]["si"], "festivals": fc.evidence["festivals"],
         "notes": fc.evidence["notes"], "stock_out": so, "required_arrival": required, "order_by": order_by,
@@ -741,6 +752,8 @@ def approve(db: Session, rec_id: int, user: User, supplier_id: int | None, accep
         raise DomainError("Confirm the unit price before approving (the comparison price is reference only)",
                           "price_confirmation_required")
     qty = Decimal(row["quantity"])
+    if qty <= 0:
+        raise DomainError("The calculated quantity for this supplier is zero: nothing to order", "zero_quantity")
     decision = None
     if row.get("moq"):
         if accept_moq is None:
@@ -802,7 +815,8 @@ def create_draft_orders(db: Session, plan_id: int, user: User) -> list[int]:
     created = []
     receiving = stores.resolve_location(db, user, plan.store, None, "receive") if by_supplier else None
     for sid, rs in sorted(by_supplier.items()):
-        body = POIn(supplier_id=sid, notes=f"From replenishment plan #{plan_id}", items=[
+        charge = db.get(Supplier, sid).order_charge  # the supplier's recorded per-order charge (none → 0)
+        body = POIn(supplier_id=sid, notes=f"From replenishment plan #{plan_id}", order_charge=charge or ZERO, items=[
             POItemIn(variant_id=r.variant_id, quantity=r.recommended_qty,
                      unit_cost=Decimal(r.data["approved"]["unit_price"])) for r in rs])
         po = po_svc.create(db, body, user, receiving)

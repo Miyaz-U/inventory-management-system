@@ -3,7 +3,8 @@
 Every stock change names a location (inventory.apply_movement). This module decides which one, never by guessing:
 an explicit location must belong to the request's store and be active; otherwise the store's configured sales
 location (POS) or receiving location (deliveries) is used; manual stock changes may omit the location only while the
-store has exactly one active location.
+store has exactly one active location. Each store's In-transit location (type "transit", a system location) is never
+chosen here: only stock transfers (services/transfers.py) move stock in and out of it.
 """
 
 from sqlalchemy import select
@@ -14,6 +15,7 @@ from app.models import StockLocation, Store, StoreSettings, User, UserStoreAcces
 
 DEFAULT_STORE_CODE = "MAIN"
 DEFAULT_LOCATION_CODE = "MAIN-STOCK"
+TRANSIT_CODES = ("TRANSIT", "TRANSIT-SYS", "TRANSIT-SYS-2", "TRANSIT-SYS-3")
 
 
 class StoreAccessDenied(DomainError):
@@ -42,7 +44,20 @@ def ensure_default_store(db: Session) -> Store:
         db.add(StockLocation(store_id=store.id, code=DEFAULT_LOCATION_CODE, name="Main stock", type="retail_floor",
                              is_sales_location=True, is_receiving_location=True))
         db.flush()
+    ensure_transit_location(db, store)
     return store
+
+
+def ensure_transit_location(db: Session, store: Store) -> StockLocation:
+    """The store's In-transit location, created once (the migration does the same for existing stores)."""
+    loc = db.scalar(select(StockLocation).where(StockLocation.store_id == store.id, StockLocation.type == "transit"))
+    if loc is None:
+        taken = {c.upper() for c in db.scalars(select(StockLocation.code).where(StockLocation.store_id == store.id))}
+        code = next(c for c in TRANSIT_CODES if c not in taken)
+        loc = StockLocation(store_id=store.id, code=code, name="In transit", type="transit")
+        db.add(loc)
+        db.flush()
+    return loc
 
 
 def primary_store(db: Session) -> Store:
@@ -87,6 +102,8 @@ def check_location_access(db: Session, user: User, location: StockLocation) -> N
 
 
 def _usable(location: StockLocation) -> StockLocation:
+    if location.is_system:
+        raise DomainError("The In-transit location only changes through stock transfers", "location_system")
     if not location.is_active:
         raise Inactive(f"Stock location {location.code} is inactive", "location_inactive")
     if not location.store.is_active:
@@ -95,8 +112,10 @@ def _usable(location: StockLocation) -> StockLocation:
 
 
 def active_locations(db: Session, store: Store) -> list[StockLocation]:
+    """The store's active locations that people use (the In-transit system location is left out)."""
     return list(db.scalars(select(StockLocation).where(StockLocation.store_id == store.id,
-                                                       StockLocation.is_active.is_(True)).order_by(StockLocation.id)))
+                                                       StockLocation.is_active.is_(True),
+                                                       StockLocation.type != "transit").order_by(StockLocation.id)))
 
 
 def resolve_location(db: Session, user: User, store: Store, location_id: int | None, purpose: str) -> StockLocation:

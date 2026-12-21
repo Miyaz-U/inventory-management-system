@@ -314,8 +314,13 @@ received, closed-short, rejected and cancelled orders contribute nothing.
 * **Suppliers:** valid price list › purchase history (≤ 180 days); variant price › product price; inactive or
   expired excluded; lowest price and lowest *feasible-by-stock-out-date* shown side by side; MOQ shortfall shows
   extra units/cost for the manager to decide; ties by lead time, on-time rate (≥ 3 completed POs, sample shown),
-  price recency, name. Never "most recent supplier" by default. Order charge compared when recorded.
-  **Recommended = lowest current quotation** (valid price list), preferring one that meets the required date;
+  price recency, name. Never "most recent supplier" by default. **Common quantity:** every eligible supplier is
+  compared on the same required quantity, the largest need over the eligible suppliers' lead times (each lead
+  time's own need is kept as evidence), rounded up to that supplier's pack size; the MOQ is shown, never applied
+  without the manager's decision. Total cost = unit price × quantity + order charge; with every order charge
+  recorded, suppliers are ranked by total cost (MOQ-adjusted where the minimum is higher), otherwise by unit
+  price with a "not comparable" note.
+  **Recommended = lowest-ranked current quotation** (valid price list), preferring one that meets the required date;
   purchase-history prices are reference only and never recommended. With historical prices only, the plan line has
   no supplier (`price_confirmation_required`) and the quantity uses the configured default lead time.
 * **Price confirmation:** approving a plan line requires a supplier and a confirmed unit price (`unit_price`,
@@ -341,8 +346,13 @@ received, closed-short, rejected and cancelled orders contribute nothing.
   atomically, linked via `purchase_order_items.recommendation_id`; they count as incoming only once approved.
 * Rules chosen where the plan was silent: 28 d window with < 14 in-stock days ⇒ 90 d rate alone; product
   fallback share = 90 d units (equal split if none); a second seasonal window only if it also has ≥ 10 valid
-  months; spike rows use the settings in force when frozen; selection is by unit price (total cost shown only
-  when every eligible supplier has an order charge).
+  months; spike rows use the settings in force when frozen; selection is by total cost when every eligible
+  supplier has a recorded order charge, else by unit price (changed from unit price only by the supplier
+  comparison fix, 2026-12-21).
+* **Order charges on purchases (migration `cb96353ea669`):** `purchase_orders.order_charge` and
+  `purchases.order_charge` (₹, ≥ 0, existing rows 0, totals unchanged); order total = goods + charge; the charge is
+  billed on the purchase record of the first delivery only and is not part of any unit cost or stock valuation.
+  Draft orders from a plan take the supplier's recorded charge (none recorded ⇒ 0, editable on the draft).
 * Simulated (fictional demo) festival entries: never historical festival evidence (in any data); visible to
   calendar exclusions, spike rows and future uplift only while the data known at T is purely simulated (data
   label evaluated at T), labelled "configured assumption (simulated demo entry)"; ignored for actual or mixed data.
@@ -454,5 +464,39 @@ store, managers one or more assigned stores, cashiers exactly one. Stock transfe
   choice in stock dialogs; "Receive into" on purchases and purchase orders; POS shows store and sales location;
   Users page assigns stores.
 * **Phase 1 limits.** Suppliers, price history, customers and the festival calendar are business-wide; the
-  receiving step does not re-check that a purchase order's location is still active; no transfers between
-  locations or stores.
+  receiving step does not re-check that a purchase order's location is still active. Transfers came in Phase 2
+  (§14).
+
+## 14. Stock transfers (multi-store Phase 2)
+Approved decisions: goods in transit are held in a hidden system location of the destination store; moves
+between locations of one store are immediate; transfers between stores need approval by an admin or a manager
+of the sending store (self-approval allowed and audited); partial receipts allowed, the rest is received later
+or closed short as a loss; no returns at another store and no transfer suggestions in replenishment.
+
+* **Data (migration `fd2544035816`).** Location type `transit` (exactly one per store, code `TRANSIT`, or
+  `TRANSIT-SYS` if taken, name "In transit"; not editable, not usable by any workflow); movement types
+  `transfer_out`, `transfer_in`, `transit_loss`; `stock_transfers` (number `TRF/…`, from, to and transit
+  locations, status, who and when for each step, reason, optimistic version), `stock_transfer_items`
+  (requested, dispatched, received, lost; received ≤ dispatched ≤ requested), `stock_transfer_receipts`
+  (unique delivery reference per transfer with a request fingerprint). The migration checks one transit
+  location per store and an unchanged movement count; downgrade is refused once transfers have been used.
+* **Lifecycle.** Draft → submitted → approved or rejected → dispatched → partially received → received;
+  draft, submitted or approved can be cancelled; dispatched or partially received can be closed short with a
+  reason. Dispatch moves stock from the source location to the destination's transit location; receiving moves
+  it from transit to a chosen location of the destination store; close short writes the remainder off as
+  `transit_loss`. The business total and average cost do not change on dispatch or receipt. A repeated delivery
+  reference with the same request returns the first receipt; a different request is `409`.
+* **Permissions.** Viewing needs either store; edit, submit and cancel either side; approve, reject and dispatch
+  the sending side; receive and close short the receiving side. Every step is audited (`stock_transfer`).
+* **Same-store move.** `POST /inventory/move` moves stock between two usable locations of the active store at
+  once (a linked `transfer_out` / `transfer_in` pair, audited).
+* **APIs.** `GET /transfers` (direction, status, search), `GET /transfers/directory`, `GET/POST /transfers`,
+  `PUT /transfers/{id}`, `POST /transfers/{id}/{submit|approve|reject|cancel|dispatch|close-short|receive}`.
+* **Figures.** Per-store on hand, stock value and low stock exclude transit; stock lists, the consolidated view
+  and the AI stock summary show in-transit stock separately; the business total includes it. Replenishment
+  counts in-transit stock as incoming (with approved purchase orders), not as days in stock.
+* **Frontend.** Inventory → Stock transfers (list, form, detail with the allowed actions and dialogs); a Move
+  button on the Stock page when the store has more than one location; "+N in transit" on stock rows; the
+  transit location appears on the Stores page with a System badge.
+* **Limits.** Returns still go back to the original sale's location; no transfer suggestions; no cost or
+  freight on transfers.

@@ -44,7 +44,7 @@ def update_supplier(supplier_id: int, body: SupplierIn, user: ManagerUser, db: D
 
 def _out(p: Purchase, detail: bool = False):
     data = {c: getattr(p, c) for c in ("id", "number", "supplier_id", "supplier_invoice_no", "purchase_date", "total",
-                                       "notes", "created_at")}
+                                       "order_charge", "notes", "created_at")}
     data |= {"supplier_name": p.supplier.name, "item_count": len(p.items), "location_id": p.location_id,
              "location_code": p.location.code}
     if not detail:
