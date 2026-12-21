@@ -177,6 +177,30 @@ describe('replenishment plan', () => {
     expect(await screen.findByText(/showing the existing plan/)).toBeInTheDocument()
   })
 
+  it('says when a saved plan is out of date and clears the notice after generating a new plan', async () => {
+    const stale = {
+      ...PLAN, out_of_date: true,
+      changes_since: [{ kind: 'purchase_orders', count: 1, message: '1 purchase order(s) approved, cancelled or closed short since this plan' }],
+    }
+    const fresh = { ...PLAN, id: 8, out_of_date: false, changes_since: [], recommendations: [] }
+    const calls = mockApi({ ...me('admin'), ...planRoutes(stale), 'POST /replenishment/plans': [201, { created: true, plan: fresh }] })
+    renderApp('/replenishment', { as: 'admin' })
+    const banner = await screen.findByTestId('plan-out-of-date')
+    expect(banner).toHaveTextContent(/out of date: generate a new plan/)
+    expect(banner).toHaveTextContent(/1 purchase order\(s\) approved/)
+    await userEvent.click(screen.getByRole('button', { name: /generate plan/i }))
+    expect(await screen.findByText('New plan generated.')).toBeInTheDocument()
+    expect(screen.queryByTestId('plan-out-of-date')).not.toBeInTheDocument()
+    expect(calls.some((c) => c.method === 'POST' && c.path === '/replenishment/plans')).toBe(true)
+  })
+
+  it('shows no out-of-date notice for a current plan', async () => {
+    mockApi({ ...me('admin'), ...planRoutes({ ...PLAN, out_of_date: false, changes_since: [] }) })
+    renderApp('/replenishment', { as: 'admin' })
+    expect(await screen.findByText(/Plan #7/)).toBeInTheDocument()
+    expect(screen.queryByTestId('plan-out-of-date')).not.toBeInTheDocument()
+  })
+
   it('approves a recommendation with the chosen supplier', async () => {
     const calls = mockApi({ ...me(), ...planRoutes(), 'POST /replenishment/recommendations/101/approve': [200, rec(101, { status: 'approved' })] })
     renderApp('/replenishment', { as: 'manager' })

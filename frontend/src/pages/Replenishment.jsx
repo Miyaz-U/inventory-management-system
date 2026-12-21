@@ -143,19 +143,41 @@ function usePlan() {
 
 function PlanToolbar({ plan, generate, generating }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <p className="text-sm text-slate-500">
-        {plan ? (
-          <>
-            Plan #{plan.id} · calculated as of <strong className="text-slate-700">{formatDateTime(plan.as_of)}</strong>
-          </>
-        ) : (
-          'No plan generated yet.'
-        )}
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-sm text-slate-500">
+          {plan ? (
+            <>
+              Plan #{plan.id} · calculated as of <strong className="text-slate-700">{formatDateTime(plan.as_of)}</strong>
+            </>
+          ) : (
+            'No plan generated yet.'
+          )}
+        </p>
+        <Button onClick={generate} loading={generating}>
+          <RefreshCw className="size-4" aria-hidden /> Generate plan
+        </Button>
+      </div>
+      {plan?.out_of_date && <OutOfDate changes={plan.changes_since ?? []} />}
+    </>
+  )
+}
+
+/** A saved plan is a snapshot: the server reports when the current data would give a different plan. */
+function OutOfDate({ changes }) {
+  return (
+    <div className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900" role="status" data-testid="plan-out-of-date">
+      <p className="font-medium">This saved plan is out of date: generate a new plan to recalculate it.</p>
+      {changes.length > 0 && (
+        <ul className="mt-1 list-disc pl-5">
+          {changes.map((c) => (
+            <li key={c.kind}>{c.message}</li>
+          ))}
+        </ul>
+      )}
+      <p className="mt-1 text-xs">
+        Its figures, including incoming stock from approved purchase orders, are as of the time shown above.
       </p>
-      <Button onClick={generate} loading={generating}>
-        <RefreshCw className="size-4" aria-hidden /> Generate plan
-      </Button>
     </div>
   )
 }

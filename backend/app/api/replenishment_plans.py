@@ -36,13 +36,17 @@ def _rec(db, rec_id: int, store) -> None:
         raise NotFound("Recommendation not found")
 
 
-def _plan_out(p: ReplenishmentPlan, detail: bool = True) -> dict:
+def _plan_out(p: ReplenishmentPlan, detail: bool = True, db=None, current: bool = False) -> dict:
     out = {"id": p.id, "store_id": p.store_id,
            "as_of": p.as_of, "as_of_date": p.as_of_date, "input_fingerprint": p.input_fingerprint,
            "created_by": p.created_by, "created_at": p.created_at, "summary": p.summary, "config": p.config,
            "recommendation_count": len(p.recommendations)}
     if detail:
         out["recommendations"] = [_rec_out(r) for r in p.recommendations]
+    if current:  # just generated or just matched by the current inputs
+        out |= {"out_of_date": False, "changes_since": []}
+    elif db is not None:  # a saved plan is a snapshot: report whether the current data would change it
+        out |= svc.plan_status(db, p)
     return out
 
 
@@ -53,7 +57,7 @@ def generate_plan(user: ManagerUser, store: ActiveStore, db: DB, response: Respo
     db.commit()
     if not created:
         response.status_code = 200
-    return {"created": created, "plan": _plan_out(db.get(ReplenishmentPlan, plan.id))}
+    return {"created": created, "plan": _plan_out(db.get(ReplenishmentPlan, plan.id), current=True)}
 
 
 @router.get("/plans")
@@ -65,7 +69,7 @@ def list_plans(_: ManagerUser, store: ActiveStore, db: DB, p: PageParams = Depen
 
 @router.get("/plans/{plan_id}")
 def get_plan(plan_id: int, _: ManagerUser, store: ActiveStore, db: DB):
-    return _plan_out(_plan(db, plan_id, store))
+    return _plan_out(_plan(db, plan_id, store), db=db)
 
 
 @router.post("/recommendations/{rec_id}/approve")

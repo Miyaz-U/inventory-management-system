@@ -30,12 +30,22 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
-from sqlalchemy import select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.errors import Conflict, DomainError, NotFound
-from app.models import ReplenishmentPlan, ReplenishmentRecommendation, Store, Supplier, User, utcnow
+from app.models import (
+    PurchaseOrder,
+    ReplenishmentPlan,
+    ReplenishmentRecommendation,
+    StockLocation,
+    StockMovement,
+    Store,
+    Supplier,
+    User,
+    utcnow,
+)
 from app.schemas.replenishment import POIn, POItemIn, ReplenishmentConfig
 from app.services import audit, stores
 from app.services import purchase_orders as po_svc
@@ -635,13 +645,8 @@ def build_context(db: Session, t: datetime, cfg: ReplenishmentConfig | None = No
     return Context(hist, cfg, t, spikes)
 
 
-def generate_plan(db: Session, user: User, now: datetime | None = None,
-                  store: Store | None = None) -> tuple[ReplenishmentPlan, bool]:
-    """On demand only, for one store. Same store + same day + same inputs → the existing plan is returned
-    (created=False)."""
-    now = now or utcnow()
-    ctx = build_context(db, now, store=store)
-    sid = ctx.hist.store_id
+def _plan_payload(ctx: Context, now: datetime) -> tuple[list[dict], dict]:
+    """The recommendations and the JSON payload a plan is saved from (and fingerprinted by)."""
     results = [analyse_variant(ctx, vid) for vid, v in sorted(ctx.hist.variants.items()) if v.is_active]
     recs = [r for r in results if r["figures"]["recommended_qty"] > 0]
     order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
@@ -657,6 +662,17 @@ def generate_plan(db: Session, user: User, now: datetime | None = None,
         "data": ctx.hist.data_label(now), "store_state": ctx.hist.state_code or None,
     }
     payload = jsonable({"config": ctx.cfg.model_dump(mode="json"), "summary": summary, "recs": recs})
+    return recs, payload
+
+
+def generate_plan(db: Session, user: User, now: datetime | None = None,
+                  store: Store | None = None) -> tuple[ReplenishmentPlan, bool]:
+    """On demand only, for one store. Same store + same day + same inputs → the existing plan is returned
+    (created=False)."""
+    now = now or utcnow()
+    ctx = build_context(db, now, store=store)
+    sid = ctx.hist.store_id
+    recs, payload = _plan_payload(ctx, now)
     fp = fingerprint(payload)
     existing = db.scalar(select(ReplenishmentPlan).where(ReplenishmentPlan.store_id == sid,
                                                          ReplenishmentPlan.as_of_date == ctx.d0,
@@ -699,6 +715,48 @@ def fingerprint(payload: dict) -> str:
     """Hash of the plan inputs and results, ignoring the exact generation instant: the same day and the same data
     give the same fingerprint, so repeating the request returns the existing plan."""
     return hashlib.sha256(json.dumps(_strip_instants(payload), sort_keys=True).encode()).hexdigest()
+
+
+def plan_changes(db: Session, plan: ReplenishmentPlan) -> list[dict]:
+    """Stock and incoming-order changes in the plan's store recorded after the plan was calculated. A saved plan is
+    a snapshot: it is not recalculated when it is reopened, so these tell the manager to generate a new one.
+    Purchase orders: approved, cancelled or closed short after the plan (these change confirmed incoming stock).
+    Stock movements: sales, returns, receipts, adjustments and transfers (these change on hand and in transit).
+    Read-only."""
+    locs = select(StockLocation.id).where(StockLocation.store_id == plan.store_id).scalar_subquery()
+    t = plan.as_of
+    orders = db.scalar(select(func.count()).select_from(PurchaseOrder).where(
+        PurchaseOrder.location_id.in_(locs),
+        or_(PurchaseOrder.approved_at > t, PurchaseOrder.cancelled_at > t, PurchaseOrder.closed_at > t)))
+    moves = db.scalar(select(func.count()).select_from(StockMovement).where(
+        StockMovement.location_id.in_(locs), StockMovement.created_at > t))
+    out = []
+    if orders:
+        out.append({"kind": "purchase_orders", "count": orders,
+                    "message": f"{orders} purchase order(s) approved, cancelled or closed short since this plan"})
+    if moves:
+        out.append({"kind": "stock_movements", "count": moves,
+                    "message": f"{moves} stock movement(s) recorded since this plan"})
+    return out
+
+
+def plan_status(db: Session, plan: ReplenishmentPlan, now: datetime | None = None) -> dict:
+    """Whether generating a plan now would give a different result. Cheap check first (stock movements and
+    purchase-order changes since the plan); only when there are any is the plan recalculated in memory (read-only,
+    nothing saved) and compared by fingerprint, so a change that does not alter the plan does not flag it."""
+    now = now or utcnow()
+    changes = plan_changes(db, plan)
+    earlier_day = local_date(now) != plan.as_of_date
+    if earlier_day:
+        changes = [{"kind": "earlier_day", "count": 1, "message": "This plan was calculated on an earlier day"},
+                   *changes]
+        return {"out_of_date": True, "changes_since": changes}
+    if not changes:
+        return {"out_of_date": False, "changes_since": []}
+    ctx = build_context(db, now, store=db.get(Store, plan.store_id), persist=False)
+    _, payload = _plan_payload(ctx, now)
+    stale = fingerprint(payload) != plan.input_fingerprint
+    return {"out_of_date": stale, "changes_since": changes if stale else []}
 
 
 def _charge(ctx: Context, sid: int | None) -> Decimal | None:
