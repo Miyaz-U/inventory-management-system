@@ -4,6 +4,7 @@ Reported case: approved PO for 2 × JKT100-OLI-L (received 0) to MAIN-STOCK, yet
 incoming 0 and recommended 2. The calculation counts the order; the page was showing the plan saved before the order
 was approved. Saved plans now say when the current data would give a different plan."""
 
+import math
 from datetime import timedelta
 from decimal import Decimal
 
@@ -147,3 +148,101 @@ def test_a_plan_from_an_earlier_day_is_out_of_date(client, db, manager_h):
     db.commit()
     got = client.get(f"{API}/replenishment/plans/{plan.id}", headers=manager_h).json()
     assert got["out_of_date"] is True and got["changes_since"][0]["kind"] == "earlier_day"
+
+
+# ---------- regression: supplier lead time shortens the planning window (reported case KUR100-MAR-XL) ----------
+
+
+def _set_lead_times(client, h, days):
+    for s in client.get(f"{API}/suppliers", headers=h).json()["items"]:
+        r = client.patch(f"{API}/suppliers/{s['id']}", headers=h, json={"name": s["name"], "lead_time_days": days})
+        assert r.status_code == 200, r.text
+
+
+def _analysis(client, h, vid):
+    r = client.get(f"{API}/replenishment/variants/{vid}/analysis", headers=h)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _cover(f):
+    return Decimal(f["window_demand"]) + Decimal(f["safety_stock"])
+
+
+def test_a_recorded_lead_time_shorter_than_the_default_shortens_the_window_and_can_remove_a_line(client, db, manager_h):
+    """Default lead time 14 days → 28-day window (14 + 14-day review). Suppliers then record 10 days → 24-day
+    window, less demand to cover, and a variant whose stock covers the shorter window is no longer recommended."""
+    seed_demo(db)
+    vids = db.scalars(select(ProductVariant.id).where(ProductVariant.is_active).order_by(ProductVariant.id)).all()
+    default = {v: _analysis(client, manager_h, v)["figures"] for v in vids}
+    _set_lead_times(client, manager_h, 10)
+    short = {v: _analysis(client, manager_h, v)["figures"] for v in vids}
+    _set_lead_times(client, manager_h, None)
+    # A variant with a whole stock level S that covers the 24-day window but not the 28-day one. Lowering stock
+    # can itself move the forecast slightly (days in stock), so each candidate is measured again after the change.
+    pick = None
+    for v in vids:
+        a, b = default[v], short[v]
+        if a.get("window_days") != 28 or b.get("window_days") != 24 or a["r"] is None:
+            continue
+        stock = math.ceil(_cover(b))
+        if not (stock < _cover(a) - Decimal("0.1") and stock <= Decimal(a["on_hand"])):
+            continue
+        set_stock(client, manager_h, db, v, stock)
+        a2 = _analysis(client, manager_h, v)["figures"]
+        _set_lead_times(client, manager_h, 10)
+        b2 = _analysis(client, manager_h, v)["figures"]
+        _set_lead_times(client, manager_h, None)
+        if _cover(b2) <= stock < _cover(a2):
+            pick = v
+            break
+    assert pick is not None, "demo data should contain a suitable variant"
+    sku = db.get(ProductVariant, pick).sku
+
+    f = _analysis(client, manager_h, pick)["figures"]  # default lead time: 28-day window, stock short of it
+    assert (f["window_days"], f["required_qty_lead_time_days"]) == (28, 14)
+    assert Decimal(f["on_hand"]) == stock < _cover(f) and Decimal(f["required_qty"]) > 0
+    plan = client.post(f"{API}/replenishment/plans", headers=manager_h).json()["plan"]
+    line = _rec(plan, sku)
+    assert line is not None and line["data"]["figures"]["window_days"] == 28
+    assert line["data"]["lead_time_days"] == 14 and line["data"]["lead_time_source"] == "default"
+
+    _set_lead_times(client, manager_h, 10)
+    f = _analysis(client, manager_h, pick)["figures"]
+    assert (f["window_days"], f["required_qty_lead_time_days"]) == (24, 10)
+    assert Decimal(f["window_demand"]) < Decimal(line["data"]["figures"]["window_demand"])  # fewer days of demand
+    assert Decimal(f["safety_stock"]) == Decimal(line["data"]["figures"]["safety_stock"])  # not lead-time based
+    assert _cover(f) <= Decimal(f["on_hand"]) and Decimal(f["required_qty"]) == 0
+    assert Decimal(f["recommended_qty"]) == 0 and Decimal(f["on_hand"]) == stock  # stock itself unchanged
+    r = client.post(f"{API}/replenishment/plans", headers=manager_h)
+    assert r.status_code == 201 and r.json()["created"] is True
+    assert _rec(r.json()["plan"], sku) is None
+
+
+# ---------- regression: receiving moves quantity from incoming to on hand, counted once (JKT100-BLA-XL) ----------
+
+
+def test_receiving_moves_quantity_from_incoming_to_on_hand_without_double_counting(client, db, manager_h):
+    vid, sid, on_hand = _need_two(client, manager_h, db)
+    before = _analysis(client, manager_h, vid)["figures"]
+    need_before = Decimal(before["required_qty"])
+    po = _approved(client, manager_h, sid, [(vid, 3, 1000)])
+
+    def check(received):
+        f = _analysis(client, manager_h, vid)["figures"]
+        assert Decimal(f["on_hand"]) == on_hand + received
+        assert Decimal(f["incoming"]) == 3 - received
+        assert [Decimal(o["quantity"]) for o in f["incoming_orders"]] == ([3 - received] if received < 3 else [])
+        # The order adds 3 to the stock position once, whether still incoming or already received.
+        assert Decimal(f["stock_position"]) == on_hand + 3
+        assert Decimal(f["required_qty"]) == max(Decimal(0), need_before - 3)
+        return f
+
+    check(0)
+    assert _receive(client, manager_h, po["id"], "DN-1", [(vid, 1)]).status_code == 201
+    check(1)
+    assert _receive(client, manager_h, po["id"], "DN-2", [(vid, 2)]).status_code == 201
+    f = check(3)
+    assert Decimal(f["recommended_qty"]) == 0
+    plan = client.post(f"{API}/replenishment/plans", headers=manager_h).json()["plan"]
+    assert _rec(plan) is None

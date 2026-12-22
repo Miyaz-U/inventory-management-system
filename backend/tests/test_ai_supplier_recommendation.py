@@ -17,6 +17,7 @@ from tests.test_ai_supplier_comparison import (  # noqa: F401  (shop is a fixtur
     API,
     SKU,
     ask,
+    cover_stock,
     options,
     patch_supplier,
     repl,
@@ -239,10 +240,12 @@ def test_order_charge_and_total_cost_are_shown_only_when_recorded(client, manage
         x for x in repl(d)["findings"] if x.startswith("ABC Fashion Traders:")).replace(".00", "")
 
 
-def test_price_list_minimum_of_one_is_not_a_recorded_minimum(client, manager_h, shop):  # noqa: F811
+def test_price_list_minimum_of_one_is_not_a_recorded_minimum(client, manager_h, shop, db):  # noqa: F811
+    cover_stock(client, manager_h, db, shop["variant"])  # no order needed: the minimums are shown as recorded
     price_list(client, manager_h, shop["abc"], shop["variant"], 270)                # default minimum 1
     price_list(client, manager_h, shop["sunrise"], shop["variant"], 275, moq=50)
     so = options(d := ask(client, manager_h))
+    assert so["order_needed"] is False
     assert row(so, "ABC")["moq_source"] == "no minimum (price list minimum 1)"
     assert row(so, "Sunrise")["moq_source"] == "price list"
     f = repl(d)["findings"]
