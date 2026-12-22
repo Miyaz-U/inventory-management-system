@@ -22,7 +22,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from app.models import (
     FestivalEvent,
@@ -39,6 +39,8 @@ from app.models import (
     SalesReturn,
     StockLocation,
     StockMovement,
+    StockTransfer,
+    StockTransferItem,
     Store,
     StoreSettings,
     Supplier,
@@ -135,6 +137,18 @@ class OrderInfo:
 
 
 @dataclass
+class TransferInfo:
+    """An inter-store transfer touching this store. Lines are fixed once the transfer leaves draft."""
+    id: int
+    from_store: int
+    to_store: int
+    approved_at: datetime | None
+    dispatched_at: datetime | None
+    cancelled_at: datetime | None
+    items: dict[int, Decimal]
+
+
+@dataclass
 class History:
     variants: dict[int, VariantInfo]
     sales: list[tuple[datetime, int, Decimal]]  # (ts, variant, qty), sorted
@@ -151,6 +165,8 @@ class History:
     # Movements at the store's In-transit location (stock dispatched to it and not yet received). Kept apart so that
     # transit stock is never "on hand" and never makes a day count as in stock; it is part of the stock position.
     transit_movements: list[tuple[datetime, int, int, Decimal]] = field(default_factory=list)
+    # Inter-store transfers to or from this store (multi-store Phase 3: approved, not yet dispatched).
+    transfers: list[TransferInfo] = field(default_factory=list)
 
     # ---------- derived, point-in-time ----------
 
@@ -209,6 +225,23 @@ class History:
                 break
             out[v] += q
         return {v: q for v, q in out.items() if q != 0}
+
+    def approved_transfers(self, t: datetime) -> tuple[dict[int, Decimal], dict[int, Decimal]]:
+        """(inbound, outbound) quantities on transfers approved before t and not dispatched or cancelled before t.
+        Inbound counts as incoming for this store; outbound is reserved (it is about to leave this store). Once
+        dispatched, the stock is in transit (inbound) or already gone from the source (outbound)."""
+        inbound: dict[int, Decimal] = defaultdict(lambda: D0)
+        outbound: dict[int, Decimal] = defaultdict(lambda: D0)
+        for x in self.transfers:
+            if x.approved_at is None or x.approved_at >= t:
+                continue
+            if (x.dispatched_at and x.dispatched_at < t) or (x.cancelled_at and x.cancelled_at < t):
+                continue
+            side = inbound if x.to_store == self.store_id else outbound if x.from_store == self.store_id else None
+            if side is not None:
+                for v, q in x.items.items():
+                    side[v] += q
+        return dict(inbound), dict(outbound)
 
     def incoming(self, t: datetime) -> dict[int, list[tuple[date | None, Decimal, int]]]:
         """Confirmed incoming stock at t: ordered − received − written off, on orders approved before t that were not
@@ -367,6 +400,17 @@ def load_history(db: Session, store: Store | None = None) -> History:
     suppliers = {s.id: SupplierInfo(s.id, s.name, s.is_active, s.lead_time_days,
                                     None if s.order_charge is None else Decimal(s.order_charge))
                  for s in db.scalars(select(Supplier))}
+    src, dst = aliased(StockLocation), aliased(StockLocation)
+    transfers: dict[int, TransferInfo] = {}
+    for x, fs, ts in db.execute(
+            select(StockTransfer, src.store_id, dst.store_id)
+            .join(src, StockTransfer.from_location_id == src.id).join(dst, StockTransfer.to_location_id == dst.id)
+            .where(StockTransfer.approved_at.is_not(None), (src.store_id == store.id) | (dst.store_id == store.id))):
+        transfers[x.id] = TransferInfo(x.id, fs, ts, as_utc(x.approved_at), x.dispatched_at and as_utc(x.dispatched_at),
+                                       x.cancelled_at and as_utc(x.cancelled_at), {})
+    for i in db.scalars(select(StockTransferItem).where(StockTransferItem.transfer_id.in_(list(transfers)))):
+        transfers[i.transfer_id].items[i.variant_id] = Decimal(i.quantity)
     st = db.get(StoreSettings, 1)
     return History(variants, sales, returns, movements, festivals, prices, purchases, list(orders.values()), suppliers,
-                   store.state_code or "", st.demo_data_info if st else None, store.id, transit_movements)
+                   store.state_code or "", st.demo_data_info if st else None, store.id, transit_movements,
+                   list(transfers.values()))

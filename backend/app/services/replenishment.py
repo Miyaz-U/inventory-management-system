@@ -32,23 +32,28 @@ from decimal import Decimal
 
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from app.core.errors import Conflict, DomainError, NotFound
 from app.models import (
+    InventoryBalance,
     PurchaseOrder,
     ReplenishmentPlan,
     ReplenishmentRecommendation,
     StockLocation,
     StockMovement,
+    StockTransfer,
+    StockTransferItem,
     Store,
     Supplier,
     User,
     utcnow,
 )
 from app.schemas.replenishment import POIn, POItemIn, ReplenishmentConfig
+from app.schemas.transfers import TransferIn, TransferItemIn
 from app.services import audit, stores
 from app.services import purchase_orders as po_svc
+from app.services import transfers as transfer_svc
 from app.services.planning_data import get_config
 from app.services.point_in_time import Festival, History, load_history
 from app.services.queries import day_start_utc, local_date
@@ -111,6 +116,8 @@ class Context:
     on_hand: dict = field(init=False)
     incoming: dict = field(init=False)
     in_transit: dict = field(init=False)
+    transfer_in: dict = field(init=False)  # approved inter-store transfers to this store, not yet dispatched
+    reserved_out: dict = field(init=False)  # approved transfers from this store, not yet dispatched
     _cal: dict = field(default_factory=dict)
     _series: dict = field(default_factory=dict)
     _si: dict = field(default_factory=dict)
@@ -123,6 +130,7 @@ class Context:
         self.on_hand = self.hist.on_hand(self.t)
         self.incoming = self.hist.incoming(self.t)
         self.in_transit = self.hist.in_transit(self.t)
+        self.transfer_in, self.reserved_out = self.hist.approved_transfers(self.t)
 
     # ---- calendar (view B) ----
     def calendar(self, cat: int) -> dict[date, list[Festival]]:
@@ -448,11 +456,14 @@ def planning_window(ctx: Context, cat: int, lead: int) -> tuple[date, list[str]]
 
 
 def position(ctx: Context, vid: int) -> tuple[Decimal, Decimal, list]:
-    """(on hand, incoming, approved-order lines). incoming = approved purchase orders + stock in transit to this
-    store; the in-transit part alone is ctx.in_transit[vid]."""
+    """(available on hand, incoming, approved-order lines).
+    available = on hand − stock reserved for approved transfers out of this store that have not been dispatched;
+    incoming  = approved purchase orders + stock in transit to this store + approved transfers to this store that
+                have not been dispatched. The parts alone are ctx.in_transit, ctx.transfer_in and ctx.reserved_out."""
     inc = ctx.incoming.get(vid, [])
-    on_hand = ctx.on_hand.get(vid, ZERO)
-    return on_hand, sum((x[1] for x in inc), ZERO) + ctx.in_transit.get(vid, ZERO), inc
+    available = ctx.on_hand.get(vid, ZERO) - ctx.reserved_out.get(vid, ZERO)
+    incoming = sum((x[1] for x in inc), ZERO) + ctx.in_transit.get(vid, ZERO) + ctx.transfer_in.get(vid, ZERO)
+    return available, incoming, inc
 
 
 def required_quantity(ctx: Context, fc: Forecast, vid: int, lead: int) -> tuple[Decimal, dict]:
@@ -469,7 +480,10 @@ def required_quantity(ctx: Context, fc: Forecast, vid: int, lead: int) -> tuple[
 def stock_out(ctx: Context, fc: Forecast, vid: int) -> dict:
     on_hand, _, inc = position(ctx, vid)
     bal = on_hand + ctx.in_transit.get(vid, ZERO)  # in transit: arrival date unknown, counted from today
-    pending = sorted(((e or ctx.d0), qty) for e, qty, _ in inc)
+    pending = sorted([((e or ctx.d0), qty) for e, qty, _ in inc]
+                     # approved, not yet dispatched: arrives after the assumed transfer time
+                     + ([(ctx.d0 + timedelta(days=ctx.cfg.transfer_days), ctx.transfer_in[vid])]
+                        if ctx.transfer_in.get(vid) else []))
     out_day = None
     for i in range(ctx.cfg.lookahead_days):
         d = ctx.d0 + timedelta(days=i)
@@ -532,9 +546,10 @@ def indicators(ctx: Context, fc: Forecast, vid: int) -> dict:
     last_sale = max((d for d, g in ctx.gross.get(vid, {}).items() if g > 0), default=None)
     if ctx.today_net.get(vid, ZERO) > 0:
         last_sale = ctx.d0
-    dead = on_hand > 0 and (last_sale is None or (ctx.d0 - last_sale).days > cfg.dead_stock_days)
-    out["dead_stock"] = {"flag": dead, "last_sale": last_sale, "stock": on_hand,
-                         "value": on_hand * ctx.hist.variants[vid].price,
+    physical = ctx.on_hand.get(vid, ZERO)  # dead stock is about stock on the shelf, reserved or not
+    dead = physical > 0 and (last_sale is None or (ctx.d0 - last_sale).days > cfg.dead_stock_days)
+    out["dead_stock"] = {"flag": dead, "last_sale": last_sale, "stock": physical,
+                         "value": physical * ctx.hist.variants[vid].price,
                          "recommendation": "Markdown / clearance review"}
     return out
 
@@ -585,7 +600,9 @@ def analyse_variant(ctx: Context, vid: int, historical: bool = False) -> dict:
     return {
         "variant_id": vid, "sku": v.sku, "label": v.label, "category_id": v.category_key,
         "forecast_level": fc.level, "has_forecast": fc.r is not None,
-        "figures": {"on_hand": on_hand, "incoming": incoming, "in_transit": ctx.in_transit.get(vid, ZERO),
+        "figures": {"on_hand": ctx.on_hand.get(vid, ZERO), "reserved_out": ctx.reserved_out.get(vid, ZERO),
+                    "available": on_hand, "incoming": incoming, "in_transit": ctx.in_transit.get(vid, ZERO),
+                    "transfer_in": ctx.transfer_in.get(vid, ZERO),
                     "incoming_orders": [
             {"order_id": oid, "expected_date": e, "quantity": qy} for e, qy, oid in inc],
             "stock_position": on_hand + incoming, "r": fc.r, "t": fc.t, "si_current_month": fc.si[ctx.d0.month],
@@ -645,12 +662,81 @@ def build_context(db: Session, t: datetime, cfg: ReplenishmentConfig | None = No
     return Context(hist, cfg, t, spikes)
 
 
-def _plan_payload(ctx: Context, now: datetime) -> tuple[list[dict], dict]:
-    """The recommendations and the JSON payload a plan is saved from (and fingerprinted by)."""
+# ---------- transfer suggestions (multi-store Phase 3) ----------
+
+
+def donor_contexts(db: Session, ctx: Context) -> list[tuple[Store, Context]]:
+    """Read-only contexts at the same instant and settings for every other active store (nothing saved)."""
+    others = db.scalars(select(Store).where(Store.is_active.is_(True), Store.id != ctx.hist.store_id)
+                        .order_by(Store.name)).all()
+    return [(st, build_context(db, ctx.t, cfg=ctx.cfg, store=st, persist=False)) for st in others]
+
+
+def _spare(dctx: Context, vid: int) -> dict | None:
+    """What another store could give without needing it itself, or None when it cannot be a source (no forecast).
+    spare = min(available on hand, available + incoming − look-ahead demand − safety stock), in whole units;
+    available already excludes stock reserved for approved transfers out of that store that are not dispatched."""
+    fc = forecast_variant(dctx, vid)
+    if fc.r is None:
+        return None
+    cfg = dctx.cfg
+    available, incoming, _ = position(dctx, vid)
+    look = fc.total(dctx.d0, dctx.d0 + timedelta(days=cfg.lookahead_days - 1), dctx.d0)
+    safety = Decimal(cfg.safety_days) * fc.r * fc.t * fc.si[dctx.d0.month]
+    spare = min(available, available + incoming - look - safety)
+    return {"spare": max(ZERO, spare).to_integral_value(rounding="ROUND_FLOOR"),
+            "details": {"on_hand": dctx.on_hand.get(vid, ZERO), "reserved_out": dctx.reserved_out.get(vid, ZERO),
+                        "available": available, "incoming": incoming, "lookahead_demand": look,
+                        "lookahead_days": cfg.lookahead_days, "safety_stock": safety,
+                        "forecast_level": fc.level}}
+
+
+def transfer_options(db: Session, ctx: Context, rec: dict, donors: list[tuple[Store, Context]]) -> dict:
+    """Stores that could transfer stock for one purchase line. The purchase quantity is never changed: the manager
+    decides whether to transfer and buy the rest. `details` per option are full figures of the other store; the API
+    shows them to administrators only."""
+    need = Decimal(rec["figures"]["recommended_qty"])
+    vid = rec["variant_id"]
+    arrival = ctx.d0 + timedelta(days=ctx.cfg.transfer_days)
+    required = rec["required_arrival"]
+    options = []
+    for st, dctx in donors:
+        sp = _spare(dctx, vid)
+        if sp is None or sp["spare"] < 1:
+            continue
+        qty = min(need, sp["spare"])
+        locs = db.execute(select(StockLocation.id, StockLocation.code, StockLocation.name,
+                                 func.coalesce(InventoryBalance.quantity, 0))
+                          .outerjoin(InventoryBalance, (InventoryBalance.location_id == StockLocation.id)
+                                     & (InventoryBalance.variant_id == vid))
+                          .where(StockLocation.store_id == st.id, StockLocation.is_active.is_(True),
+                                 StockLocation.type != "transit").order_by(StockLocation.id)).all()
+        default = max(locs, key=lambda x: (Decimal(x[3]), -x[0]))[0] if locs else None
+        options.append({
+            "store_id": st.id, "store_code": st.code, "store_name": st.name,
+            "transferable_qty": sp["spare"], "suggested_qty": qty, "covers_need": qty >= need,
+            "purchase_remaining_qty": need - qty, "arrival_date": arrival,
+            "can_meet_date": required is None or arrival <= required,
+            "source_locations": [{"id": i, "code": c, "name": n} for i, c, n, _ in locs],
+            "default_location_id": default,
+            "details": {**sp["details"], "location_balances": {c: Decimal(q) for _, c, _, q in locs}},
+        })
+    options.sort(key=lambda o: (not o["covers_need"], -o["transferable_qty"], o["store_name"]))
+    return {"transfer_days": ctx.cfg.transfer_days, "arrival_date": arrival, "required_arrival": required,
+            "arrival_basis": f"assumed transfer time of {ctx.cfg.transfer_days} day(s) (a configurable assumption)",
+            "purchase_qty": need, "options": options}
+
+
+def _plan_payload(ctx: Context, now: datetime, db: Session | None = None) -> tuple[list[dict], dict]:
+    """The recommendations and the JSON payload a plan is saved from (and fingerprinted by). With db, each purchase
+    line also gets its transfer options from the other active stores."""
     results = [analyse_variant(ctx, vid) for vid, v in sorted(ctx.hist.variants.items()) if v.is_active]
     recs = [r for r in results if r["figures"]["recommended_qty"] > 0]
     order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
     recs.sort(key=lambda r: (order[r["priority"]], -r["lost_sales_value"], r["sku"]))
+    donors = donor_contexts(db, ctx) if db is not None and recs else []
+    for r in recs:
+        r["transfers"] = transfer_options(db, ctx, r, donors) if donors else None
     summary = {
         "variants_analysed": len(results), "recommendations": len(recs),
         "by_priority": {p: sum(1 for r in recs if r["priority"] == p) for p in order},
@@ -672,7 +758,7 @@ def generate_plan(db: Session, user: User, now: datetime | None = None,
     now = now or utcnow()
     ctx = build_context(db, now, store=store)
     sid = ctx.hist.store_id
-    recs, payload = _plan_payload(ctx, now)
+    recs, payload = _plan_payload(ctx, now, db)
     fp = fingerprint(payload)
     existing = db.scalar(select(ReplenishmentPlan).where(ReplenishmentPlan.store_id == sid,
                                                          ReplenishmentPlan.as_of_date == ctx.d0,
@@ -718,7 +804,8 @@ def fingerprint(payload: dict) -> str:
 
 
 def plan_changes(db: Session, plan: ReplenishmentPlan) -> list[dict]:
-    """Stock and incoming-order changes in the plan's store recorded after the plan was calculated. A saved plan is
+    """Stock, incoming-order and transfer changes recorded after the plan was calculated (and stock changes in other
+    stores, which can change the transfer options). A saved plan is
     a snapshot: it is not recalculated when it is reopened, so these tell the manager to generate a new one.
     Purchase orders: approved, cancelled or closed short after the plan (these change confirmed incoming stock).
     Stock movements: sales, returns, receipts, adjustments and transfers (these change on hand and in transit).
@@ -730,6 +817,16 @@ def plan_changes(db: Session, plan: ReplenishmentPlan) -> list[dict]:
         or_(PurchaseOrder.approved_at > t, PurchaseOrder.cancelled_at > t, PurchaseOrder.closed_at > t)))
     moves = db.scalar(select(func.count()).select_from(StockMovement).where(
         StockMovement.location_id.in_(locs), StockMovement.created_at > t))
+    src, dst = aliased(StockLocation), aliased(StockLocation)
+    transfers = db.scalar(select(func.count()).select_from(StockTransfer)
+                          .join(src, StockTransfer.from_location_id == src.id)
+                          .join(dst, StockTransfer.to_location_id == dst.id)
+                          .where((src.store_id == plan.store_id) | (dst.store_id == plan.store_id),
+                                 or_(StockTransfer.approved_at > t, StockTransfer.dispatched_at > t,
+                                     StockTransfer.cancelled_at > t)))
+    other = db.scalar(select(func.count()).select_from(StockMovement)
+                      .join(StockLocation, StockMovement.location_id == StockLocation.id)
+                      .where(StockLocation.store_id != plan.store_id, StockMovement.created_at > t))
     out = []
     if orders:
         out.append({"kind": "purchase_orders", "count": orders,
@@ -737,6 +834,13 @@ def plan_changes(db: Session, plan: ReplenishmentPlan) -> list[dict]:
     if moves:
         out.append({"kind": "stock_movements", "count": moves,
                     "message": f"{moves} stock movement(s) recorded since this plan"})
+    if transfers:
+        out.append({"kind": "transfers", "count": transfers,
+                    "message": f"{transfers} transfer(s) to or from this store approved, dispatched or cancelled "
+                               "since this plan"})
+    if other:
+        out.append({"kind": "other_stores", "count": other,
+                    "message": f"{other} stock movement(s) in other stores since this plan (transfer options)"})
     return out
 
 
@@ -754,7 +858,7 @@ def plan_status(db: Session, plan: ReplenishmentPlan, now: datetime | None = Non
     if not changes:
         return {"out_of_date": False, "changes_since": []}
     ctx = build_context(db, now, store=db.get(Store, plan.store_id), persist=False)
-    _, payload = _plan_payload(ctx, now)
+    _, payload = _plan_payload(ctx, now, db)
     stale = fingerprint(payload) != plan.input_fingerprint
     return {"out_of_date": stale, "changes_since": changes if stale else []}
 
@@ -852,6 +956,57 @@ def dismiss(db: Session, rec_id: int, user: User, reason: str) -> ReplenishmentR
     rec.status, rec.decided_by, rec.decided_at, rec.reason = "dismissed", user.id, utcnow(), reason
     audit.log(db, user.id, "dismiss", "replenishment_recommendation", rec.id, reason=reason)
     return rec
+
+
+def transfer_for(db: Session, rec_ids: list[int]) -> dict[int, StockTransfer]:
+    """The transfer created from each recommendation, if any."""
+    rows = db.execute(select(StockTransferItem.recommendation_id, StockTransfer)
+                      .join(StockTransfer, StockTransferItem.transfer_id == StockTransfer.id)
+                      .where(StockTransferItem.recommendation_id.in_(rec_ids))).all()
+    return {rid: t for rid, t in rows}
+
+
+def create_transfer(db: Session, rec_id: int, user: User, from_location_id: int, quantity: Decimal | None = None,
+                    notes: str = "") -> StockTransfer:
+    """A draft inter-store transfer for a purchase line, from a store offered in its transfer options, into this
+    store's receiving location. The purchase quantity is unchanged (the manager decides what still to buy). At most
+    one transfer per recommendation (unique index), so a repeated or concurrent request cannot duplicate it. The
+    transfer then follows its normal approval, dispatch and receipt (stock never goes negative)."""
+    rec = _rec(db, rec_id)
+    if rec.status not in ("open", "approved"):
+        raise Conflict(f"Recommendation is {rec.status}", "invalid_status")
+    existing = transfer_for(db, [rec.id]).get(rec.id)
+    if existing is not None:
+        raise Conflict(f"Transfer {existing.number} was already created for this line", "transfer_exists")
+    loc = db.get(StockLocation, from_location_id)
+    if loc is None:
+        raise NotFound("Source location not found")
+    opt = next((o for o in ((rec.data or {}).get("transfers") or {}).get("options", [])
+                if o["store_id"] == loc.store_id), None)
+    if opt is None:
+        raise DomainError("This store is not a transfer option for this line", "not_a_transfer_option")
+    if loc.id not in {x["id"] for x in opt["source_locations"]}:
+        raise DomainError("Choose one of the offered locations of that store", "location_not_offered")
+    qty = quantity if quantity is not None else Decimal(opt["suggested_qty"])
+    if qty > Decimal(opt["transferable_qty"]):
+        raise DomainError(f"At most {opt['transferable_qty']} can be transferred from {opt['store_name']} without "
+                          "leaving it short", "above_transferable")
+    dest = stores.resolve_location(db, user, rec.plan.store, None, "receive")
+    sku = (rec.data or {}).get("sku", "")
+    body = TransferIn(from_location_id=loc.id, to_location_id=dest.id,
+                      notes=(notes or f"Replenishment plan #{rec.plan_id}: {sku}")[:300],
+                      items=[TransferItemIn(variant_id=rec.variant_id, quantity=qty)])
+    try:
+        with db.begin_nested():
+            t = transfer_svc.create(db, body, user)
+            t.items[0].recommendation_id = rec.id
+            db.flush()
+    except IntegrityError as e:  # a concurrent request created it first
+        raise Conflict("A transfer was already created for this line", "transfer_exists") from e
+    audit.log(db, user.id, "create_transfer", "replenishment_recommendation", rec.id, transfer=t.number,
+              transfer_id=t.id, from_store=opt["store_code"], from_location=loc.code, quantity=str(qty),
+              suggested=str(opt["suggested_qty"]), purchase_qty_unchanged=str(rec.recommended_qty))
+    return t
 
 
 def create_draft_orders(db: Session, plan_id: int, user: User) -> list[int]:

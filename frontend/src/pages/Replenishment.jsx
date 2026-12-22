@@ -347,7 +347,10 @@ function RecRows({ rec, open, onToggle, onChanged, onError }) {
           <Badge color={pc}>{p}</Badge>
           {d.overdue && <span className="ml-1 text-xs text-red-600">overdue</span>}
         </Td>
-        <Td right>{qty(rec.recommended_qty)}</Td>
+        <Td right>
+          {qty(rec.recommended_qty)}
+          <TransferHint rec={rec} />
+        </Td>
         <Td>
           {sup ? (
             sup.supplier_name
@@ -370,6 +373,7 @@ function RecRows({ rec, open, onToggle, onChanged, onError }) {
         <tr>
           <td colSpan={9} className="bg-slate-50/60 px-2 py-4 sm:px-4">
             <Evidence data={d} />
+            <TransferOptions rec={rec} onChanged={onChanged} onError={onError} />
             <RecActions rec={rec} onChanged={onChanged} onError={onError} />
           </td>
         </tr>
@@ -413,6 +417,7 @@ function RecCard({ rec, open, onToggle, onChanged, onError }) {
             <Badge color={sc}>{st}</Badge>
             {d.overdue && <Badge color="red">overdue</Badge>}
           </span>
+          <TransferHint rec={rec} block />
           <span className="mt-1 block text-xs text-slate-600">
             Order by {day(d.order_by)} · stock-out {day(d.stock_out?.stock_out_date)} · {sup ? sup.supplier_name : 'no eligible supplier'} · support {d.support?.level ?? '—'}
           </span>
@@ -421,6 +426,7 @@ function RecCard({ rec, open, onToggle, onChanged, onError }) {
       {open && (
         <div className="border-t border-slate-100 bg-slate-50/60 p-3">
           <Evidence data={d} />
+          <TransferOptions rec={rec} onChanged={onChanged} onError={onError} />
           <RecActions rec={rec} onChanged={onChanged} onError={onError} />
         </div>
       )}
@@ -474,12 +480,19 @@ export function Evidence({ data }) {
           <Row label={`Demand ${day(f.window_start)} – ${day(f.window_end)} (${qty(f.window_days)} days)`} value={qty(f.window_demand)} kind="calculated" note={f.window_reasons?.length ? f.window_reasons.join('; ') : null} />
           <Row label="+ Safety stock" value={qty(f.safety_stock)} kind="calculated" />
           <Row label="− On hand" value={qty(f.on_hand)} kind={dk} />
+          {Number(f.reserved_out) > 0 && (
+            <Row label="+ Reserved for approved transfers to other stores" value={qty(f.reserved_out)} kind={dk} note="Approved, not yet dispatched: this stock is about to leave the store." />
+          )}
           <Row
             label="− Incoming (approved purchase orders only)"
-            value={qty(f.incoming)}
+            value={qty(Number(f.incoming) - Number(f.in_transit ?? 0) - Number(f.transfer_in ?? 0))}
             kind={dk}
             note={f.incoming_orders?.length ? f.incoming_orders.map((o) => `PO #${o.order_id}: ${qty(o.quantity)} due ${day(o.expected_date)}`).join(' · ') : 'No approved orders still due.'}
           />
+          {Number(f.in_transit) > 0 && <Row label="− In transit to this store" value={qty(f.in_transit)} kind={dk} note="Dispatched by another store, not yet received." />}
+          {Number(f.transfer_in) > 0 && (
+            <Row label="− Approved transfers to this store" value={qty(f.transfer_in)} kind={dk} note="Approved by the sending store, not yet dispatched." />
+          )}
           <Row label="= Required" value={qty(f.required_qty)} kind="calculated" />
           <Row label="Recommended (rounded up; pack / MOQ per supplier below)" value={<strong>{qty(f.recommended_qty)}</strong>} kind="calculated" />
           <Row label="Sold today / still expected today" value={`${qty(f.today_sold)} / ${qty(f.today_demand_remaining)}`} note="Today's sales are already out of stock on hand, so only the remaining part of today's demand is added." />
@@ -776,6 +789,148 @@ function RecActions({ rec, onChanged, onError }) {
         </div>
       </Modal>
     </div>
+  )
+}
+
+// ---------------------------------------------------------------- transfers from other stores (multi-store Phase 3)
+
+function TransferHint({ rec, block = false }) {
+  const n = rec.data.transfers?.options?.length ?? 0
+  const cls = `${block ? 'mt-1 block' : 'block'} text-xs`
+  if (rec.transfer) return <span className={`${cls} text-slate-600`}>Transfer {rec.transfer.number} ({rec.transfer.status})</span>
+  if (!n) return null
+  return <span className={`${cls} text-emerald-700`}>{n === 1 ? 'Transfer option' : `${n} transfer options`}</span>
+}
+
+export function TransferOptions({ rec, onChanged, onError }) {
+  const t = rec.data.transfers
+  const opts = t?.options ?? []
+  const [open, setOpen] = useState(false)
+  if (!t || (!opts.length && !rec.transfer)) return null
+  const actionable = ['open', 'approved'].includes(rec.status) && !rec.transfer
+  return (
+    <section className="mt-4 rounded-lg bg-white p-4 ring-1 ring-slate-200" data-testid="transfer-options">
+      <h3 className="mb-1 text-sm font-semibold text-slate-800">Transfer from another store</h3>
+      <p className="mb-3 text-xs text-slate-500">
+        The purchase quantity stays {qty(t.purchase_qty)}: you decide whether to move stock from another store and buy only the rest. Another store is offered only what it can spare after its own{' '}
+        forecast demand and safety stock. Arrival {day(t.arrival_date)} is an <strong>assumption</strong> ({t.transfer_days}-day transfer time, set in Planning settings); needed by {day(t.required_arrival)}.
+      </p>
+      {rec.transfer && (
+        <p className="mb-3 text-sm text-slate-700" role="status">
+          Draft transfer created:{' '}
+          <Link className="font-medium underline" to={`/transfers/${rec.transfer.id}`}>
+            {rec.transfer.number}
+          </Link>{' '}
+          ({rec.transfer.status}). Stock moves only when the sending store approves and dispatches it.
+        </p>
+      )}
+      {opts.length > 0 && (
+        <Table head={['Store', { label: 'Can spare', right: true }, { label: 'Move', right: true }, { label: 'Then buy', right: true }, 'Arrives']}>
+          {opts.map((o) => (
+            <tr key={o.store_id}>
+              <Td>
+                <div className="font-medium text-slate-900">{o.store_name}</div>
+                {o.details && (
+                  <div className="text-xs text-slate-500" data-testid="transfer-details">
+                    On hand {qty(o.details.on_hand)}
+                    {Number(o.details.reserved_out) > 0 ? ` (${qty(o.details.reserved_out)} reserved)` : ''} · incoming {qty(o.details.incoming)} · next {o.details.lookahead_days} days&apos; demand {qty(o.details.lookahead_demand)} · safety{' '}
+                    {qty(o.details.safety_stock)}
+                  </div>
+                )}
+              </Td>
+              <Td right>{qty(o.transferable_qty)}</Td>
+              <Td right>{qty(o.suggested_qty)}</Td>
+              <Td right>{qty(o.purchase_remaining_qty)}</Td>
+              <Td className="whitespace-nowrap">
+                {day(o.arrival_date)} <Badge color={o.can_meet_date ? 'green' : 'amber'}>{o.can_meet_date ? 'in time' : 'after needed date'}</Badge>
+              </Td>
+            </tr>
+          ))}
+        </Table>
+      )}
+      {actionable && opts.length > 0 && (
+        <div className="mt-3">
+          <Button variant="secondary" onClick={() => setOpen(true)}>
+            Create draft transfer…
+          </Button>
+        </div>
+      )}
+      {open && <TransferDialog rec={rec} options={opts} onClose={() => setOpen(false)} onChanged={onChanged} onError={onError} />}
+    </section>
+  )
+}
+
+function TransferDialog({ rec, options, onClose, onChanged, onError }) {
+  const [storeId, setStoreId] = useState(String(options[0].store_id))
+  const opt = options.find((o) => String(o.store_id) === storeId) ?? options[0]
+  const [loc, setLoc] = useState(String(opt.default_location_id ?? opt.source_locations[0]?.id ?? ''))
+  const [amount, setAmount] = useState(String(Number(opt.suggested_qty)))
+  const [notes, setNotes] = useState('')
+  const [err, setErr] = useState('')
+  const [busy, setBusy] = useState(false)
+  const pickStore = (id) => {
+    const o = options.find((x) => String(x.store_id) === id)
+    setStoreId(id)
+    setLoc(String(o.default_location_id ?? o.source_locations[0]?.id ?? ''))
+    setAmount(String(Number(o.suggested_qty)))
+  }
+  const submit = async () => {
+    const n = Number(amount)
+    if (!loc) return setErr('Choose the location to send from.')
+    if (!(n > 0)) return setErr('Enter a quantity above zero.')
+    if (n > Number(opt.transferable_qty)) return setErr(`At most ${qty(opt.transferable_qty)} can be moved from ${opt.store_name}.`)
+    setBusy(true)
+    setErr('')
+    try {
+      await api(`/replenishment/recommendations/${rec.id}/transfer`, {
+        method: 'POST',
+        body: { from_location_id: Number(loc), quantity: amount, notes: notes.trim() },
+      })
+      onClose()
+      await onChanged()
+    } catch (e) {
+      if (e.details?.code === 'superseded_plan') onError(e.message)
+      setErr(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Modal open title={`Transfer ${rec.data.sku}`} onClose={onClose}>
+      <div className="space-y-4">
+        <p className="text-sm text-slate-600">
+          Creates a <strong>draft</strong> transfer into this store&apos;s receiving location. Nothing moves until the sending store approves and dispatches it. The purchase line stays {qty(rec.recommended_qty)} units: buy the rest if
+          you still need it.
+        </p>
+        <Select
+          label="From store"
+          value={storeId}
+          onChange={(e) => pickStore(e.target.value)}
+          options={options.map((o) => ({ value: String(o.store_id), label: `${o.store_name} — can spare ${qty(o.transferable_qty)}` }))}
+        />
+        <Select label="Send from location" value={loc} onChange={(e) => setLoc(e.target.value)} options={opt.source_locations.map((l) => ({ value: String(l.id), label: `${l.name} (${l.code})` }))} />
+        <Input
+          label={`Quantity (up to ${qty(opt.transferable_qty)})`}
+          type="number"
+          min="1"
+          step="1"
+          inputMode="numeric"
+          value={amount}
+          onChange={(e) => setAmount(e.target.value)}
+          required
+        />
+        <p className="text-xs text-slate-500" data-testid="transfer-remaining">
+          Then buy {qty(Math.max(0, Number(rec.recommended_qty) - (Number(amount) || 0)))} of the {qty(rec.recommended_qty)} recommended. Arrives about {day(opt.arrival_date)} (assumed).
+        </p>
+        <Input label="Note (optional)" value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={200} />
+        {err && <Alert>{err}</Alert>}
+        <div className="flex justify-end">
+          <Button onClick={submit} loading={busy}>
+            Create draft transfer
+          </Button>
+        </div>
+      </div>
+    </Modal>
   )
 }
 

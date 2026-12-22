@@ -198,7 +198,8 @@ def replenishment_recommendations(db: Session, a: PickPriority) -> dict:
             "no_supplier_reason": r["suppliers"]["no_supplier_reason"],
             "festivals": [{"name": e["festival"], "factor": s(e["u"]), "source": e["source"],
                            "simulated": e["simulated"]} for e in r["festivals"] if e["u"] is not None],
-            "notes": r["notes"][:3]})
+            "notes": r["notes"][:3],
+            "transfer_options": _transfer_options(db, snap, r)})
     by_priority = {p: sum(1 for r in all_recs if r["priority"] == p) for p in ("critical", "high", "medium", "low")}
     units = sum((r["figures"]["recommended_qty"] for r in all_recs), Decimal(0))
     value = sum((r["figures"]["recommended_qty"] * Decimal(_supplier(r)["unit_price"])
@@ -234,7 +235,26 @@ def replenishment_recommendations(db: Session, a: PickPriority) -> dict:
         "_order_quantities_by_sku": sorted(
             {f"{r['sku']}={s(r['figures']['recommended_qty'])}" for r in all_recs}
             | {f"{r['sku']}={s(sup['moq']['adjusted_qty'])}" for r in all_recs
-               if (sup := _supplier(r)) and sup.get("moq")})}
+               if (sup := _supplier(r)) and sup.get("moq")}
+            # buying the rest after a transfer option ("move 3 from X and buy the remaining 2")
+            | {f"{i['sku']}={o['purchase_remaining_qty']}" for i in items for o in i["transfer_options"]
+               if o["purchase_remaining_qty"] not in (None, "0")})}
+
+
+def _transfer_options(db: Session, snap: dict, r: dict) -> list[dict]:
+    """Other stores that could transfer stock for this line (read-only; the purchase quantity is unchanged). Only
+    what a manager may see: the transferable quantity and assumed arrival, not the other store's stock figures."""
+    run = _run(db)
+    with run.lock:
+        if "donors" not in snap:
+            snap["donors"] = rp.donor_contexts(db, snap["ctx"])
+    if not snap["donors"]:
+        return []
+    t = rp.transfer_options(db, snap["ctx"], r, snap["donors"])
+    return [{"store": o["store_name"], "transferable_qty": s(o["transferable_qty"]),
+             "suggested_qty": s(o["suggested_qty"]), "purchase_remaining_qty": s(o["purchase_remaining_qty"]),
+             "arrival_date": s(o["arrival_date"]), "can_meet_date": o["can_meet_date"],
+             "arrival_basis": t["arrival_basis"]} for o in t["options"][:3]]
 
 
 def _price_ref(entry: dict | None) -> dict | None:

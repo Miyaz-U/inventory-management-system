@@ -645,6 +645,9 @@ class StockTransferItem(Base):
         CheckConstraint("dispatched_qty >= 0 AND dispatched_qty <= quantity", name="dispatched_le_requested"),
         CheckConstraint("received_qty >= 0 AND lost_qty >= 0 AND received_qty + lost_qty <= dispatched_qty",
                         name="received_le_dispatched"),
+        Index("uq_transfer_item_recommendation", "recommendation_id", unique=True,
+              sqlite_where=text("recommendation_id IS NOT NULL"),
+              postgresql_where=text("recommendation_id IS NOT NULL")),
     )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     transfer_id: Mapped[int] = mapped_column(ForeignKey("stock_transfers.id", ondelete="CASCADE"), index=True)
@@ -654,6 +657,10 @@ class StockTransferItem(Base):
     received_qty: Mapped[Decimal] = mapped_column(Qty, default=Decimal("0"))
     # Dispatched but never received, written off by "close short" (a transit_loss movement).
     lost_qty: Mapped[Decimal] = mapped_column(Qty, default=Decimal("0"))
+    # The replenishment recommendation this line was created from (multi-store Phase 3), if any. At most one
+    # transfer line per recommendation, so repeating "create draft transfer" cannot duplicate it.
+    recommendation_id: Mapped[int | None] = mapped_column(
+        ForeignKey("replenishment_recommendations.id"), nullable=True)
 
     transfer: Mapped[StockTransfer] = relationship(back_populates="items")
     variant: Mapped[ProductVariant] = relationship()
