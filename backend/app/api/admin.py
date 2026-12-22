@@ -46,10 +46,11 @@ def _check_store_ids(db, role: str, store_ids: list[int] | None, current: list[i
 
 
 def _set_stores(db, user: User, ids: list[int]) -> None:
-    db.execute(UserStoreAccess.__table__.delete().where(UserStoreAccess.user_id == user.id))
-    db.flush()
-    for sid in ids:
-        db.add(UserStoreAccess(user_id=user.id, store_id=sid))
+    """Replace the user's store access through the relationship: rows for stores that stay are kept, new ones are
+    added and dropped ones are deleted by the delete-orphan cascade, so the session never holds two objects for one
+    (user, store) key."""
+    keep = {a.store_id: a for a in user.store_access}
+    user.store_access = [keep.get(sid) or UserStoreAccess(user_id=user.id, store_id=sid) for sid in ids]
     db.flush()
     db.expire(user, ["store_access"])
 
