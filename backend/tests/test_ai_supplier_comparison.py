@@ -3,7 +3,9 @@ can never be contradicted. Historical purchase prices are labelled as such (neve
 configured default lead time is labelled an assumption, and arrival date, required date, feasibility, MOQ and
 exclusions are reported exactly as calculated. Fake models only; the calculations are unchanged."""
 import json
+import math
 from datetime import timedelta
+from decimal import Decimal
 
 import pytest
 from sqlalchemy import select
@@ -49,6 +51,22 @@ def set_stock(client, h, db, vid, left):
         r = client.post(f"{API}/inventory/stock-out", headers=h,
                         json={"variant_id": vid, "quantity": str(on_hand - left), "reason": "other"})
         assert r.status_code == 200, r.text
+
+
+def cover_stock(client, h, db, vid):
+    """Raise stock above the calculated requirement, so that no order is needed whatever the demo data. The demo
+    sales (and so the stock left) differ with the date the demo is seeded, so tests that need 'no order' must set it.
+    Stock is added at the variant's current average cost (its cost is unchanged)."""
+    f = client.get(f"{API}/replenishment/variants/{vid}/analysis", headers=h).json()["figures"]
+    target = math.ceil(Decimal(f["window_demand"]) + Decimal(f["safety_stock"])) + 2
+    db.expire_all()
+    v = db.get(ProductVariant, vid)
+    if v.stock_qty < target:
+        r = client.post(f"{API}/inventory/stock-in", headers=h, json={
+            "variant_id": vid, "quantity": str(target - v.stock_qty), "unit_cost": str(v.avg_cost)})
+        assert r.status_code == 200, r.text
+    f = client.get(f"{API}/replenishment/variants/{vid}/analysis", headers=h).json()["figures"]
+    assert Decimal(f["recommended_qty"]) == 0 and Decimal(f["required_qty"]) == 0, f  # precondition: no order
 
 
 def ask(client, h, q=Q):
@@ -128,7 +146,8 @@ def test_reported_case_historical_price_default_lead_time_cannot_meet_date(clien
     assert snapshot(db) == before
 
 
-def test_no_order_needed_is_stated_and_suppliers_still_shown(client, manager_h, shop):
+def test_no_order_needed_is_stated_and_suppliers_still_shown(client, manager_h, shop, db):
+    cover_stock(client, manager_h, db, shop["variant"])
     so = options(d := ask(client, manager_h))
     assert so["order_needed"] is False and so["recommended_qty"] == "0"
     head = repl(d)["findings"][0]

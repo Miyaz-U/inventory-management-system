@@ -13,6 +13,7 @@ from tests.test_ai_supplier_comparison import (  # noqa: F401  (shop and model a
     API,
     SKU,
     ask,
+    cover_stock,
     model,
     options,
     patch_supplier,
@@ -126,7 +127,8 @@ def test_historical_prices_only_and_missing_lead_time_and_moq_are_stated(client,
     assert all(r["min_order_qty"] is None for r in so["suppliers"])
 
 
-def test_current_quotation_vs_history_is_not_like_for_like(client, manager_h, shop):  # noqa: F811
+def test_current_quotation_vs_history_is_not_like_for_like(client, manager_h, shop, db):  # noqa: F811
+    cover_stock(client, manager_h, db, shop["variant"])  # no order needed: the minimum is shown as recorded
     r = client.post(f"{API}/suppliers/{shop['abc']}/prices", headers=manager_h, json={
         "variant_id": shop["variant"], "unit_price": "270", "min_order_qty": "5",
         "valid_from": str(today_local() - timedelta(days=2))})
@@ -134,6 +136,7 @@ def test_current_quotation_vs_history_is_not_like_for_like(client, manager_h, sh
     patch_supplier(client, manager_h, shop["abc"], "ABC Fashion Traders", lead_time_days=5)
     d = ask(client, manager_h, f"Compare suppliers for SKU {SKU}")
     so = options(d)
+    assert so["order_needed"] is False
     abc = next(x for x in so["suppliers"] if x["supplier"] == "ABC Fashion Traders")
     assert (abc["price_type"], abc["unit_price"], abc["min_order_qty"], abc["lead_time_source"]) == (
         "current price list", "270", "5", "supplier")
