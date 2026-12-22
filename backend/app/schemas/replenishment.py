@@ -56,6 +56,8 @@ class ReplenishmentConfig(In):
     lookahead_days: int = Field(60, ge=1, le=365)
     urgency_high_days: int = Field(7, ge=0, le=180)
     backtest_horizon_days: int = Field(14, ge=1, le=90)
+    # Transfers between stores (multi-store Phase 3): an assumption, labelled as such wherever it is used
+    transfer_days: int = Field(2, ge=0, le=60)
     # Suppliers
     default_lead_time_days: int = Field(14, ge=0, le=365)
     price_max_age_days: int = Field(180, ge=1, le=1095)
@@ -328,6 +330,13 @@ class RecommendationApproveIn(In):
     # Required: the unit price the manager confirms (excluding GST); the comparison price is reference only.
     unit_price: Decimal | None = Field(None, gt=0, le=10_000_000, decimal_places=4)
     reason: str = Field("", max_length=300)
+
+
+class RecommendationTransferIn(In):
+    """Create a draft transfer from another store for a purchase line (multi-store Phase 3)."""
+    from_location_id: int  # a location of a store offered in the line's transfer options
+    quantity: Decimal | None = Field(None, gt=0, le=1_000_000, decimal_places=3)  # default: the suggested quantity
+    notes: str = Field("", max_length=200)
 
 
 class RecommendationDismissIn(In):

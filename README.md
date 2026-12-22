@@ -30,7 +30,7 @@ purchases and purchase orders, customers, returns/exchanges, reports, stock repl
 | AI assistant | Four agents (see below); answers show the agents used, key figures, findings, advice-only recommendations and the supporting data; usage limits and a run history |
 | Themes | Light, Dark and System (default) themes, saved per browser; see [Themes and accessibility](#themes-and-accessibility) |
 | Stores | Several stores, each with stock locations (e.g. retail floor, backroom, warehouse); stock is kept per variant and location; a store switcher for users with more than one store; POS sells from the store's sales location and purchases arrive at its receiving location |
-| Stock transfers | Move stock between locations of one store at once; send stock to another store with approval, dispatch, partial receipt and close short; goods on the way are shown as "in transit" (managers and admins) |
+| Stock transfers | Move stock between locations of one store at once; send stock to another store with approval, dispatch, partial receipt and close short; goods on the way are shown as "in transit"; the replenishment plan suggests stock another store can spare and creates a draft transfer for it, without changing the purchase quantity (managers and admins) |
 | Administration | Users and roles (admin, manager, cashier) with store assignment, store settings (GST slabs, discount limit, return window, invoice prefix, UPI ID, store state), audit log |
 
 **Roles:** *admin* — everything; *manager* — everything except users and store settings;
@@ -308,7 +308,8 @@ docs\      architecture, roadmap, checklist, Ollama Windows guide
 ## Limitations
 
 **Multiple stores:** returns go back to the store of the original sale (no returns at another store);
-replenishment does not suggest transfers; transfers carry no cost or freight. Suppliers, price history,
+replenishment suggests transfers only of the same variant, with one assumed transfer time for every pair of
+stores, and at most one transfer per plan line; transfers carry no cost or freight. Suppliers, price history,
 customers and the festival calendar are shared by all stores.
 
 **Out of scope by design:** no loyalty, promotion engine, e-invoicing/e-way bills, payment-gateway integration

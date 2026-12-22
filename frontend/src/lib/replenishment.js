@@ -74,6 +74,7 @@ export const SETTING_GROUPS = [
     ['lookahead_days', 'Look-ahead period (days)', 'How far ahead festivals and stock-outs are checked'],
     ['default_lead_time_days', 'Default supplier lead time (days)', 'Used, and labelled as an assumption, when a supplier has none'],
     ['urgency_high_days', 'High priority if order-by is within (days)', ''],
+    ['transfer_days', 'Transfer time between stores (days)', 'An assumption: used for the arrival of transfers from other stores'],
   ]],
   ['Sales rate and trend', [
     ['recent_days', 'Recent window (days)', ''],

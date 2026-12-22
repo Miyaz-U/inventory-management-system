@@ -499,5 +499,51 @@ or closed short as a loss; no returns at another store and no transfer suggestio
 * **Frontend.** Inventory → Stock transfers (list, form, detail with the allowed actions and dialogs); a Move
   button on the Stock page when the store has more than one location; "+N in transit" on stock rows; the
   transit location appears on the Stores page with a System badge.
-* **Limits.** Returns still go back to the original sale's location; no transfer suggestions; no cost or
-  freight on transfers.
+* **Limits.** Returns still go back to the original sale's location; no cost or freight on transfers.
+  Transfer suggestions were added in Phase 3 (§15).
+
+## 15. Transfer suggestions in replenishment (multi-store Phase 3)
+Approved decisions: (A) managers see what another store can spare, its assumed arrival and the locations to send
+from, not that store's full stock figures; admins see everything · (B) the purchase quantity never changes; the
+manager decides whether to transfer and buy the rest · (C) approved, not yet dispatched transfers are incoming for
+the receiving store and reserved at the sending store · (D) arrival uses `transfer_days` (default 2), always
+labelled as an assumption · (E) at most one transfer per recommendation.
+
+* **Data (migration `9b3e1d7c4a52`).** Nullable `stock_transfer_items.recommendation_id` (FK to the
+  recommendation) with a partial unique index (`uq_transfer_item_recommendation`, only where set). Existing lines
+  get NULL. Downgrade is refused once a transfer has been created from a recommendation. New planning setting
+  `transfer_days` (0–60, default 2), stored like the other settings (no schema change).
+* **Position (decision C).** `History.approved_transfers(T)`: transfers approved before T and not dispatched or
+  cancelled before T, by store. Store B (receiving): `transfer_in` is added to incoming and to the stock-out
+  projection from today + `transfer_days`. Store A (sending): `reserved_out` is taken off on hand, giving
+  `available`. Once dispatched, the stock is in transit (B) or already gone (A), as in Phase 2. Dead stock still
+  uses the physical on hand.
+* **Spare quantity of another store A** (only stores with a forecast; read-only, nothing saved):
+  `spare = floor(max(0, min(available_A, available_A + incoming_A − look-ahead demand_A − safety_A)))`, with
+  look-ahead = `lookahead_days` of A's forecast from today and safety = `safety_days × r × t × SI`. The full
+  day's demand is counted for today, so the figure is slightly conservative during the day.
+* **Options for a purchase line of quantity Q** (every other active store): suggested = min(Q, spare), buy the
+  remaining Q − suggested, arrival = today + `transfer_days` against the line's required arrival date, the store's
+  usable locations (never transit) with the one holding the most of the variant preselected. Ranked: covers Q
+  first, then most spare, then store name. Stored with the line in the plan (`data.transfers`); `details` (A's on
+  hand, reserved, incoming, look-ahead demand, safety, location balances) are removed by the API for non-admins.
+* **Create draft transfer.** `POST /replenishment/recommendations/{id}/transfer` `{from_location_id, quantity?,
+  notes?}` (manager or admin of the plan's store; latest plan; line open or approved). The store must be one of
+  the line's options, the location one of its offered locations and the quantity ≤ the spare quantity. It creates
+  a normal draft transfer (Phase 2 rules: the sending store approves and dispatches) into B's receiving location,
+  links the line, and is audited (`create_transfer`, `replenishment_recommendation`). A second request answers
+  `409 transfer_exists`; the unique index also settles concurrent requests. The recommendation's status and
+  quantity do not change.
+* **Out of date.** Saved plans are also flagged after transfers to or from the store are approved, dispatched or
+  cancelled, and after stock movements in other stores (which can change the options).
+* **AI.** `replenishment_recommendations` lists up to three transfer options per line (store, transferable,
+  suggested, remaining to buy, arrival, in time, assumption note): read-only, no other store's figures. The
+  remaining-to-buy quantity is an allowed order quantity for that SKU in the evidence check.
+* **Frontend.** Plan rows show "Transfer option(s)" or the created transfer; the line details show a "Transfer from
+  another store" table (admins also see the other store's figures) and a Create draft transfer dialog (store,
+  location, quantity, note; it shows what remains to buy). The calculation box shows reserved stock, in-transit
+  stock and approved transfers separately from approved purchase orders. Planning settings has "Transfer time
+  between stores (days)".
+* **Limits.** Suggestions cover the variant only (no cheaper substitutes); one transfer per line; transfer time is
+  one assumed figure for every pair of stores; the plan is a snapshot, so options change only when a new plan is
+  generated.

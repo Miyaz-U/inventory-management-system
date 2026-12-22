@@ -7,7 +7,15 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 from app.schemas.replenishment import ReplenishmentConfig
-from app.services.point_in_time import Festival, History, OrderInfo, PriceVersion, SupplierInfo, VariantInfo
+from app.services.point_in_time import (
+    Festival,
+    History,
+    OrderInfo,
+    PriceVersion,
+    SupplierInfo,
+    TransferInfo,
+    VariantInfo,
+)
 from app.services.queries import IST
 from app.services.replenishment import Context
 from app.services.spike_detection import compute_all
@@ -29,7 +37,9 @@ def days(start: date, n: int) -> list[date]:
 
 
 class Builder:
-    def __init__(self, state: str = "KA"):
+    def __init__(self, state: str = "KA", store_id: int = 1):
+        self.store_id = store_id
+        self.transfers: list[TransferInfo] = []
         self.variants: dict[int, VariantInfo] = {}
         self.sales, self.returns, self.movements = [], [], []
         self.festivals: list[Festival] = []
@@ -111,10 +121,18 @@ class Builder:
         self.orders.append(o)
         return self
 
+    def transfer(self, tid: int, frm: int, to: int, items: dict[int, object], approved: datetime | None,
+                 dispatched: datetime | None = None, cancelled: datetime | None = None):
+        """An inter-store transfer between store ids `frm` and `to` (this history's store is self.store_id)."""
+        self.transfers.append(TransferInfo(tid, frm, to, approved, dispatched, cancelled,
+                                           {v: D(str(q)) for v, q in items.items()}))
+        return self
+
     def build(self) -> History:
         return History(dict(self.variants), sorted(self.sales), sorted(self.returns),
                        sorted(self.movements, key=lambda m: (m[0], m[1])), list(self.festivals), list(self.prices),
-                       sorted(self.purchases), list(self.orders), dict(self.suppliers), self.state, self.demo_info)
+                       sorted(self.purchases), list(self.orders), dict(self.suppliers), self.state, self.demo_info,
+                       self.store_id, [], list(self.transfers))
 
 
 def context(hist: History, t: datetime, cfg: ReplenishmentConfig | None = None, calendar_t: datetime | None = None,

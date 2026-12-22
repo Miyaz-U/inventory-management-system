@@ -515,6 +515,7 @@ CONFIG_COVERAGE = {
     "support_strong_days": ["test_support_levels"],
     "support_strong_units": ["test_support_levels"],
     "support_max_cv": ["test_support_levels"],
+    "transfer_days": ["test_replenishment_transfers.test_transfer_days_setting_changes_arrival_and_feasibility"],
 }
 
 

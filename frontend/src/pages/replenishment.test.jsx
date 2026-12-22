@@ -90,6 +90,18 @@ const planRoutes = (plan = PLAN) => ({
   [`GET /replenishment/plans/${PLAN.id}`]: [200, plan],
 })
 
+// multi-store Phase 3: another store can spare 6 of the 10 to buy (as a manager sees it: no `details`)
+const TRANSFERS = {
+  transfer_days: 2, arrival_date: '2026-12-16', required_arrival: '2026-12-28', arrival_basis: 'assumed transfer time of 2 day(s) (a configurable assumption)', purchase_qty: '10',
+  options: [
+    { store_id: 2, store_code: 'ALP', store_name: 'Alpha Store', transferable_qty: '6', suggested_qty: '6', covers_need: false, purchase_remaining_qty: '4', arrival_date: '2026-12-16', can_meet_date: true,
+      source_locations: [{ id: 21, code: 'ALP-STOCK', name: 'Stock' }, { id: 22, code: 'ALP-BACK', name: 'Backroom' }], default_location_id: 22 },
+    { store_id: 3, store_code: 'BET', store_name: 'Beta Store', transferable_qty: '3', suggested_qty: '3', covers_need: false, purchase_remaining_qty: '7', arrival_date: '2026-12-16', can_meet_date: true,
+      source_locations: [{ id: 31, code: 'BET-STOCK', name: 'Stock' }], default_location_id: 31 },
+  ],
+}
+const planWith = (r) => ({ ...PLAN, recommendations: [r] })
+
 // ---------------------------------------------------------------- validators
 
 describe('replenishment validators', () => {
@@ -323,6 +335,94 @@ describe('replenishment plan', () => {
 const FEST = { id: 5, lineage_id: 4, name: 'Pongal sale', type: 'promotion', start_date: '2027-01-14', end_date: '2027-01-16', states: ['TN'], category_ids: [1], expected_change_pct: '50.00', prep_days: 10, notes: '', is_active: true, is_simulated: false, recorded_at: '2026-12-01T00:00:00Z', superseded_at: null, recorded_by: 2 }
 const SIM = { ...FEST, id: 6, lineage_id: 6, name: 'Demo festival (simulated)', is_simulated: true, states: [], category_ids: [] }
 const calRoutes = { 'GET /festivals': [200, page([FEST, SIM])], 'GET /replenishment/states': [200, [{ code: 'KA', name: 'Karnataka' }, { code: 'TN', name: 'Tamil Nadu' }]], 'GET /categories': [200, [{ id: 1, name: 'T-Shirts' }, { id: 2, name: 'Jeans' }]] }
+
+describe('transfer suggestions', () => {
+  it('shows what another store can spare, keeps the purchase quantity and labels arrival as an assumption', async () => {
+    mockApi({ ...me(), ...planRoutes(planWith(rec(101, {}, { transfers: TRANSFERS }))) })
+    renderApp('/replenishment', { as: 'manager' })
+    expect(await screen.findByText('2 transfer options')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Show details for TSH-BLK-M' }))
+    const box = screen.getByTestId('transfer-options')
+    expect(box).toHaveTextContent(/purchase quantity stays 10/)
+    expect(box).toHaveTextContent(/assumption \(2-day transfer time/)
+    const row = within(box).getByText('Alpha Store').closest('tr')
+    expect(within(row).getAllByRole('cell').map((c) => c.textContent)).toEqual(['Alpha Store', '6', '6', '4', expect.stringMatching(/in time/)])
+    expect(within(box).queryByTestId('transfer-details')).not.toBeInTheDocument() // managers do not get another store's figures
+  })
+
+  it("shows the other store's figures to administrators when the API sends them", async () => {
+    const details = { on_hand: '40', reserved_out: '5', available: '35', incoming: '0', lookahead_demand: '20', lookahead_days: 60, safety_stock: '3', location_balances: {} }
+    const t = { ...TRANSFERS, options: [{ ...TRANSFERS.options[0], details }] }
+    mockApi({ ...me('admin'), ...planRoutes(planWith(rec(101, {}, { transfers: t }))) })
+    renderApp('/replenishment', { as: 'admin' })
+    await userEvent.click(await screen.findByRole('button', { name: 'Show details for TSH-BLK-M' }))
+    expect(screen.getByTestId('transfer-details')).toHaveTextContent('On hand 40 (5 reserved) · incoming 0 · next 60 days\' demand 20 · safety 3')
+  })
+
+  it('creates a draft transfer from the chosen store and location', async () => {
+    const created = rec(101, { transfer: { id: 9, number: 'TRF/2627/000009', status: 'draft' } }, { transfers: TRANSFERS })
+    let after = false
+    const calls = mockApi({
+      ...me(),
+      'GET /replenishment/plans': [200, page([{ id: 7 }])],
+      'GET /replenishment/plans/7': () => [200, planWith(after ? created : rec(101, {}, { transfers: TRANSFERS }))],
+      'POST /replenishment/recommendations/101/transfer': () => {
+        after = true
+        return [201, { transfer: created.transfer, recommendation: created }]
+      },
+    })
+    renderApp('/replenishment', { as: 'manager' })
+    await userEvent.click(await screen.findByRole('button', { name: 'Show details for TSH-BLK-M' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Create draft transfer…' }))
+    const dialog = screen.getByRole('dialog', { name: 'Transfer TSH-BLK-M' })
+    expect(within(dialog).getByLabelText('Send from location')).toHaveValue('22') // the largest balance, preselected
+    expect(within(dialog).getByLabelText(/Quantity/)).toHaveValue(6)
+    expect(within(dialog).getByTestId('transfer-remaining')).toHaveTextContent('Then buy 4 of the 10 recommended')
+    // switching store resets location and quantity to that store's suggestion
+    await userEvent.selectOptions(within(dialog).getByLabelText('From store'), '3')
+    expect(within(dialog).getByLabelText('Send from location')).toHaveValue('31')
+    expect(within(dialog).getByLabelText(/Quantity/)).toHaveValue(3)
+    await userEvent.selectOptions(within(dialog).getByLabelText('From store'), '2')
+    const q = within(dialog).getByLabelText(/Quantity/)
+    await userEvent.clear(q)
+    await userEvent.type(q, '7')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Create draft transfer' }))
+    expect(within(dialog).getByText('At most 6 can be moved from Alpha Store.')).toBeInTheDocument()
+    expect(calls.some((c) => c.path.endsWith('/101/transfer'))).toBe(false)
+    await userEvent.clear(q)
+    await userEvent.type(q, '5')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Create draft transfer' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(calls.find((c) => c.path.endsWith('/101/transfer')).body).toEqual({ from_location_id: 22, quantity: '5', notes: '' })
+    expect(await screen.findByRole('link', { name: 'TRF/2627/000009' })).toHaveAttribute('href', '/transfers/9')
+    expect(screen.queryByRole('button', { name: 'Create draft transfer…' })).not.toBeInTheDocument()
+  })
+
+  it('shows a server refusal in the dialog', async () => {
+    mockApi({ ...me(), ...planRoutes(planWith(rec(101, {}, { transfers: TRANSFERS }))),
+      'POST /replenishment/recommendations/101/transfer': [409, { detail: { code: 'transfer_exists', message: 'Transfer TRF/1 was already created for this line' } }] })
+    renderApp('/replenishment', { as: 'manager' })
+    await userEvent.click(await screen.findByRole('button', { name: 'Show details for TSH-BLK-M' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Create draft transfer…' }))
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Create draft transfer' }))
+    expect(await within(screen.getByRole('dialog')).findByText('Transfer TRF/1 was already created for this line')).toBeInTheDocument()
+  })
+
+  it('shows approved transfers and reservations in the calculation, and nothing for single-store plans', async () => {
+    const figures = { ...analysis().figures, on_hand: '6', reserved_out: '2', available: '4', incoming: '9', in_transit: '1', transfer_in: '4' }
+    mockApi({ ...me(), ...planRoutes(planWith(rec(101, {}, { figures, transfers: null }))) })
+    renderApp('/replenishment', { as: 'manager' })
+    await userEvent.click(await screen.findByRole('button', { name: 'Show details for TSH-BLK-M' }))
+    const ev = screen.getByTestId('evidence')
+    const value = (label) => within(ev).getByText(label).closest('div').parentElement.textContent
+    expect(value('+ Reserved for approved transfers to other stores')).toMatch(/2/)
+    expect(value('− Incoming (approved purchase orders only)')).toMatch(/4/) // 9 − 1 in transit − 4 transfers
+    expect(value('− In transit to this store')).toMatch(/1/)
+    expect(value('− Approved transfers to this store')).toMatch(/4/)
+    expect(screen.queryByTestId('transfer-options')).not.toBeInTheDocument()
+    expect(screen.queryByText(/transfer option/)).not.toBeInTheDocument()
+  })
+})
 
 describe('festival calendar', () => {
   it('lists entries with regions and categories; simulated entries are labelled and read-only', async () => {
