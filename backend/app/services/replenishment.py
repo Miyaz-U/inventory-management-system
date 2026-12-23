@@ -966,12 +966,19 @@ def transfer_for(db: Session, rec_ids: list[int]) -> dict[int, StockTransfer]:
     return {rid: t for rid, t in rows}
 
 
+def _units(q: Decimal) -> str:
+    return format(Decimal(q).normalize(), "f")
+
+
 def create_transfer(db: Session, rec_id: int, user: User, from_location_id: int, quantity: Decimal | None = None,
                     notes: str = "") -> StockTransfer:
     """A draft inter-store transfer for a purchase line, from a store offered in its transfer options, into this
     store's receiving location. The purchase quantity is unchanged (the manager decides what still to buy). At most
     one transfer per recommendation (unique index), so a repeated or concurrent request cannot duplicate it. The
-    transfer then follows its normal approval, dispatch and receipt (stock never goes negative)."""
+    quantity is checked against the donor's spare stock recalculated now (not the plan's saved figure) and against the
+    chosen location's physical stock. Drafts reserve nothing, so several drafts may compete for the same spare stock;
+    the sending store decides at approval and dispatch never lets stock go negative. The transfer then follows its
+    normal approval, dispatch and receipt."""
     rec = _rec(db, rec_id)
     if rec.status not in ("open", "approved"):
         raise Conflict(f"Recommendation is {rec.status}", "invalid_status")
@@ -987,12 +994,30 @@ def create_transfer(db: Session, rec_id: int, user: User, from_location_id: int,
         raise DomainError("This store is not a transfer option for this line", "not_a_transfer_option")
     if loc.id not in {x["id"] for x in opt["source_locations"]}:
         raise DomainError("Choose one of the offered locations of that store", "location_not_offered")
-    qty = quantity if quantity is not None else Decimal(opt["suggested_qty"])
-    if qty > Decimal(opt["transferable_qty"]):
-        raise DomainError(f"At most {opt['transferable_qty']} can be transferred from {opt['store_name']} without "
-                          "leaving it short", "above_transferable")
-    dest = stores.resolve_location(db, user, rec.plan.store, None, "receive")
+    # Live checks: the saved option is what the plan showed, not what the store has now.
+    if loc.is_system or loc.type == "transit":
+        raise DomainError("Choose one of the offered locations of that store", "location_not_offered")
+    if not loc.store.is_active:
+        raise DomainError(f"Store {loc.store.code} is inactive", "store_inactive")
+    if not loc.is_active:
+        raise DomainError(f"Location {loc.code} of {loc.store.name} is no longer active", "location_inactive")
+    live = _spare(build_context(db, utcnow(), store=loc.store, persist=False), rec.variant_id)
+    spare_now = live["spare"] if live is not None else ZERO
     sku = (rec.data or {}).get("sku", "")
+    if spare_now < 1:
+        raise DomainError(f"{opt['store_name']} can no longer spare any units of {sku}. Generate a new plan to see "
+                          "current options.", "no_longer_transferable")
+    need = Decimal(rec.recommended_qty)
+    qty = quantity if quantity is not None else min(need, spare_now)
+    if qty > spare_now:
+        raise DomainError(f"At most {_units(spare_now)} can be transferred from {opt['store_name']} now (its stock has "
+                          "changed since this plan). Generate a new plan to see current options.", "above_transferable")
+    at_location = db.scalar(select(InventoryBalance.quantity).where(
+        InventoryBalance.location_id == loc.id, InventoryBalance.variant_id == rec.variant_id)) or ZERO
+    if qty > at_location:
+        raise DomainError(f"Location {loc.code} holds only {_units(at_location)} of {sku}; choose a smaller "
+                          "quantity or another location of that store.", "location_insufficient")
+    dest = stores.resolve_location(db, user, rec.plan.store, None, "receive")
     body = TransferIn(from_location_id=loc.id, to_location_id=dest.id,
                       notes=(notes or f"Replenishment plan #{rec.plan_id}: {sku}")[:300],
                       items=[TransferItemIn(variant_id=rec.variant_id, quantity=qty)])
@@ -1005,7 +1030,9 @@ def create_transfer(db: Session, rec_id: int, user: User, from_location_id: int,
         raise Conflict("A transfer was already created for this line", "transfer_exists") from e
     audit.log(db, user.id, "create_transfer", "replenishment_recommendation", rec.id, transfer=t.number,
               transfer_id=t.id, from_store=opt["store_code"], from_location=loc.code, quantity=str(qty),
-              suggested=str(opt["suggested_qty"]), purchase_qty_unchanged=str(rec.recommended_qty))
+              suggested=str(opt["suggested_qty"]), transferable_saved=str(opt["transferable_qty"]),
+              transferable_now=str(spare_now), location_on_hand=_units(at_location),
+              purchase_qty_unchanged=str(rec.recommended_qty))
     return t
 
 

@@ -379,3 +379,203 @@ def test_ai_tool_lists_transfer_options_without_the_other_stores_figures(client,
     assert item["recommended_qty"] == "250"
     assert f"{item['sku']}=84" in out["_order_quantities_by_sku"]
     assert db.scalar(select(func.count()).select_from(StockTransfer)) == 0  # read-only
+
+
+# ---------------------------------------------------------------- live donor and location checks at creation
+# The plan saved Alpha's spare as 166 (2 a day, 300 on hand: min(300, 300 − 120 − 14)). Creating a draft recalculates
+# it from Alpha's current data, and the chosen location must physically hold the quantity (ALP-STOCK holds 200).
+
+
+def _line(client, s):
+    rec = _plan(client, s["m"])["recommendations"][0]
+    assert rec["data"]["transfers"]["options"][0]["transferable_qty"] == "166"
+    return rec, f"{API}/replenishment/recommendations/{rec['id']}/transfer"
+
+
+def _alpha(s, end_stock, transfer_out=None):
+    """Replace Alpha's current history: same 2 a day, ending with `end_stock` on hand (optionally an approved,
+    undispatched transfer out)."""
+    alp, bet = s["stores"]["ALP"].id, s["stores"]["BET"].id
+    b = built(alp, s["vid"], 2, end_stock, today_local())
+    if transfer_out:
+        b.transfer(999, alp, bet, {s["vid"]: transfer_out}, approved=midnight(today_local() - timedelta(days=1)))
+    s["by_store"][alp] = b
+
+
+def _no_transfer_written(db, rec_id):
+    assert db.scalar(select(func.count()).select_from(StockTransfer)) == 0
+    assert db.scalar(select(func.count()).select_from(AuditLog).where(AuditLog.action == "create_transfer",
+                                                                      AuditLog.entity_id == rec_id)) == 0
+
+
+def _created(client, db, s, rec, r, qty):
+    """The draft exists for `qty`, is linked to the line, and the purchase line still says 250."""
+    assert r.status_code == 201, r.text
+    t = db.get(StockTransfer, r.json()["transfer"]["id"])
+    (item,) = t.items
+    assert (item.variant_id, item.quantity, item.recommendation_id) == (s["vid"], D(qty), rec["id"])
+    assert D(r.json()["recommendation"]["recommended_qty"]) == 250  # the purchase quantity is unchanged
+    assert r.json()["recommendation"]["transfer"]["number"] == t.number
+    return t
+
+
+def _audit(db, rec_id):
+    return db.scalar(select(AuditLog).where(AuditLog.action == "create_transfer", AuditLog.entity_id == rec_id))
+
+
+def test_donor_stock_fell_after_the_plan_limits_the_transfer_to_its_spare_now(client, db, scenario):
+    """Alpha down to 150: spare now min(150, 150 − 134) = 16, not the saved 166."""
+    s = scenario
+    rec, url = _line(client, s)
+    _alpha(s, 150)
+    r = client.post(url, headers=s["m"], json={"from_location_id": s["alp_floor"], "quantity": "166"})
+    assert r.status_code == 400 and r.json()["detail"]["code"] == "above_transferable"
+    assert "At most 16 can be transferred from Alpha Store now" in r.json()["detail"]["message"]
+    r = client.post(url, headers=s["m"], json={"from_location_id": s["alp_floor"], "quantity": "17"})
+    assert r.json()["detail"]["code"] == "above_transferable"
+    _no_transfer_written(db, rec["id"])
+    # Without a quantity: min(purchase 250, spare now 16) = 16.
+    _created(client, db, s, rec, client.post(url, headers=s["m"], json={"from_location_id": s["alp_floor"]}), 16)
+    log = _audit(db, rec["id"])
+    assert (log.details["transferable_saved"], log.details["transferable_now"], log.details["quantity"],
+            log.details["location_on_hand"], log.details["purchase_qty_unchanged"]) == ("166", "16", "16", "200",
+                                                                                        "250.000")
+
+
+def test_donor_stock_rose_after_the_plan_allows_more_than_the_saved_spare(client, admin_h, db, scenario):
+    """Alpha up to 400: spare now min(400, 400 − 134) = 266, so 200 (above the saved 166) is allowed; the shelf at
+    ALP-STOCK is raised to 300 so the location can hold it."""
+    s = scenario
+    rec, url = _line(client, s)
+    _alpha(s, 400)
+    assert _stock_in(client, h(admin_h, s["stores"]["ALP"].id), s["vid"], 100, s["alp_floor"]).status_code == 200
+    t = _created(client, db, s, rec, client.post(url, headers=s["m"], json={"from_location_id": s["alp_floor"],
+                                                                            "quantity": "200"}), 200)
+    assert t.status == "draft"
+    assert (_audit(db, rec["id"]).details["transferable_saved"], _audit(db, rec["id"]).details["transferable_now"]) == (
+        "166", "266")
+
+
+def test_default_quantity_uses_the_spare_now_capped_by_the_purchase_quantity(client, admin_h, db, scenario):
+    """Spare now 266 > purchase 250: the default moves 250 (ALP-STOCK raised to 300 so it can)."""
+    s = scenario
+    rec, url = _line(client, s)
+    _alpha(s, 400)
+    assert _stock_in(client, h(admin_h, s["stores"]["ALP"].id), s["vid"], 100, s["alp_floor"]).status_code == 200
+    _created(client, db, s, rec, client.post(url, headers=s["m"], json={"from_location_id": s["alp_floor"]}), 250)
+
+
+def test_an_approved_transfer_out_reduces_the_spare_now(client, db, scenario):
+    """Alpha 300 on hand with 100 approved to another store and not dispatched: available 200, spare now
+    min(200, 200 − 134) = 66. 67 is refused, 66 is created."""
+    s = scenario
+    rec, url = _line(client, s)
+    _alpha(s, 300, transfer_out=100)
+    r = client.post(url, headers=s["m"], json={"from_location_id": s["alp_floor"], "quantity": "67"})
+    assert r.status_code == 400 and r.json()["detail"]["code"] == "above_transferable"
+    assert "At most 66 " in r.json()["detail"]["message"]
+    _no_transfer_written(db, rec["id"])
+    _created(client, db, s, rec, client.post(url, headers=s["m"], json={"from_location_id": s["alp_floor"],
+                                                                        "quantity": "66"}), 66)
+    assert _audit(db, rec["id"]).details["transferable_now"] == "66"
+
+
+def test_no_spare_now_refuses_and_writes_nothing(client, db, scenario):
+    """Alpha down to 134: spare now min(134, 134 − 134) = 0."""
+    s = scenario
+    rec, url = _line(client, s)
+    _alpha(s, 134)
+    for body in ({"from_location_id": s["alp_floor"]}, {"from_location_id": s["alp_floor"], "quantity": "1"}):
+        r = client.post(url, headers=s["m"], json=body)
+        assert r.status_code == 400 and r.json()["detail"]["code"] == "no_longer_transferable", r.text
+        assert "Alpha Store can no longer spare any units of SKU-1" in r.json()["detail"]["message"]
+    _no_transfer_written(db, rec["id"])
+    assert D(client.get(f"{API}/replenishment/plans/{rec['plan_id']}", headers=s["m"]).json()
+             ["recommendations"][0]["recommended_qty"]) == 250
+
+
+def test_enough_spare_now_still_creates_the_draft(client, db, scenario):
+    """Unchanged donor data: spare now = saved 166; 100 is created as a draft, linked and audited."""
+    s = scenario
+    rec, url = _line(client, s)
+    t = _created(client, db, s, rec, client.post(url, headers=s["m"], json={"from_location_id": s["alp_floor"],
+                                                                            "quantity": "100"}), 100)
+    assert t.status == "draft" and t.dispatched_at is None  # no stock moves until dispatch
+    log = _audit(db, rec["id"])
+    assert (log.details["transferable_saved"], log.details["transferable_now"], log.details["transfer_id"]) == (
+        "166", "166", t.id)
+    plan = client.get(f"{API}/replenishment/plans/{rec['plan_id']}", headers=s["m"]).json()
+    assert plan["recommendations"][0]["transfer"]["id"] == t.id
+
+
+def test_quantity_above_the_locations_physical_stock_is_refused(client, db, scenario):
+    """Spare now 266 (Alpha up to 400) but ALP-STOCK physically holds 200: 210 is refused, 200 is created."""
+    s = scenario
+    rec, url = _line(client, s)
+    _alpha(s, 400)
+    r = client.post(url, headers=s["m"], json={"from_location_id": s["alp_floor"], "quantity": "210"})
+    assert r.status_code == 400 and r.json()["detail"]["code"] == "location_insufficient"
+    assert r.json()["detail"]["message"] == ("Location ALP-STOCK holds only 200 of SKU-1; choose a smaller quantity "
+                                            "or another location of that store.")
+    # Without a quantity the default (250) is also more than the shelf holds.
+    assert client.post(url, headers=s["m"], json={"from_location_id": s["alp_floor"]}).json()["detail"]["code"] == (
+        "location_insufficient")
+    _no_transfer_written(db, rec["id"])
+    _created(client, db, s, rec, client.post(url, headers=s["m"], json={"from_location_id": s["alp_floor"],
+                                                                        "quantity": "200"}), 200)
+
+
+def test_offered_location_deactivated_after_the_plan_is_refused(client, db, scenario):
+    s = scenario
+    rec, url = _line(client, s)
+    loc = db.get(StockLocation, s["alp_floor"])
+    loc.is_active = False
+    db.commit()
+    r = client.post(url, headers=s["m"], json={"from_location_id": s["alp_floor"]})
+    assert r.status_code == 400 and r.json()["detail"]["code"] == "location_inactive", r.text
+    _no_transfer_written(db, rec["id"])
+
+
+def test_only_an_offered_location_of_the_donor_store_can_be_chosen(client, db, scenario):
+    """Another store's location (the plan's own store, or a store that was not offered) and the donor's In-transit
+    location are refused before any stock is checked."""
+    s = scenario
+    rec, url = _line(client, s)
+    main_recv = db.scalar(select(StockLocation).where(StockLocation.code == "MAIN-STOCK"))
+    bet_floor = db.scalar(select(StockLocation).where(StockLocation.code == "BET-STOCK"))
+    alp_transit = db.scalar(select(StockLocation).where(StockLocation.store_id == s["stores"]["ALP"].id,
+                                                        StockLocation.type == "transit"))
+    for loc_id, code in ((main_recv.id, "not_a_transfer_option"), (bet_floor.id, "not_a_transfer_option"),
+                         (alp_transit.id, "location_not_offered")):
+        r = client.post(url, headers=s["m"], json={"from_location_id": loc_id, "quantity": "1"})
+        assert r.status_code == 400 and r.json()["detail"]["code"] == code, r.text
+    _no_transfer_written(db, rec["id"])
+    _created(client, db, s, rec, client.post(url, headers=s["m"], json={"from_location_id": s["alp_floor"],
+                                                                        "quantity": "1"}), 1)
+
+
+def test_concurrent_requests_after_a_stock_change_create_one_transfer_of_the_spare_now(client, db, scenario, engine,
+                                                                                       monkeypatch):
+    """Both requests pass the live checks (Alpha down to 150: spare now 16) before either commits; the unique index
+    refuses the second with transfer_exists, so one transfer of 16 exists, linked to the line."""
+    from app.core.errors import Conflict
+    from app.models import User
+    s = scenario
+    rec, _ = _line(client, s)
+    _alpha(s, 150)
+    Session = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    with Session() as a, Session() as b:
+        ua, ub = (x.scalar(select(User).where(User.username == "manager")) for x in (a, b))
+        svc.create_transfer(a, rec["id"], ua, s["alp_floor"])
+        a.commit()
+        monkeypatch.setattr(svc, "transfer_for", lambda db_, ids: {})  # b checked before a committed
+        with pytest.raises(Conflict) as e:
+            svc.create_transfer(b, rec["id"], ub, s["alp_floor"])
+        assert e.value.code == "transfer_exists"
+        b.rollback()
+    db.expire_all()
+    (item,) = db.scalars(select(StockTransferItem).where(StockTransferItem.recommendation_id == rec["id"])).all()
+    assert item.quantity == D(16)
+    assert db.scalar(select(func.count()).select_from(StockTransfer)) == 1
+    assert D(client.get(f"{API}/replenishment/plans/{rec['plan_id']}", headers=s["m"]).json()
+             ["recommendations"][0]["recommended_qty"]) == 250
