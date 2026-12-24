@@ -804,12 +804,14 @@ def fingerprint(payload: dict) -> str:
 
 
 def plan_changes(db: Session, plan: ReplenishmentPlan) -> list[dict]:
-    """Stock, incoming-order and transfer changes recorded after the plan was calculated (and stock changes in other
-    stores, which can change the transfer options). A saved plan is
+    """Stock, incoming-order and transfer changes recorded after the plan was calculated (and stock, transfer and
+    incoming-order changes in other stores, which can change the transfer options). A saved plan is
     a snapshot: it is not recalculated when it is reopened, so these tell the manager to generate a new one.
     Purchase orders: approved, cancelled or closed short after the plan (these change confirmed incoming stock).
     Stock movements: sales, returns, receipts, adjustments and transfers (these change on hand and in transit).
-    Read-only."""
+    Transfers: approved, dispatched or cancelled (drafts, edits, submissions and rejections reserve nothing, so they
+    are not changes). Each is only a reason to recalculate: `plan_status` marks the plan out of date only when the
+    recalculated plan differs. Read-only."""
     locs = select(StockLocation.id).where(StockLocation.store_id == plan.store_id).scalar_subquery()
     t = plan.as_of
     orders = db.scalar(select(func.count()).select_from(PurchaseOrder).where(
@@ -827,6 +829,16 @@ def plan_changes(db: Session, plan: ReplenishmentPlan) -> list[dict]:
     other = db.scalar(select(func.count()).select_from(StockMovement)
                       .join(StockLocation, StockMovement.location_id == StockLocation.id)
                       .where(StockLocation.store_id != plan.store_id, StockMovement.created_at > t))
+    # Other stores' approved-transfer and incoming-order changes alter what they can spare (the transfer options).
+    other_transfers = db.scalar(select(func.count()).select_from(StockTransfer)
+                                .join(src, StockTransfer.from_location_id == src.id)
+                                .join(dst, StockTransfer.to_location_id == dst.id)
+                                .where(src.store_id != plan.store_id, dst.store_id != plan.store_id,
+                                       or_(StockTransfer.approved_at > t, StockTransfer.dispatched_at > t,
+                                           StockTransfer.cancelled_at > t)))
+    other_orders = db.scalar(select(func.count()).select_from(PurchaseOrder).where(
+        PurchaseOrder.location_id.not_in(locs),
+        or_(PurchaseOrder.approved_at > t, PurchaseOrder.cancelled_at > t, PurchaseOrder.closed_at > t)))
     out = []
     if orders:
         out.append({"kind": "purchase_orders", "count": orders,
@@ -841,6 +853,14 @@ def plan_changes(db: Session, plan: ReplenishmentPlan) -> list[dict]:
     if other:
         out.append({"kind": "other_stores", "count": other,
                     "message": f"{other} stock movement(s) in other stores since this plan (transfer options)"})
+    if other_transfers:
+        out.append({"kind": "other_store_transfers", "count": other_transfers,
+                    "message": f"{other_transfers} transfer(s) between other stores approved, dispatched or cancelled "
+                               "since this plan (transfer options)"})
+    if other_orders:
+        out.append({"kind": "other_store_orders", "count": other_orders,
+                    "message": f"{other_orders} purchase order(s) at other stores approved, cancelled or closed short "
+                               "since this plan (transfer options)"})
     return out
 
 
