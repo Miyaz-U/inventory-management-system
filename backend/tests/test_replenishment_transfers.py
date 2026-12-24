@@ -379,3 +379,438 @@ def test_ai_tool_lists_transfer_options_without_the_other_stores_figures(client,
     assert item["recommended_qty"] == "250"
     assert f"{item['sku']}=84" in out["_order_quantities_by_sku"]
     assert db.scalar(select(func.count()).select_from(StockTransfer)) == 0  # read-only
+
+
+# ---------------------------------------------------------------- live donor and location checks at creation
+# The plan saved Alpha's spare as 166 (2 a day, 300 on hand: min(300, 300 − 120 − 14)). Creating a draft recalculates
+# it from Alpha's current data, and the chosen location must physically hold the quantity (ALP-STOCK holds 200).
+
+
+def _line(client, s):
+    rec = _plan(client, s["m"])["recommendations"][0]
+    assert rec["data"]["transfers"]["options"][0]["transferable_qty"] == "166"
+    return rec, f"{API}/replenishment/recommendations/{rec['id']}/transfer"
+
+
+def _alpha(s, end_stock, transfer_out=None):
+    """Replace Alpha's current history: same 2 a day, ending with `end_stock` on hand (optionally an approved,
+    undispatched transfer out)."""
+    alp, bet = s["stores"]["ALP"].id, s["stores"]["BET"].id
+    b = built(alp, s["vid"], 2, end_stock, today_local())
+    if transfer_out:
+        b.transfer(999, alp, bet, {s["vid"]: transfer_out}, approved=midnight(today_local() - timedelta(days=1)))
+    s["by_store"][alp] = b
+
+
+def _no_transfer_written(db, rec_id):
+    assert db.scalar(select(func.count()).select_from(StockTransfer)) == 0
+    assert db.scalar(select(func.count()).select_from(AuditLog).where(AuditLog.action == "create_transfer",
+                                                                      AuditLog.entity_id == rec_id)) == 0
+
+
+def _created(client, db, s, rec, r, qty):
+    """The draft exists for `qty`, is linked to the line, and the purchase line still says 250."""
+    assert r.status_code == 201, r.text
+    t = db.get(StockTransfer, r.json()["transfer"]["id"])
+    (item,) = t.items
+    assert (item.variant_id, item.quantity, item.recommendation_id) == (s["vid"], D(qty), rec["id"])
+    assert D(r.json()["recommendation"]["recommended_qty"]) == 250  # the purchase quantity is unchanged
+    assert r.json()["recommendation"]["transfer"]["number"] == t.number
+    return t
+
+
+def _audit(db, rec_id):
+    return db.scalar(select(AuditLog).where(AuditLog.action == "create_transfer", AuditLog.entity_id == rec_id))
+
+
+def test_donor_stock_fell_after_the_plan_limits_the_transfer_to_its_spare_now(client, db, scenario):
+    """Alpha down to 150: spare now min(150, 150 − 134) = 16, not the saved 166."""
+    s = scenario
+    rec, url = _line(client, s)
+    _alpha(s, 150)
+    r = client.post(url, headers=s["m"], json={"from_location_id": s["alp_floor"], "quantity": "166"})
+    assert r.status_code == 400 and r.json()["detail"]["code"] == "above_transferable"
+    assert "At most 16 can be transferred from Alpha Store now" in r.json()["detail"]["message"]
+    r = client.post(url, headers=s["m"], json={"from_location_id": s["alp_floor"], "quantity": "17"})
+    assert r.json()["detail"]["code"] == "above_transferable"
+    _no_transfer_written(db, rec["id"])
+    # Without a quantity: min(purchase 250, spare now 16) = 16.
+    _created(client, db, s, rec, client.post(url, headers=s["m"], json={"from_location_id": s["alp_floor"]}), 16)
+    log = _audit(db, rec["id"])
+    assert (log.details["transferable_saved"], log.details["transferable_now"], log.details["quantity"],
+            log.details["location_on_hand"], log.details["purchase_qty_unchanged"]) == ("166", "16", "16", "200",
+                                                                                        "250.000")
+
+
+def test_donor_stock_rose_after_the_plan_allows_more_than_the_saved_spare(client, admin_h, db, scenario):
+    """Alpha up to 400: spare now min(400, 400 − 134) = 266, so 200 (above the saved 166) is allowed; the shelf at
+    ALP-STOCK is raised to 300 so the location can hold it."""
+    s = scenario
+    rec, url = _line(client, s)
+    _alpha(s, 400)
+    assert _stock_in(client, h(admin_h, s["stores"]["ALP"].id), s["vid"], 100, s["alp_floor"]).status_code == 200
+    t = _created(client, db, s, rec, client.post(url, headers=s["m"], json={"from_location_id": s["alp_floor"],
+                                                                            "quantity": "200"}), 200)
+    assert t.status == "draft"
+    assert (_audit(db, rec["id"]).details["transferable_saved"], _audit(db, rec["id"]).details["transferable_now"]) == (
+        "166", "266")
+
+
+def test_default_quantity_uses_the_spare_now_capped_by_the_purchase_quantity(client, admin_h, db, scenario):
+    """Spare now 266 > purchase 250: the default moves 250 (ALP-STOCK raised to 300 so it can)."""
+    s = scenario
+    rec, url = _line(client, s)
+    _alpha(s, 400)
+    assert _stock_in(client, h(admin_h, s["stores"]["ALP"].id), s["vid"], 100, s["alp_floor"]).status_code == 200
+    _created(client, db, s, rec, client.post(url, headers=s["m"], json={"from_location_id": s["alp_floor"]}), 250)
+
+
+def test_an_approved_transfer_out_reduces_the_spare_now(client, db, scenario):
+    """Alpha 300 on hand with 100 approved to another store and not dispatched: available 200, spare now
+    min(200, 200 − 134) = 66. 67 is refused, 66 is created."""
+    s = scenario
+    rec, url = _line(client, s)
+    _alpha(s, 300, transfer_out=100)
+    r = client.post(url, headers=s["m"], json={"from_location_id": s["alp_floor"], "quantity": "67"})
+    assert r.status_code == 400 and r.json()["detail"]["code"] == "above_transferable"
+    assert "At most 66 " in r.json()["detail"]["message"]
+    _no_transfer_written(db, rec["id"])
+    _created(client, db, s, rec, client.post(url, headers=s["m"], json={"from_location_id": s["alp_floor"],
+                                                                        "quantity": "66"}), 66)
+    assert _audit(db, rec["id"]).details["transferable_now"] == "66"
+
+
+def test_no_spare_now_refuses_and_writes_nothing(client, db, scenario):
+    """Alpha down to 134: spare now min(134, 134 − 134) = 0."""
+    s = scenario
+    rec, url = _line(client, s)
+    _alpha(s, 134)
+    for body in ({"from_location_id": s["alp_floor"]}, {"from_location_id": s["alp_floor"], "quantity": "1"}):
+        r = client.post(url, headers=s["m"], json=body)
+        assert r.status_code == 400 and r.json()["detail"]["code"] == "no_longer_transferable", r.text
+        assert "Alpha Store can no longer spare any units of SKU-1" in r.json()["detail"]["message"]
+    _no_transfer_written(db, rec["id"])
+    assert D(client.get(f"{API}/replenishment/plans/{rec['plan_id']}", headers=s["m"]).json()
+             ["recommendations"][0]["recommended_qty"]) == 250
+
+
+def test_enough_spare_now_still_creates_the_draft(client, db, scenario):
+    """Unchanged donor data: spare now = saved 166; 100 is created as a draft, linked and audited."""
+    s = scenario
+    rec, url = _line(client, s)
+    t = _created(client, db, s, rec, client.post(url, headers=s["m"], json={"from_location_id": s["alp_floor"],
+                                                                            "quantity": "100"}), 100)
+    assert t.status == "draft" and t.dispatched_at is None  # no stock moves until dispatch
+    log = _audit(db, rec["id"])
+    assert (log.details["transferable_saved"], log.details["transferable_now"], log.details["transfer_id"]) == (
+        "166", "166", t.id)
+    plan = client.get(f"{API}/replenishment/plans/{rec['plan_id']}", headers=s["m"]).json()
+    assert plan["recommendations"][0]["transfer"]["id"] == t.id
+
+
+def test_quantity_above_the_locations_physical_stock_is_refused(client, db, scenario):
+    """Spare now 266 (Alpha up to 400) but ALP-STOCK physically holds 200: 210 is refused, 200 is created."""
+    s = scenario
+    rec, url = _line(client, s)
+    _alpha(s, 400)
+    r = client.post(url, headers=s["m"], json={"from_location_id": s["alp_floor"], "quantity": "210"})
+    assert r.status_code == 400 and r.json()["detail"]["code"] == "location_insufficient"
+    assert r.json()["detail"]["message"] == ("Location ALP-STOCK holds only 200 of SKU-1; choose a smaller quantity "
+                                            "or another location of that store.")
+    # Without a quantity the default (250) is also more than the shelf holds.
+    assert client.post(url, headers=s["m"], json={"from_location_id": s["alp_floor"]}).json()["detail"]["code"] == (
+        "location_insufficient")
+    _no_transfer_written(db, rec["id"])
+    _created(client, db, s, rec, client.post(url, headers=s["m"], json={"from_location_id": s["alp_floor"],
+                                                                        "quantity": "200"}), 200)
+
+
+def test_offered_location_deactivated_after_the_plan_is_refused(client, db, scenario):
+    s = scenario
+    rec, url = _line(client, s)
+    loc = db.get(StockLocation, s["alp_floor"])
+    loc.is_active = False
+    db.commit()
+    r = client.post(url, headers=s["m"], json={"from_location_id": s["alp_floor"]})
+    assert r.status_code == 400 and r.json()["detail"]["code"] == "location_inactive", r.text
+    _no_transfer_written(db, rec["id"])
+
+
+def test_only_an_offered_location_of_the_donor_store_can_be_chosen(client, db, scenario):
+    """Another store's location (the plan's own store, or a store that was not offered) and the donor's In-transit
+    location are refused before any stock is checked."""
+    s = scenario
+    rec, url = _line(client, s)
+    main_recv = db.scalar(select(StockLocation).where(StockLocation.code == "MAIN-STOCK"))
+    bet_floor = db.scalar(select(StockLocation).where(StockLocation.code == "BET-STOCK"))
+    alp_transit = db.scalar(select(StockLocation).where(StockLocation.store_id == s["stores"]["ALP"].id,
+                                                        StockLocation.type == "transit"))
+    for loc_id, code in ((main_recv.id, "not_a_transfer_option"), (bet_floor.id, "not_a_transfer_option"),
+                         (alp_transit.id, "location_not_offered")):
+        r = client.post(url, headers=s["m"], json={"from_location_id": loc_id, "quantity": "1"})
+        assert r.status_code == 400 and r.json()["detail"]["code"] == code, r.text
+    _no_transfer_written(db, rec["id"])
+    _created(client, db, s, rec, client.post(url, headers=s["m"], json={"from_location_id": s["alp_floor"],
+                                                                        "quantity": "1"}), 1)
+
+
+def test_concurrent_requests_after_a_stock_change_create_one_transfer_of_the_spare_now(client, db, scenario, engine,
+                                                                                       monkeypatch):
+    """Both requests pass the live checks (Alpha down to 150: spare now 16) before either commits; the unique index
+    refuses the second with transfer_exists, so one transfer of 16 exists, linked to the line."""
+    from app.core.errors import Conflict
+    from app.models import User
+    s = scenario
+    rec, _ = _line(client, s)
+    _alpha(s, 150)
+    Session = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    with Session() as a, Session() as b:
+        ua, ub = (x.scalar(select(User).where(User.username == "manager")) for x in (a, b))
+        svc.create_transfer(a, rec["id"], ua, s["alp_floor"])
+        a.commit()
+        monkeypatch.setattr(svc, "transfer_for", lambda db_, ids: {})  # b checked before a committed
+        with pytest.raises(Conflict) as e:
+            svc.create_transfer(b, rec["id"], ub, s["alp_floor"])
+        assert e.value.code == "transfer_exists"
+        b.rollback()
+    db.expire_all()
+    (item,) = db.scalars(select(StockTransferItem).where(StockTransferItem.recommendation_id == rec["id"])).all()
+    assert item.quantity == D(16)
+    assert db.scalar(select(func.count()).select_from(StockTransfer)) == 1
+    assert D(client.get(f"{API}/replenishment/plans/{rec['plan_id']}", headers=s["m"]).json()
+             ["recommendations"][0]["recommended_qty"]) == 250
+
+
+# ---------------------------------------------------------------- saved-plan freshness through the transfer lifecycle
+# Each store's history is rebuilt from `Live` state, so the recalculation sees exactly what the real transfer and
+# order records say: MAIN sells 10 a day (100 on hand), Alpha 2 a day (300), Beta has no forecast.
+
+
+class Live:
+    def __init__(self, s):
+        self.s, self.main_end, self.alp_end = s, 100, 300
+        self.transfers, self.transit, self.alp_orders = [], [], []
+
+    def load(self, db_, store=None):
+        st, vid, d0 = self.s["stores"], self.s["vid"], today_local()
+        sid = (store or st["MAIN"]).id
+        if sid == st["MAIN"].id:
+            b = built(sid, vid, 10, self.main_end, d0)
+        elif sid == st["ALP"].id:
+            b = built(sid, vid, 2, self.alp_end, d0)
+            for oid, sup, v, qty, ts in self.alp_orders:
+                b.supplier(sup, "Supplier").order(oid, sup, {v: (qty, 0)}, approved=ts)
+        else:
+            b = Builder(store_id=sid).variant(vid)
+        for tr in self.transfers:
+            b.transfer(**tr)
+        hist = b.build()
+        if sid == st["MAIN"].id:
+            hist.transit_movements = sorted(self.transit)
+        return hist
+
+
+@pytest.fixture
+def live(scenario, monkeypatch):
+    lv = Live(scenario)
+    monkeypatch.setattr(svc, "load_history", lv.load)
+    return lv
+
+
+def _fresh(client, s):
+    return _plan(client, s["m"])["recommendations"][0]
+
+
+def _state(client, s, rec):
+    p = client.get(f"{API}/replenishment/plans/{rec['plan_id']}", headers=s["m"]).json()
+    return p["out_of_date"], [c["kind"] for c in p["changes_since"]]
+
+
+def _to_main(client, s, qty, variant=None):
+    """A transfer from Alpha's floor to MAIN's receiving location, created by MAIN's manager."""
+    main_recv = s["main_recv"]
+    r = client.post(f"{API}/transfers", headers=s["m"], json={
+        "from_location_id": s["alp_floor"], "to_location_id": main_recv,
+        "items": [{"variant_id": variant or s["vid"], "quantity": str(qty)}]})
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def _act(client, headers, tid, action, body=None):
+    r = client.post(f"{API}/transfers/{tid}/{action}", headers=headers, json=body)
+    assert r.status_code in (200, 201), (action, r.text)
+    return r.json()
+
+
+def _approved_at(db, tid):
+    t = db.get(StockTransfer, tid)
+    db.refresh(t)
+    return as_utc(t.approved_at), (as_utc(t.dispatched_at) if t.dispatched_at else None)
+
+
+@pytest.fixture
+def life(client, db, live, scenario):
+    s = scenario
+    s["main_recv"] = db.scalar(select(StockLocation).where(StockLocation.code == "MAIN-STOCK")).id
+    return s
+
+
+def test_drafts_edits_submissions_rejections_and_unapproved_cancellations_leave_the_plan_current(client, db, life):
+    s = life
+    rec = _fresh(client, s)
+    assert _state(client, s, rec) == (False, [])
+    t = _to_main(client, s, 50)
+    assert _state(client, s, rec) == (False, [])  # draft
+    r = client.put(f"{API}/transfers/{t['id']}", headers=s["m"], json={
+        "from_location_id": s["alp_floor"], "to_location_id": s["main_recv"],
+        "items": [{"variant_id": s["vid"], "quantity": "40"}]})
+    assert r.status_code == 200, r.text
+    assert _state(client, s, rec) == (False, [])  # edited draft
+    _act(client, s["m"], t["id"], "submit")
+    assert _state(client, s, rec) == (False, [])  # submitted
+    _act(client, s["alpmgr"], t["id"], "reject", {"reason": "Not now"})
+    assert _state(client, s, rec) == (False, [])  # rejected: it never reserved stock
+    u = _to_main(client, s, 30)
+    _act(client, s["m"], u["id"], "submit")
+    _act(client, s["m"], u["id"], "cancel", {"reason": "Changed mind"})
+    # Cancelled before approval: a reason to recalculate, but the recalculated plan is the same.
+    assert "transfers" in [c["kind"] for c in svc.plan_changes(db, db.get(svc.ReplenishmentPlan, rec["plan_id"]))]
+    assert _state(client, s, rec) == (False, [])
+    # The same holds for a draft created from the plan line itself.
+    r = client.post(f"{API}/replenishment/recommendations/{rec['id']}/transfer", headers=s["m"],
+                    json={"from_location_id": s["alp_floor"], "quantity": "20"})
+    assert r.status_code == 201, r.text
+    assert _state(client, s, rec) == (False, [])
+
+
+def test_approval_dispatch_receipt_and_close_short_each_make_the_saved_plan_out_of_date(client, db, life):
+    s = life
+    lv = svc.load_history.__self__
+    st = s["stores"]
+    t = _to_main(client, s, 40)
+    _act(client, s["m"], t["id"], "submit")
+    rec = _fresh(client, s)
+    _act(client, s["alpmgr"], t["id"], "approve")
+    approved, _ = _approved_at(db, t["id"])
+    tr = {"tid": t["id"], "frm": st["ALP"].id, "to": st["MAIN"].id, "items": {s["vid"]: 40}, "approved": approved}
+    lv.transfers = [tr]
+    out, kinds = _state(client, s, rec)
+    assert out is True and "transfers" in kinds  # approval: incoming for MAIN, reserved at Alpha
+    rec = _fresh(client, s)
+    assert _state(client, s, rec) == (False, [])
+
+    _act(client, s["alpmgr"], t["id"], "dispatch")
+    _, dispatched = _approved_at(db, t["id"])
+    tr["dispatched"] = dispatched
+    lv.alp_end, lv.transit = 260, [(dispatched, 1, s["vid"], D(40))]
+    out, kinds = _state(client, s, rec)
+    assert out is True and "transfers" in kinds and "stock_movements" in kinds
+    rec = _fresh(client, s)
+    assert _state(client, s, rec) == (False, [])
+
+    r = client.post(f"{API}/transfers/{t['id']}/receive", headers=s["m"], json={
+        "delivery_reference": "DN-L1", "received_date": today_local().isoformat(),
+        "lines": [{"variant_id": s["vid"], "quantity": "30"}]})
+    assert r.status_code == 201, r.text
+    lv.main_end, lv.transit = 130, [(dispatched, 1, s["vid"], D(40)), (as_utc(svc.utcnow()), 2, s["vid"], D(-30))]
+    out, kinds = _state(client, s, rec)
+    assert out is True and "stock_movements" in kinds  # receipt
+    rec = _fresh(client, s)
+    assert _state(client, s, rec) == (False, [])
+
+    _act(client, s["m"], t["id"], "close-short", {"reason": "Lost in transit"})
+    lv.transit = [*lv.transit, (as_utc(svc.utcnow()), 3, s["vid"], D(-10))]
+    out, kinds = _state(client, s, rec)
+    assert out is True and "stock_movements" in kinds  # close short writes off the 10 in transit
+
+
+def test_cancelling_an_approved_transfer_makes_the_saved_plan_out_of_date(client, db, life):
+    s = life
+    lv = svc.load_history.__self__
+    st = s["stores"]
+    t = _to_main(client, s, 40)
+    _act(client, s["m"], t["id"], "submit")
+    _act(client, s["alpmgr"], t["id"], "approve")
+    approved, _ = _approved_at(db, t["id"])
+    lv.transfers = [{"tid": t["id"], "frm": st["ALP"].id, "to": st["MAIN"].id, "items": {s["vid"]: 40},
+                     "approved": approved}]
+    rec = _fresh(client, s)
+    assert D(rec["recommended_qty"]) == 210 and _state(client, s, rec) == (False, [])  # 250 − 40 approved
+    _act(client, s["m"], t["id"], "cancel", {"reason": "No longer needed"})
+    lv.transfers[0]["cancelled"] = as_utc(svc.utcnow())
+    out, kinds = _state(client, s, rec)
+    assert out is True and "transfers" in kinds
+    assert D(_fresh(client, s)["recommended_qty"]) == 250
+
+
+def _alpha_to_beta(client, db, s, qty, variant=None):
+    st = s["stores"]
+    bet_floor = db.scalar(select(StockLocation).where(StockLocation.code == "BET-STOCK")).id
+    ha = h(s["admin"], st["ALP"].id)
+    r = client.post(f"{API}/transfers", headers=ha, json={"from_location_id": s["alp_floor"],
+                                                          "to_location_id": bet_floor,
+                                                          "items": [{"variant_id": variant or s["vid"],
+                                                                     "quantity": str(qty)}]})
+    assert r.status_code == 201, r.text
+    t = r.json()
+    _act(client, ha, t["id"], "submit")
+    _act(client, ha, t["id"], "approve")
+    return t["id"]
+
+
+def test_alpha_to_beta_transfer_makes_mains_plan_out_of_date_and_a_new_plan_offers_66(client, db, life):
+    """MAIN's plan offers 166 from Alpha. Alpha then approves 100 to Beta (not dispatched): available 300 − 100 = 200,
+    spare min(200, 200 − 134) = 66. The old plan is out of date; a new plan offers 66."""
+    s = life
+    lv = svc.load_history.__self__
+    st = s["stores"]
+    rec = _fresh(client, s)
+    assert rec["data"]["transfers"]["options"][0]["transferable_qty"] == "166"
+    tid = _alpha_to_beta(client, db, s, 100)
+    approved, _ = _approved_at(db, tid)
+    lv.transfers = [{"tid": tid, "frm": st["ALP"].id, "to": st["BET"].id, "items": {s["vid"]: 100},
+                     "approved": approved}]
+    out, kinds = _state(client, s, rec)
+    assert out is True and kinds == ["other_store_transfers"]
+    new = _fresh(client, s)
+    assert new["data"]["transfers"]["options"][0]["transferable_qty"] == "66"
+    assert D(new["recommended_qty"]) == 250  # MAIN's own figures are unchanged
+    assert _state(client, s, new) == (False, [])
+
+
+def test_an_irrelevant_transfer_between_other_stores_leaves_the_plan_current(client, db, life, retail):
+    """Alpha approves a transfer to Beta of a variant that is not on MAIN's plan: recalculated, nothing changed."""
+    s = life
+    rec = _fresh(client, s)
+    _alpha_to_beta(client, db, s, 5, variant=retail["variants"][1]["id"])
+    kinds = [c["kind"] for c in svc.plan_changes(db, db.get(svc.ReplenishmentPlan, rec["plan_id"]))]
+    assert kinds == ["other_store_transfers"]  # noticed …
+    assert _state(client, s, rec) == (False, [])  # … but the plan is unchanged
+
+
+def test_an_order_approved_at_another_store_makes_the_plan_out_of_date_when_it_changes_the_spare(client, db, life,
+                                                                                               retail):
+    """Alpha approves an order for 100 more: spare min(300, 300 + 100 − 134) = 266 (was 166)."""
+    from tests.test_purchase_orders import _approved
+    s = life
+    lv = svc.load_history.__self__
+    st = s["stores"]
+    sup = retail["suppliers"][0]["id"]
+    rec = _fresh(client, s)
+    po = _approved(client, h(s["admin"], st["ALP"].id), sup, [(s["vid"], 100, 50)])
+    approved = as_utc(db.get(svc.PurchaseOrder, po["id"]).approved_at)
+    lv.alp_orders = [(po["id"], sup, s["vid"], 100, approved)]
+    out, kinds = _state(client, s, rec)
+    assert out is True and kinds == ["other_store_orders"]
+    assert _fresh(client, s)["data"]["transfers"]["options"][0]["transferable_qty"] == "266"
+
+
+def test_an_irrelevant_order_at_another_store_leaves_the_plan_current(client, db, life, retail):
+    from tests.test_purchase_orders import _approved
+    s = life
+    rec = _fresh(client, s)
+    _approved(client, h(s["admin"], s["stores"]["ALP"].id), retail["suppliers"][0]["id"],
+              [(retail["variants"][1]["id"], 10, 50)])
+    kinds = [c["kind"] for c in svc.plan_changes(db, db.get(svc.ReplenishmentPlan, rec["plan_id"]))]
+    assert kinds == ["other_store_orders"]
+    assert _state(client, s, rec) == (False, [])

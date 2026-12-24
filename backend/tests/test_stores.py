@@ -9,7 +9,16 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.ai import tools as ai_tools
-from app.models import InventoryBalance, ProductVariant, StockLocation, StockMovement, Store, User
+from app.models import (
+    AuditLog,
+    InventoryBalance,
+    ProductVariant,
+    StockLocation,
+    StockMovement,
+    Store,
+    User,
+    UserStoreAccess,
+)
 from app.services.stores import ensure_default_store
 
 API = "/api/v1"
@@ -388,3 +397,62 @@ def test_concurrent_balance_updates_conflict_instead_of_overwriting(engine, clie
         with pytest.raises(StaleDataError):
             b.commit()
     assert _balance(db, v, ba.location_id) == 4
+
+
+# --- Store assignment edits: no duplicate session identities (SAWarning regression) ---
+
+SAWARNING_AS_ERROR = pytest.mark.filterwarnings("error::sqlalchemy.exc.SAWarning")
+
+
+def _access_rows(db, user_id):
+    db.expire_all()
+    return sorted(db.scalars(select(UserStoreAccess.store_id).where(UserStoreAccess.user_id == user_id)))
+
+
+def _last_user_audit(db, user_id):
+    return db.scalars(select(AuditLog).where(AuditLog.entity == "user", AuditLog.entity_id == user_id)
+                      .order_by(AuditLog.id.desc())).first()
+
+
+@SAWARNING_AS_ERROR
+def test_store_assignment_edits_keep_one_row_per_store_without_session_conflicts(client, admin_h, db, two_stores):
+    m, b = two_stores["main"], two_stores["b2"]  # the fixture already moved the manager from {MAIN} to {MAIN, B2}
+    mgr = db.scalar(select(User).where(User.username == "manager"))
+    assert _access_rows(db, mgr.id) == [m, b]
+    for ids, expected in (([b], [b]), ([b, m, b], [m, b]), ([m], [m]), ([b, m], [m, b])):
+        r = client.patch(f"{API}/users/{mgr.id}", headers=admin_h, json={"store_ids": ids})
+        assert r.status_code == 200, r.text
+        assert r.json()["store_ids"] == expected  # sorted by store id
+        assert _access_rows(db, mgr.id) == expected  # exactly one row per store, no duplicates
+        assert _last_user_audit(db, mgr.id).details["store_ids"] == expected
+    assert db.scalar(select(func.count()).select_from(UserStoreAccess).where(UserStoreAccess.user_id == mgr.id)) == 2
+
+
+@SAWARNING_AS_ERROR
+def test_unchanged_store_list_writes_nothing(client, admin_h, db, two_stores):
+    m, b = two_stores["main"], two_stores["b2"]
+    mgr = db.scalar(select(User).where(User.username == "manager"))
+    r = client.patch(f"{API}/users/{mgr.id}", headers=admin_h, json={"store_ids": [b, m]})  # same stores, other order
+    assert r.status_code == 200 and r.json()["store_ids"] == [m, b]
+    assert "store_ids" not in _last_user_audit(db, mgr.id).details
+    assert _access_rows(db, mgr.id) == [m, b]
+
+
+@SAWARNING_AS_ERROR
+def test_role_changes_clear_and_restore_store_rows(client, admin_h, db, two_stores):
+    m, b = two_stores["main"], two_stores["b2"]
+    mgr = db.scalar(select(User).where(User.username == "manager"))
+    r = client.patch(f"{API}/users/{mgr.id}", headers=admin_h, json={"role": "admin"})
+    assert r.status_code == 200 and r.json()["store_ids"] == []
+    assert _access_rows(db, mgr.id) == []
+    assert _last_user_audit(db, mgr.id).details == {"role": "admin", "store_ids": [], "password_reset": False}
+    r = client.patch(f"{API}/users/{mgr.id}", headers=admin_h, json={"role": "manager"})  # two stores: must choose
+    assert r.status_code == 400 and r.json()["detail"]["code"] == "store_required"
+    r = client.patch(f"{API}/users/{mgr.id}", headers=admin_h, json={"role": "manager", "store_ids": [b, m]})
+    assert r.status_code == 200 and r.json()["store_ids"] == [m, b]
+    r = client.patch(f"{API}/users/{mgr.id}", headers=admin_h, json={"role": "cashier", "store_ids": [m]})
+    assert r.status_code == 200 and r.json()["store_ids"] == [m]
+    r = client.patch(f"{API}/users/{mgr.id}", headers=admin_h, json={"role": "manager"})  # keeps its one store
+    assert r.status_code == 200 and r.json()["store_ids"] == [m]
+    assert "store_ids" not in _last_user_audit(db, mgr.id).details
+    assert _access_rows(db, mgr.id) == [m]
