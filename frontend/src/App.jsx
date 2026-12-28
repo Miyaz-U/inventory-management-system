@@ -6,26 +6,40 @@ import { useAuth } from './lib/auth.jsx'
 import { canAccess, homeFor } from './lib/nav.js'
 import Login from './pages/Login.jsx'
 import NotFound from './pages/NotFound.jsx'
-import Catalog from './pages/Catalog.jsx'
-import Inventory from './pages/Inventory.jsx'
-import Labels from './pages/Labels.jsx'
-import Movements from './pages/Movements.jsx'
-import ProductDetail from './pages/ProductDetail.jsx'
-import ProductForm from './pages/ProductForm.jsx'
-import Products from './pages/Products.jsx'
-import Profile from './pages/Profile.jsx'
-import { PurchaseDetail, PurchaseList, PurchaseNew } from './pages/Purchases.jsx'
-import { PODetail, POForm } from './pages/PurchaseOrders.jsx'
-import Suppliers from './pages/Suppliers.jsx'
-import { TransferDetail, TransferForm, TransferList } from './pages/Transfers.jsx'
-import Settings from './pages/Settings.jsx'
-import Stores from './pages/Stores.jsx'
-import Users from './pages/Users.jsx'
-import POS from './pages/POS.jsx'
-import { SaleDetail, SaleList } from './pages/Sales.jsx'
-import Invoice from './pages/Invoice.jsx'
-import Customers from './pages/Customers.jsx'
+// Every route page is its own chunk, loaded on first visit (the Suspense fallback below shows its skeleton).
+// Login and NotFound stay in the main bundle: the first screen of a signed-out visit, and a tiny fallback.
+// `named` loads a module that exports several pages; each module is still one chunk, shared by its pages.
+const named = (load, name) => lazy(() => load().then((m) => ({ default: m[name] })))
+const purchases = () => import('./pages/Purchases.jsx')
+const purchaseOrders = () => import('./pages/PurchaseOrders.jsx')
+const transfers = () => import('./pages/Transfers.jsx')
+const sales = () => import('./pages/Sales.jsx')
 
+const Catalog = lazy(() => import('./pages/Catalog.jsx'))
+const Inventory = lazy(() => import('./pages/Inventory.jsx'))
+const Labels = lazy(() => import('./pages/Labels.jsx'))
+const Movements = lazy(() => import('./pages/Movements.jsx'))
+const ProductDetail = lazy(() => import('./pages/ProductDetail.jsx'))
+const ProductForm = lazy(() => import('./pages/ProductForm.jsx'))
+const Products = lazy(() => import('./pages/Products.jsx'))
+const Profile = lazy(() => import('./pages/Profile.jsx'))
+const PurchaseList = named(purchases, 'PurchaseList')
+const PurchaseNew = named(purchases, 'PurchaseNew')
+const PurchaseDetail = named(purchases, 'PurchaseDetail')
+const POForm = named(purchaseOrders, 'POForm')
+const PODetail = named(purchaseOrders, 'PODetail')
+const Suppliers = lazy(() => import('./pages/Suppliers.jsx'))
+const TransferList = named(transfers, 'TransferList')
+const TransferForm = named(transfers, 'TransferForm')
+const TransferDetail = named(transfers, 'TransferDetail')
+const Settings = lazy(() => import('./pages/Settings.jsx'))
+const Stores = lazy(() => import('./pages/Stores.jsx'))
+const Users = lazy(() => import('./pages/Users.jsx'))
+const POS = lazy(() => import('./pages/POS.jsx'))
+const SaleList = named(sales, 'SaleList')
+const SaleDetail = named(sales, 'SaleDetail')
+const Invoice = lazy(() => import('./pages/Invoice.jsx'))
+const Customers = lazy(() => import('./pages/Customers.jsx'))
 const Dashboard = lazy(() => import('./pages/Dashboard.jsx'))
 const Reports = lazy(() => import('./pages/Reports.jsx'))
 const Assistant = lazy(() => import('./pages/Assistant.jsx'))
