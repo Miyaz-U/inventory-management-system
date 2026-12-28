@@ -64,6 +64,7 @@ def ask(db: Session, user: User, question: str, llm: BaseChatModel | None, s: Se
         session = read_only_session(Session(bind=bind))
         session.info["ai_run"] = run_ctx
         session.info["ai_store_id"] = store_id  # every agent reads the same store's figures
+        session.info["ai_user_id"] = user.id  # the signed-in user (server side): store access is checked for them
         return session
 
     run = AIRun(user_id=user.id, question=question[:500], mode="deterministic", agents=[], status="ok",

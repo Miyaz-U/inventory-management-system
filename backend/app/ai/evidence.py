@@ -13,6 +13,9 @@ source of truth. Text written by a model is checked against them before it is sh
   top_products records: a sentence naming a product may only use that product's own quantity and revenue, never
   the store-wide totals of sales_summary, and an answer to a product-ranking question must name a ranked product
   (or say the ranking cannot be verified when no product data was retrieved);
+* transfer claims must match the calculated transfer options (replenishment_recommendations' transfer_options or
+  transfer_evaluation): a transfer may only be suggested for a SKU that has an option, with that SKU's own
+  transferable or suggested quantity, from a store listed as its donor, and a late arrival is never "on time";
 * supplier claims must match supplier_options: no "no supplier data" when suppliers are listed, a historical purchase
   price is never a current offer or quotation, a supplier's ability to meet the required date is as calculated, and
   only the supplier backed by a current quotation (supplier_options.recommended) may be called recommended.
@@ -36,6 +39,27 @@ QTY_RE = re.compile(rf"({_NUM})\s*(?:(?:more\s+|additional\s+|extra\s+)?(?:units
 QTY_AFTER_ORDER_RE = re.compile(
     rf"{ORDER_RE.pattern}\s+(?:(?:about|around|roughly|another|an?\s+extra|at\s+least)\s+)?({_NUM})\b"
     r"(?!\s*(?:days?|weeks?|months?|%|per\s?cent))", re.I)
+# "can transfer 11", "transfer 11 from …", "move 5", "send 3", "spare 11", "donor store"
+TRANSFER_CLAIM_RE = re.compile(r"\b(?:can|could|should|to|will)\s+(?:transfer|move|send|spare)\b|"
+                               r"\b(?:transfer(?:ring)?|move|moving|send|sending)\s+\d|"
+                               r"\btransfer option|\bdonor\b", re.I)
+TRANSFER_QTY_RE = re.compile(
+    rf"\b(?:transfer(?:ring)?|move|moving|send|sending|spare)\s+(?:about\s+|around\s+|up to\s+|only\s+)?({_NUM})\b"
+    r"(?!\s*(?:days?|weeks?|%|-day))", re.I)
+ON_TIME_RE = re.compile(r"\bon time\b|\bin time\b|\bmeets? the (?:required )?date\b|\bbefore the required\b", re.I)
+LATE_RE = re.compile(r"\blate\b|\bafter the required\b", re.I)
+# "… and 5 units of <SKU>": a transfer quantity without its own transfer verb (the SKU must follow; checked below)
+UNITS_OF_RE = re.compile(rf"\b({_NUM})\s*(?:units?|pcs|pieces)\s+(?:of|for)\s+", re.I)
+NOT_TRANSFER_RE = re.compile(r"\b(?:buy\w*|purchas\w*|order\w*|remaining|on hand|incoming|stock position|forecast|"
+                             r"sold|need\w*|require\w*)\b", re.I)
+SKU_LINK_RE = re.compile(r"\s*(?:units?|pcs|pieces)?\s*(?:of|for)\s*", re.I)  # "7 units of <SKU>", "7 for <SKU>"
+# Transfer clauses: a negation ("cannot", "not", "no") covers only its own clause ("Alpha Store cannot transfer 7,
+# but Beta Store can transfer 4": the second claim is still checked). A conjunction starts the clause it joins, so
+# "nor" negates the clause after it ("…, nor can Beta Store transfer 4" is not a claim).
+TRANSFER_CLAUSE_RE = re.compile(r";|,(?!\d{3})|\b(?:and|then|plus|but|while|whereas|however|though|although|or|nor|yet|"
+                                r"so|unless|otherwise|instead|because|since)\b", re.I)
+TRANSFER_NEGATION_RE = re.compile(rf"{NEGATION_RE.pattern}|\b(?:nor|neither)\b", re.I)
+SKU_LIST_RE = re.compile(r"\s*(?:,|and|or|&|/)\s*", re.I)  # "<SKU> and <SKU>": one quantity for two SKUs
 STOCK_CONTEXT_RE = re.compile(r"^\s*(?:units?|pcs|pieces)?\s*(?:on hand|in stock|left|incoming|sold|a day|per day|"
                               r"remaining|available)", re.I)
 CLAIMS = {
@@ -53,6 +77,17 @@ def _norm(n: str) -> str | None:
         return format(Decimal(n.replace(",", "")).normalize(), "f")
     except InvalidOperation:
         return None
+
+
+def _store_names(name: str) -> set[str]:
+    """A store's name as text may write it: in full, and without bracketed text such as "(simulated)"."""
+    return {n for n in {name.lower(), re.sub(r"\s*\([^)]*\)", "", name).strip().lower()} if n}
+
+
+def _spans(found: list[tuple]) -> list[tuple]:
+    """(start, end, value) matches in order, without those inside a longer match."""
+    return sorted(f for f in found if not any(o is not f and o[0] <= f[0] and f[1] <= o[1] and o[1] - o[0] >
+                                              f[1] - f[0] for o in found))
 
 
 def _sentences(text: str) -> list[str]:
@@ -78,6 +113,13 @@ class Evidence:
     suppliers: dict[str, dict] | None = None  # supplier_options rows by lower-case name; None = not retrieved
     lowest_price: str | None = None  # supplier with the lowest eligible price (supplier_options)
     recommended_supplier: str | None = None  # backed by a current quotation; None = no supplier is recommended
+    transfers: dict[str, set[str]] | None = None  # SKU -> its calculated transfer quantities; None = not retrieved
+    donors: dict[str, set[str]] = field(default_factory=dict)  # SKU -> donor store names (lower case)
+    # SKU -> its calculated options, each {"names": the donor's name forms, "qtys": transferable and suggested,
+    # "late": arrives after the required date}: a donor, quantity and timing are checked together, per option.
+    options: dict[str, list[dict]] = field(default_factory=dict)
+    stores: set[str] = field(default_factory=set)  # every store name (lower case), to spot an unlisted donor
+    receiving: set[str] = field(default_factory=set)  # the receiving store's name forms (not a donor)
 
     @classmethod
     def from_data(cls, *datas: dict) -> "Evidence":
@@ -89,7 +131,8 @@ class Evidence:
                 ev.dead = set(dead.get("_skus", []))
             if (ds := data.get("demand_signals")) is not None:
                 ev.falling, ev.no_history = set(ds.get("_falling_skus", [])), set(ds.get("_no_history_skus", []))
-            if (rr := data.get("replenishment_recommendations")) is not None:
+            rr = data.get("replenishment_recommendations")
+            if rr is not None:
                 ev.order = set(rr.get("_recommended_skus", []))
                 ev.quantities = {q for x in rr.get("_order_quantities", []) if (q := _norm(x))}
                 ev.sku_quantities = {}
@@ -98,6 +141,38 @@ class Evidence:
                     if sku and (q := _norm(qty)):
                         ev.sku_quantities.setdefault(sku, set()).add(q)
                 ev.total_recommendations = rr.get("total_recommendations")
+            for src in (rr, data.get("transfer_evaluation")):
+                if not src:
+                    continue
+                ev.transfers = ev.transfers or {}
+                for pair in src.get("_transfer_quantities_by_sku", []):
+                    sku, _, qty = pair.rpartition("=")
+                    if sku and (q := _norm(qty)):
+                        ev.transfers.setdefault(sku, set()).add(q)
+                for pair in src.get("_transfer_donors_by_sku", []):
+                    sku, _, name = pair.partition("=")
+                    ev.donors.setdefault(sku, set()).update(_store_names(name))
+                ev.stores |= {x for n in src.get("_stores", []) for x in _store_names(n)}
+                rows = [(i["sku"], o) for i in src.get("recommendations", []) for o in i.get("transfer_options", [])]
+                rows += [(src["sku"], o) for o in src.get("options", []) if src.get("sku")]
+                for sku, o in rows:
+                    ev.options.setdefault(sku, []).append({
+                        "names": _store_names(o["store"]), "late": not o["can_meet_date"],
+                        "qtys": {q for k in ("transferable_qty", "suggested_qty") if (q := _norm(str(o.get(k))))}})
+            if (te := data.get("transfer_evaluation")) and te.get("receiving_store"):
+                ev.receiving = _store_names(te["receiving_store"]["name"])
+            elif rr and rr.get("store") and not ev.receiving:
+                ev.receiving = _store_names(rr["store"]["name"])
+            if te and te.get("status") == "shortage":
+                # The receiving store's calculated purchase quantity (and what is left after a transfer) may be
+                # stated for its SKU, even when the selected store's plan has no line for it.
+                ev.order = (ev.order or set()) | {te["sku"]}
+                for pair in te.get("_order_quantities_by_sku", []):
+                    sku, _, qty = pair.rpartition("=")
+                    if sku and (q := _norm(qty)):
+                        ev.sku_quantities.setdefault(sku, set()).add(q)
+                        ev.quantities = (ev.quantities or set()) | {q}
+                ev.total_recommendations = (ev.total_recommendations or 0) + 1
             if (vs := data.get("variant_stock")) is not None:
                 ev.records = vs.get("total", len(vs.get("variants", [])))
             elif (st := data.get("stock_summary")) and ev.records is None:
@@ -124,8 +199,11 @@ class Evidence:
         """Problems with claims in the texts (empty list = consistent with the calculations)."""
         problems: list[str] = []
         for text in texts:
+            last: frozenset | None = None  # the SKU named last in this text, for a later sentence that names none
             for sent in _sentences(text or ""):
-                problems += self._check_sentence(sent)
+                problems += self._check_sentence(sent, last)
+                if named := self._mentioned(sent):
+                    last = frozenset(named[-1][1])
         return list(dict.fromkeys(problems))
 
     def _mentioned(self, sent: str) -> list[tuple[str, set[str]]]:
@@ -134,7 +212,7 @@ class Evidence:
         out += [(name, skus) for name, skus in self.names.items() if name in low]
         return out
 
-    def _check_sentence(self, sent: str) -> list[str]:
+    def _check_sentence(self, sent: str, last: frozenset | None = None) -> list[str]:
         problems = []
         mentioned = self._mentioned(sent)
         negated = bool(NEGATION_RE.search(sent))
@@ -166,6 +244,122 @@ class Evidence:
             problems += self._check_products(sent, negated)
         if self.suppliers:
             problems += self._check_suppliers(sent)
+        if self.transfers is not None and TRANSFER_CLAIM_RE.search(sent):  # negated clauses are skipped inside
+            problems += self._check_transfers(sent, mentioned, last)
+        return problems
+
+    def _check_transfers(self, sent: str, mentioned: list[tuple[str, set[str]]],
+                         last: frozenset | None = None) -> list[str]:
+        """A transfer claim must be one calculated option: that SKU, that donor, that donor's own quantity for that
+        SKU and its timing. Each quantity, donor and on-time/late claim is tied to one SKU by its place in the
+        sentence, so quantities of different SKUs are never pooled; a claim that cannot be tied to one SKU while
+        several SKUs have options is rejected as ambiguous. `last` is the SKU named last in an earlier sentence of the
+        same text ("<SKU>: Alpha Store can transfer 7; Beta Store can transfer 5."). A negated clause ("Alpha Store
+        cannot transfer 7") is not a claim and is skipped; the other clauses of the sentence are still checked."""
+        problems = []
+        low = sent.lower()
+        clauses = sorted({0, *(m.start() for m in TRANSFER_CLAUSE_RE.finditer(sent)), len(sent) + 1})
+        clause_of = lambda p: max(i for i, b in enumerate(clauses) if b <= p)  # noqa: E731
+        negated = [bool(TRANSFER_NEGATION_RE.search(sent[a:b])) for a, b in zip(clauses, clauses[1:], strict=False)]
+        claimed = lambda p: not negated[clause_of(p)]  # noqa: E731 - p lies in a positive clause
+        skus = _spans([(m.start(), m.end(), frozenset({m.group(0)})) for m in SKU_RE.finditer(sent)]
+                      + [(m.start(), m.end(), frozenset(ss)) for name, ss in self.names.items()
+                         for m in re.finditer(re.escape(name), low)])
+        donors = _spans([(m.start(), m.end(), n) for n in self.stores - self.receiving
+                         for m in re.finditer(rf"(?<![\w-]){re.escape(n)}(?![\w-])", low)])
+        donors = [d for d in donors if claimed(d[0])]  # a store named in a negated clause is not claimed as a donor
+        positive = {x for a, _, ss in skus if claimed(a) for x in ss}  # SKUs named in a clause that claims something
+        for label, ss in mentioned:
+            if ss & positive and not any(self.options.get(x) or self.transfers.get(x) for x in ss):
+                problems.append(f"a transfer is suggested for '{label}', but the calculation lists no transfer option "
+                                "for it")
+        sentence_skus = {x for *_, ss in skus for x in ss}
+
+        def sku_at(a: int, b: int) -> tuple[frozenset | None, bool]:
+            """The SKU a claim at a..b is about, and whether one quantity is given for a list of SKUs."""
+            after = next((x for x in skus if x[0] >= b), None)
+            if after and SKU_LINK_RE.fullmatch(sent[b:after[0]]):  # "7 units of <SKU>"
+                nxt = next((x for x in skus if x[0] >= after[1]), None)
+                return after[2], bool(nxt and SKU_LIST_RE.fullmatch(sent[after[1]:nxt[0]]))
+            if before := [x for x in skus if x[1] <= a]:  # "<SKU>: Alpha Store can transfer 7"
+                return before[-1][2], False
+            if after and clause_of(after[0]) == clause_of(b):  # "transfer 7 from Alpha Store to cover <SKU>"
+                return after[2], False
+            if len(sentence_skus) == 1:
+                return frozenset(sentence_skus), False
+            if not sentence_skus and last:
+                return last, False
+            if not sentence_skus and len(self.options) == 1:
+                return frozenset(self.options), False
+            return None, False
+
+        def donor_at(a: int) -> str | None:
+            if before := [d for d in donors if d[1] <= a]:
+                return before[-1][2]
+            return next((d[2] for d in donors if d[0] >= a and clause_of(d[0]) == clause_of(a)), None)
+
+        def options_for(ss: frozenset, donor: str | None) -> list[dict]:
+            return [o for x in ss for o in self.options.get(x, []) if donor is None or donor in o["names"]]
+
+        def where(ss: frozenset) -> str:
+            return ", ".join(sorted(ss))
+
+        quantities = [(m.start(1), m.end(1), m.group(1)) for m in TRANSFER_QTY_RE.finditer(sent) if claimed(m.start())]
+        quantities += [(m.start(1), m.end(1), m.group(1)) for m in UNITS_OF_RE.finditer(sent)
+                       if claimed(m.start())
+                       and not NOT_TRANSFER_RE.search(sent[clauses[clause_of(m.start())]:m.start()])
+                       and any(x[0] == m.end() for x in skus)
+                       and not any(a == m.start(1) for a, *_ in quantities)]
+        claims = []  # (position, the options the claim stands for)
+        for a, b, raw in sorted(quantities):
+            q = _norm(raw)
+            if not q:
+                continue
+            ss, listed = sku_at(a, b)
+            if ss is None:
+                problems.append(f"a transfer of {raw} is stated without saying which SKU it is for, and several SKUs "
+                                "have transfer options")
+                continue
+            if listed:
+                problems.append(f"one transfer quantity, {raw}, is stated for several SKUs at once")
+                continue
+            if not any(self.options.get(x) for x in ss):
+                continue  # already reported: the SKU has no transfer option
+            donor = donor_at(a)
+            opts = options_for(ss, donor)
+            if donor and not opts:
+                problems.append(f"'{donor}' is named as a transfer source for {where(ss)}, but it is not a calculated "
+                                "donor for that SKU")
+                continue
+            hit = [o for o in opts if q in o["qtys"]]
+            if not hit:
+                who = "that donor's" if donor else "the calculated"
+                problems.append(f"a transfer of {raw} is stated for {where(ss)}, but {who} transfer quantities are "
+                                f"{', '.join(sorted(set().union(*(o['qtys'] for o in opts)))) or 'none'} for that SKU")
+            claims.append((a, hit or opts))
+        for a, b, donor in donors:  # a donor named without a quantity must still be a donor for its SKU
+            ss, _ = sku_at(a, b)
+            pool = [ss] if ss else [frozenset(sentence_skus or last or self.options)]
+            if not any(options_for(x, donor) for x in pool):
+                problems.append(f"'{donor}' is named as a transfer source for {where(pool[0]) or 'this item'}, but it "
+                                "is not a calculated donor for that SKU")
+        for rx, late in ((ON_TIME_RE, False), (LATE_RE, True)):
+            for m in rx.finditer(sent):
+                c = clause_of(m.start())
+                text = sent[clauses[c]:clauses[c + 1]]
+                if negated[c] or (not late and LATE_RE.search(text)):
+                    continue
+                prior = [opts for p, opts in claims if p <= m.start()]
+                later = [opts for p, opts in claims if p > m.start() and clause_of(p) == c]
+                if prior or later:
+                    opts = (prior or later)[-1 if prior else 0]
+                else:
+                    ss, _ = sku_at(m.start(), m.end())
+                    opts = options_for(ss, donor_at(m.start())) if ss else []
+                if opts and not any(o["late"] is late for o in opts):
+                    problems.append("a transfer is described as late, but it arrives on time for the required date"
+                                    if late else
+                                    "a transfer is described as on time, but it arrives after the required date")
         return problems
 
     def _check_suppliers(self, sent: str) -> list[str]:

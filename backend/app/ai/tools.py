@@ -285,6 +285,9 @@ def _replenishment_tools():
            "supplier, and the figures behind each quantity (optional SKU/product filter or priority)"),
         _t(R.supplier_options, R.Sku, "Supplier price comparison for one SKU (lowest price, lowest feasible, MOQ, "
            "lead time, price source and date)"),
+        _t(R.transfer_evaluation, R.TransferCheck, "For one SKU at a receiving store (the selected store or "
+           "another store's code): its shortage and which other stores can transfer stock (transferable and "
+           "suggested quantity, quantity still to buy, assumed arrival). Recommendation only"),
         _t(R.festival_outlook, R.Horizon, "Festivals/events ahead with their demand factor and its source"),
         _t(R.latest_saved_plan, R.NoArgs, "The latest saved replenishment plan and its recommendation statuses"),
         _t(R.forecast_accuracy, R.NoArgs, "Point-in-time forecast accuracy (MAE, WAPE, bias vs naive baseline)"),

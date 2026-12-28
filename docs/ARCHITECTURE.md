@@ -366,8 +366,28 @@ received, closed-short, rejected and cancelled orders contribute nothing.
 * **Responsibilities:** Supervisor classifies, routes and combines. Sales Intelligence: `demand_signals` (rate,
   28/90-day rates, trend, falling demand, seasonality status, spike days, support). Inventory Intelligence:
   `inventory_position` (on hand, approved incoming, position, stock-out, excess/dead). Stock Replenishment:
-  `replenishment_recommendations`, `supplier_options`, `festival_outlook`, `latest_saved_plan`, `forecast_accuracy`;
-  it reads the specialists' results from the shared state (`_cross_check`) and explains the calculation.
+  `replenishment_recommendations`, `supplier_options`, `festival_outlook`, `latest_saved_plan`, `forecast_accuracy`,
+  `transfer_evaluation`; it reads the specialists' results from the shared state (`_cross_check`) and explains the
+  calculation.
+* **Transfer recommendations (read-only):** every replenishment answer states each purchase line's calculated
+  `transfer_options` (donor, transferable, suggested, quantity still to buy, assumed arrival, on time or late) or why
+  there are none (`transfer_status`: no eligible donor, single store). `transfer_evaluation(sku, store)` evaluates
+  one SKU at the selected store or another store named in the question, with or without a purchase line, using
+  `analyse_variant` and `transfer_options` unchanged. The program finds the stores (`store_scope`: exact code or name,
+  bracketed text ignored; "from X"/"X can transfer" = donor, "to X"/"for X"/"X needs" = receiving, "to us" = the
+  selected store; only a donor named → ask for the receiving store (never assumed); unclear direction → ask;
+  a store-like name that is no store, or an inactive receiving store → said, never replaced); access is checked for
+  the signed-in user (`can_access`) before anything is calculated; managers never get another store's figures,
+  admins get `details`. Transfer questions run `replenishment_recommendations`, `transfer_evaluation` and (selected
+  store only) `supplier_options` within the 4-call limit. A named store is never replaced by the selected one: when
+  it is not evaluated the answer says why, and the selected store's figures are labelled. Model text may state a
+  transfer only as one calculated option: that SKU, that donor, that donor's own quantity and its timing
+  (`evidence._check_transfers`). Each quantity, donor and on-time/late claim is tied to one SKU by its place in the
+  sentence ("7 units of <SKU>", "<SKU>: …", or the SKU named last in the answer), so quantities of different SKUs are
+  never pooled; one quantity for a list of SKUs, or none while several SKUs have options, is rejected. A negation
+  ("cannot", "not", "no", "nor", "neither") covers only its own clause (clauses end at punctuation and at
+  conjunctions such as and, or, but, while, yet, so, unless, because): that clause is ignored and the sentence's
+  other claims are still checked.
 * **SKUs in questions:** a SKU-shaped word in the question filters the plan or reaches `supplier_options` only if
   it is an active variant's SKU (read-only lookup, `resolve_sku`); durations ("14-day") and ordinary hyphenated
   words ("low-stock") are ignored, so general questions use the all-variant workflow.

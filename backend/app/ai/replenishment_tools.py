@@ -14,9 +14,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.models import ProductVariant, ReplenishmentPlan, ReplenishmentRecommendation, Store, utcnow
+from app.models import ProductVariant, ReplenishmentPlan, ReplenishmentRecommendation, Store, User, utcnow
 from app.services import replenishment as rp
 from app.services.queries import local_date
+from app.services.stores import can_access
 
 PRIORITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "none": 4}
 
@@ -43,11 +44,12 @@ def snapshot(db: Session) -> dict:
     with run.lock:
         if run.snapshot is None:
             from app.ai.tools import store_id
-            ctx = rp.build_context(db, run.as_of, persist=False, store=db.get(Store, store_id(db)))
+            ctx_store = db.get(Store, store_id(db))
+            ctx = rp.build_context(db, run.as_of, persist=False, store=ctx_store)
             results = {vid: rp.analyse_variant(ctx, vid) for vid, v in sorted(ctx.hist.variants.items())
                        if v.is_active}
             run.snapshot = {"as_of": run.as_of, "data": ctx.hist.data_label(run.as_of), "config": ctx.cfg,
-                            "ctx": ctx, "results": results}
+                            "ctx": ctx, "results": results, "store": _store_ref(ctx_store)}
         return run.snapshot
 
 
@@ -72,6 +74,11 @@ class Sku(BaseModel):
     sku: str = Field(min_length=1, max_length=60)
 
 
+class TransferCheck(BaseModel):
+    sku: str = Field(min_length=1, max_length=60)
+    store: str | None = Field(None, max_length=20, description="Receiving store code (default: the selected store)")
+
+
 class Horizon(BaseModel):
     days: int | None = Field(None, ge=1, le=365, description="Defaults to the look-ahead period")
 
@@ -90,9 +97,14 @@ def _select(snap: dict, query: str | None, limit: int, needs_order_first: bool =
     return rows[:limit]
 
 
+def _store_ref(store: Store | None) -> dict | None:
+    return {"id": store.id, "code": store.code, "name": store.name} if store else None
+
+
 def _header(snap: dict) -> dict:
     out = {"as_of": snap["as_of"].isoformat(), "as_of_date": s(local_date(snap["as_of"])), "data": snap["data"],
-           "source": "deterministic replenishment calculation (not saved)"}
+           "source": "deterministic replenishment calculation (not saved)",
+           "store": snap.get("store")}
     if snap["data"] != "actual":
         out["data_note"] = rp.SIMULATED_LABEL
     return out
@@ -199,7 +211,10 @@ def replenishment_recommendations(db: Session, a: PickPriority) -> dict:
             "festivals": [{"name": e["festival"], "factor": s(e["u"]), "source": e["source"],
                            "simulated": e["simulated"]} for e in r["festivals"] if e["u"] is not None],
             "notes": r["notes"][:3],
-            "transfer_options": _transfer_options(db, snap, r)})
+            "required_arrival": s(r["required_arrival"]),
+            "transfer_options": (opts := _transfer_options(db, snap, r)),
+            # options | no_eligible_donor (other stores exist, none can spare) | single_store (no other store)
+            "transfer_status": "options" if opts else ("no_eligible_donor" if _donors(db, snap) else "single_store")})
     by_priority = {p: sum(1 for r in all_recs if r["priority"] == p) for p in ("critical", "high", "medium", "low")}
     units = sum((r["figures"]["recommended_qty"] for r in all_recs), Decimal(0))
     value = sum((r["figures"]["recommended_qty"] * Decimal(_supplier(r)["unit_price"])
@@ -225,7 +240,7 @@ def replenishment_recommendations(db: Session, a: PickPriority) -> dict:
         "estimated_value": s(value), "unpriced_recommendations": sum(1 for r in all_recs if not _supplier(r)),
         "variants_analysed": len(snap["results"]),
         "no_forecast": sum(1 for r in snap["results"].values() if not r["has_forecast"]),
-        "recommendations": items,
+        "recommendations": items, "query": a.query,
         "low_stock_not_recommended": low_no_order[:10], "low_stock_not_recommended_total": len(low_no_order),
         # Complete sets for checking model text (not shown as tables): what is recommended, and the only order
         # quantities that may be stated.
@@ -238,23 +253,115 @@ def replenishment_recommendations(db: Session, a: PickPriority) -> dict:
                if (sup := _supplier(r)) and sup.get("moq")}
             # buying the rest after a transfer option ("move 3 from X and buy the remaining 2")
             | {f"{i['sku']}={o['purchase_remaining_qty']}" for i in items for o in i["transfer_options"]
-               if o["purchase_remaining_qty"] not in (None, "0")})}
+               if o["purchase_remaining_qty"] not in (None, "0")}),
+        # Per SKU: the transfer quantities the calculation gives (transferable and suggested), the only ones a
+        # transfer may be stated with; and the donor stores per SKU.
+        "_transfer_quantities_by_sku": _transfer_evidence(items),
+        "_transfer_donors_by_sku": sorted({f"{i['sku']}={o['store']}" for i in items for o in i["transfer_options"]}),
+        "_stores": sorted(db.scalars(select(Store.name)).all())}  # to spot a store named as a donor it is not
+
+
+def _transfer_evidence(items: list[dict]) -> list[str]:
+    return sorted({f"{i['sku']}={o[k]}" for i in items for o in i["transfer_options"]
+                   for k in ("transferable_qty", "suggested_qty") if o.get(k) is not None})
+
+
+def _donors(db: Session, snap: dict) -> list:
+    run = _run(db)
+    with run.lock:
+        if "donors" not in snap:
+            snap["donors"] = rp.donor_contexts(db, snap["ctx"])
+    return snap["donors"]
 
 
 def _transfer_options(db: Session, snap: dict, r: dict) -> list[dict]:
     """Other stores that could transfer stock for this line (read-only; the purchase quantity is unchanged). Only
     what a manager may see: the transferable quantity and assumed arrival, not the other store's stock figures."""
-    run = _run(db)
-    with run.lock:
-        if "donors" not in snap:
-            snap["donors"] = rp.donor_contexts(db, snap["ctx"])
-    if not snap["donors"]:
+    donors = _donors(db, snap)
+    if not donors:
         return []
-    t = rp.transfer_options(db, snap["ctx"], r, snap["donors"])
-    return [{"store": o["store_name"], "transferable_qty": s(o["transferable_qty"]),
-             "suggested_qty": s(o["suggested_qty"]), "purchase_remaining_qty": s(o["purchase_remaining_qty"]),
-             "arrival_date": s(o["arrival_date"]), "can_meet_date": o["can_meet_date"],
-             "arrival_basis": t["arrival_basis"]} for o in t["options"][:3]]
+    t = rp.transfer_options(db, snap["ctx"], r, donors)
+    return [_option(o, t) for o in t["options"][:3]]
+
+
+def _option(o: dict, t: dict, admin: bool = False) -> dict:
+    """One transfer option as the assistant may show it. Managers see what the other store could transfer and the
+    assumed arrival, never its stock figures (decision A); administrators also get `details`."""
+    out = {"store": o["store_name"], "transferable_qty": s(o["transferable_qty"]),
+           "suggested_qty": s(o["suggested_qty"]), "purchase_remaining_qty": s(o["purchase_remaining_qty"]),
+           "arrival_date": s(o["arrival_date"]), "required_arrival": s(t["required_arrival"]),
+           "can_meet_date": o["can_meet_date"], "arrival_basis": t["arrival_basis"]}
+    if admin:
+        out["details"] = {k: s(v) if isinstance(v, Decimal) else v for k, v in o["details"].items()
+                          if k != "location_balances"}
+    return out
+
+
+# ---------------------------------------------------------------- transfer evaluation (one SKU, one receiving store)
+
+
+def transfer_evaluation(db: Session, a: TransferCheck) -> dict:
+    """Can another store cover a SKU's shortage at a receiving store (the selected store, or another store named
+    in the question)? Read-only and calculated by the replenishment engine: the receiving store's shortage from
+    `analyse_variant`, each donor's spare from `transfer_options` (approved incoming orders and approved transfers
+    already counted). Works whether or not a purchase line exists. Access to the receiving store is checked for
+    the signed-in user before anything is calculated."""
+    from app.ai.tools import ToolDenied, store_id
+    run = _run(db)
+    selected = db.get(Store, store_id(db))
+    target = selected if a.store is None else db.scalar(
+        select(Store).where(func.upper(Store.code) == a.store.strip().upper()))
+    if target is None:
+        raise ValueError(f"Store '{a.store}' was not found, so it was not evaluated")
+    uid = db.info.get("ai_user_id")
+    user = db.get(User, uid) if uid is not None else None
+    if target.id != selected.id and (user is None or not can_access(db, user, target.id)):
+        raise ToolDenied(f"You don't have access to {target.name}, so it was not evaluated")
+    if not target.is_active:
+        raise ValueError(f"{target.name} is not active, so it was not evaluated")
+    admin = user is not None and user.role == "admin"
+    if target.id == selected.id:
+        snap = snapshot(db)
+        ctx = snap["ctx"]
+    else:
+        snap = None
+        ctx = rp.build_context(db, run.as_of, persist=False, store=target)
+    out = {"as_of": run.as_of.isoformat(), "as_of_date": s(local_date(run.as_of)),
+           "data": ctx.hist.data_label(run.as_of), "source": "deterministic replenishment calculation (not saved)",
+           "receiving_store": _store_ref(target) | {"selected": target.id == selected.id},
+           "selected_store": _store_ref(selected), "sku": a.sku.strip().upper(), "transfer_days": ctx.cfg.transfer_days,
+           "arrival_basis": f"assumed transfer time of {ctx.cfg.transfer_days} day(s) (a configurable assumption)",
+           "options": [], "no_option_reason": None,
+           "_stores": sorted(db.scalars(select(Store.name)).all())}
+    if out["data"] != "actual":
+        out["data_note"] = rp.SIMULATED_LABEL
+    v = db.scalar(select(ProductVariant).where(func.upper(ProductVariant.sku) == out["sku"]))
+    if v is None or not v.is_active or v.id not in ctx.hist.variants:
+        return out | {"status": "unknown_sku", "no_option_reason": "unknown_sku"}
+    r = snap["results"][v.id] if snap and v.id in snap["results"] else rp.analyse_variant(ctx, v.id)
+    f = r["figures"]
+    out |= {"sku": r["sku"], "item": r["label"],
+            "receiving": {"on_hand": s(f["on_hand"]), "incoming": s(f["incoming"]),
+                          "stock_position": s(f["stock_position"]), "units_per_day": s(f["r"]),
+                          "recommended_qty": s(f["recommended_qty"]),
+                          "stock_out_date": s(r["stock_out"]["stock_out_date"]),
+                          "required_arrival": s(r["required_arrival"])}}
+    if not r["has_forecast"]:
+        return out | {"status": "no_forecast", "no_option_reason": "no_forecast"}
+    if f["recommended_qty"] <= 0:
+        return out | {"status": "no_shortage", "no_option_reason": "no_purchase_requirement"}
+    donors = _donors(db, snap) if snap else rp.donor_contexts(db, ctx)
+    if not donors:
+        return out | {"status": "shortage", "no_option_reason": "single_store"}
+    t = rp.transfer_options(db, ctx, r, donors)
+    opts = [_option(o, t, admin) for o in t["options"]]
+    item = {"sku": r["sku"], "transfer_options": opts}
+    return out | {"status": "shortage", "options": opts, "no_option_reason": None if opts else "no_eligible_donor",
+                  "_transfer_quantities_by_sku": _transfer_evidence([item]),
+                  "_transfer_donors_by_sku": sorted(f"{r['sku']}={o['store']}" for o in opts),
+                  "_order_quantities_by_sku": sorted({f"{r['sku']}={s(f['recommended_qty'])}"}
+                                                     | {f"{r['sku']}={o['purchase_remaining_qty']}" for o in opts
+                                                        if o["purchase_remaining_qty"] not in (None, "0")})}
 
 
 def _price_ref(entry: dict | None) -> dict | None:

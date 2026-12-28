@@ -375,7 +375,7 @@ def test_ai_tool_lists_transfer_options_without_the_other_stores_figures(client,
     assert (o["store"], o["transferable_qty"], o["suggested_qty"], o["purchase_remaining_qty"]) == (
         "Alpha Store", "166", "166", "84")
     assert set(o) == {"store", "transferable_qty", "suggested_qty", "purchase_remaining_qty", "arrival_date",
-                      "can_meet_date", "arrival_basis"}
+                      "required_arrival", "can_meet_date", "arrival_basis"}
     assert item["recommended_qty"] == "250"
     assert f"{item['sku']}=84" in out["_order_quantities_by_sku"]
     assert db.scalar(select(func.count()).select_from(StockTransfer)) == 0  # read-only
