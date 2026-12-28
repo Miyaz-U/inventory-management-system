@@ -36,7 +36,7 @@ from app.ai.evidence import (
 )
 from app.ai.llm import LLMError, structured
 from app.ai.schemas import AgentResult, AgentSummary, FinalAnswer, Route, ToolPlan
-from app.models import ProductVariant
+from app.models import ProductVariant, Store
 from app.services.queries import today_local
 
 NODE = {"inventory": "inventory_agent", "sales": "sales_agent", "replenishment": "replenishment_agent"}
@@ -78,7 +78,11 @@ AGENT_PROMPTS = {
     "sales": "You are the Sales Intelligence Agent. You analyse sales using read-only tools only.",
     "replenishment": "You are the Stock Replenishment Agent. You explain the deterministic replenishment calculation "
                      "(quantities, order-by dates, suppliers, festivals) using read-only tools only. You never "
-                     "calculate, change, approve or place orders yourself.",
+                     "calculate, change, approve or place orders yourself. Transfer options (transfer_options, "
+                     "transfer_evaluation) are calculated too: name a donor store, transferable, suggested and "
+                     "remaining quantities and arrival dates only exactly as given, say the transfer time is an "
+                     "assumption, and never suggest a transfer that is not listed. A transfer is a recommendation "
+                     "only; you never create one.",
 }
 
 
@@ -91,6 +95,7 @@ class State(TypedDict, total=False):
     limitations: Annotated[list[str], operator.add]
     fallbacks: Annotated[list[str], operator.add]
     answer: dict
+    scope: dict  # the selected store and any other store named in the question (see store_scope)
 
 
 def _ctx(config: RunnableConfig) -> dict:
@@ -121,7 +126,121 @@ GENERAL_WORDS = ("overview", "overall", "summary", "summarise", "summarize", "bu
 REPL_WORDS = ("replenish", "restock", "what to order", "what should i order", "what should we order",
               "how much to order", "how much should", "how many should", "how many to order", "order quantit",
               "purchase plan", "order plan", "forecast", "demand", "festival", "supplier", "lead time", "moq",
-              "safety stock", "order by", "stock-out", "stockout")
+              "safety stock", "order by", "stock-out", "stockout", "transfer", "donor", "spare", "another store",
+              "other store")
+TRANSFER_WORDS = ("transfer", "donor", "spare", "another store", "other store", "other branch", "another branch")
+
+
+def is_transfer_question(q: str) -> bool:
+    return _has(q.lower(), TRANSFER_WORDS)
+
+
+_BRACKETS = re.compile(r"\s*\([^)]*\)")
+
+
+def _phrase(text: str, phrase: str, flags=re.I):
+    return re.search(rf"(?<![\w-]){re.escape(phrase)}(?![\w-])", text, flags)
+
+
+# A store written in the question: capitalised words (or an upper-case code) next to Store/Branch/Shop/Outlet,
+# e.g. "Branch Three", "Alpha Store", "store BR9". Lower-case phrases ("another store", "our store") are not names.
+_STORE_WORD = r"(?:store|branch|shop|outlet|showroom)"
+_NAME_WORD = r"(?:[A-Z][\w&'-]*|\d+)"
+STORE_MENTION_RE = re.compile(rf"\b(?:{_NAME_WORD}\s+){{1,3}}(?i:{_STORE_WORD})\b(?:\s+{_NAME_WORD})?"
+                              rf"|\b(?i:{_STORE_WORD})\s+(?:code\s+)?(?:{_NAME_WORD}\s*){{1,3}}")
+_NOT_NAME = {"which", "what", "can", "could", "does", "do", "did", "is", "are", "the", "a", "an", "our", "my", "your",
+             "this", "that", "another", "other", "any", "each", "every", "use", "show", "should", "will", "would",
+             "evaluate", "identify", "please", "how", "much", "many", "from", "to", "for", "at", "in", "of", "and",
+             "or", "between", "whether", "if", "give", "tell", "list", "compare", "transfer", "move", "send", "stock",
+             "sku", "code"}
+# Who receives and who gives, from the words next to a store: "from X" / "X can transfer" = donor; "to X", "for X",
+# "X needs" = receiving. "to us", "for our store" = the selected store receives; "from us" = it gives.
+_DONOR_BEFORE = re.compile(r"\bfrom\s+(?:the\s+)?$", re.I)
+_RECV_BEFORE = re.compile(r"\b(?:to|for|into|at|in)\s+(?:the\s+)?$", re.I)
+_DONOR_AFTER = re.compile(r"^\s+(?:(?:can|could|will|should|to)\s+)?(?:transfer|send|spare|give|supply|ship)\b", re.I)
+_RECV_AFTER = re.compile(r"^\s+(?:needs?|requires?|is short|receives?|gets?)\b", re.I)
+_US = r"(?:us|our store|our shop|this store|my store|here)\b"
+_US_RECEIVES = re.compile(rf"\b(?:to|for|into)\s+{_US}", re.I)
+_US_GIVES = re.compile(rf"\bfrom\s+{_US}", re.I)
+
+
+def _role(q: str, start: int, end: int) -> str | None:
+    before, after = q[max(0, start - 30):start], q[end:end + 40]
+    donor = bool(_DONOR_BEFORE.search(before) or _DONOR_AFTER.search(after))
+    recv = bool(_RECV_BEFORE.search(before) or _RECV_AFTER.search(after))
+    return None if donor == recv else ("donor" if donor else "receiving")
+
+
+def _clean_mention(text: str) -> str:
+    words = [w for w in text.split() if not SKU_RE.fullmatch(w.strip(".,;:?!"))]  # a SKU is not a store name
+    while words and words[0].lower() in _NOT_NAME:
+        words.pop(0)
+    while words and words[-1].lower() in _NOT_NAME:
+        words.pop()
+    return " ".join(words)
+
+
+def store_scope(db, q: str, selected_id: int) -> dict:
+    """Which store receives and which gives, as the question states it. Stores are matched exactly by code (as
+    written, upper case) or name (bracketed text such as "(simulated)" ignored). A store name that matches no store
+    is reported, never replaced by the selected store. Read-only.
+
+    status: selected (the selected store receives: no store named, or "to us"/"for our store"), named (one other
+    store receives), no_destination (a donor is named but not the receiving store: ask, never assume the selected
+    store), ambiguous (the direction or the receiving store is unclear: ask), unknown (a store named in the question
+    does not exist), inactive (the named receiving store is not active)."""
+    sel = db.get(Store, selected_id)
+    hits = []  # (store, label, start, end): every place a store is named
+    for st in db.scalars(select(Store).order_by(Store.id)):
+        for n, flags in [(n, re.I) for n in {st.name, _BRACKETS.sub("", st.name).strip()} if n] + [(st.code, 0)]:
+            hits += [(st, n, m.start(), m.end())
+                     for m in re.finditer(rf"(?<![\w-]){re.escape(n)}(?![\w-])", q, flags)]
+    # a name inside a longer matched name is the longer one ("Branch Two" in "Branch Two Annex")
+    hits = [h for h in hits if not any(o is not h and o[2] <= h[2] and h[3] <= o[3] and (o[3] - o[2]) > (h[3] - h[2])
+                                       for o in hits)]
+    # Store-like names that are no store: "Branch Three" when there is none.
+    known = [(a, b) for _, _, a, b in hits]
+    unknown = []
+    for m in STORE_MENTION_RE.finditer(q):
+        if any(a < m.end() and m.start() < b for a, b in known):
+            continue
+        name = _clean_mention(m.group(0))
+        if name and name.lower().strip() not in {"store", "branch", "shop", "outlet", "showroom"} and \
+                any(w[0].isupper() or w[0].isdigit() for w in name.split()
+                    if w.lower() not in {"store", "branch", "shop", "outlet", "showroom"}):
+            unknown.append(name)
+    ref = lambda st: {"id": st.id, "code": st.code, "name": st.name, "is_active": st.is_active}  # noqa: E731
+    roles = [(st, _role(q, a, b)) for st, _, a, b in hits]
+    distinct = lambda xs: list({st.id: st for st in xs}.values())  # noqa: E731
+    receivers = distinct(st for st, r in roles if r == "receiving")
+    donors = distinct(st for st, r in roles if r == "donor")
+    unclear = distinct(st for st, r in roles if r is None)
+    if _US_RECEIVES.search(q) and all(st.id != sel.id for st in receivers):
+        receivers.append(sel)
+    if _US_GIVES.search(q) and all(st.id != sel.id for st in donors):
+        donors.append(sel)
+    if donors and not receivers and len(unclear) == 1:  # "from X" and one other store: that one receives
+        receivers, unclear = unclear, []
+    out = {"selected": ref(sel), "named": None, "donor": None, "status": "selected",
+           "matches": [st.name for st in distinct(st for st, *_ in hits)], "unknown": unknown, "transfer": is_transfer_question(q),
+           "receiving_basis": "selected"}
+    if unknown:
+        return out | {"status": "unknown"}
+    if len(receivers) > 1 or (unclear and (receivers or len(unclear) > 1)) or \
+            ({st.id for st in receivers} & {st.id for st in donors}) or len(donors) > 1:
+        return out | {"status": "ambiguous"}
+    receiving = receivers[0] if receivers else (unclear[0] if unclear else None)
+    if donors:
+        out["donor"] = ref(donors[0])
+        if receiving is None:  # only the source is named: the receiving store must be stated, not assumed
+            return out | {"status": "no_destination"}
+    if receiving is None or receiving.id == sel.id:
+        if receiving is not None:
+            out["receiving_basis"] = "named"
+        return out
+    if not receiving.is_active:
+        return out | {"status": "inactive", "named": ref(receiving)}
+    return out | {"status": "named", "named": ref(receiving), "receiving_basis": "named"}
 
 
 def normalise_route(agents: list[str]) -> list[str]:
@@ -192,13 +311,23 @@ def resolve_sku(db, q: str) -> str | None:
     return next((found[c] for c in cands if c in found), None)
 
 
-def deterministic_plan(agent: str, q: str, route: list[str] | None = None, sku: Any = _UNSET) -> list[dict]:
+def deterministic_plan(agent: str, q: str, route: list[str] | None = None, sku: Any = _UNSET,
+                       scope: dict | None = None) -> list[dict]:
     """Fixed tool plan. `sku` is the SKU confirmed in the database (None = none); when not given, the first
-    SKU-shaped word (durations excluded) is used."""
+    SKU-shaped word (durations excluded) is used. `scope` (store_scope) makes a transfer or named-store question
+    evaluate the receiving store (within the tool-call limit: no festival outlook or saved plan)."""
     text, days = q.lower(), period_days(q)
     if sku is _UNSET:
         sku = (sku_candidates(q) or [None])[0]
     pick = {"limit": 8} | ({"query": sku} if sku else {})
+    if agent == "replenishment" and scope and (scope["transfer"] or scope["status"] != "selected"):
+        plan = [{"name": "replenishment_recommendations", "args": pick}]
+        if sku and scope["status"] in ("selected", "named"):  # a SKU is required to evaluate a store (D2)
+            plan.append({"name": "transfer_evaluation", "args": {"sku": sku} | (
+                {"store": scope["named"]["code"]} if scope["status"] == "named" else {})})
+        if sku and scope["status"] == "selected":  # supplier dates are the selected store's
+            plan.append({"name": "supplier_options", "args": {"sku": sku}})
+        return plan
     if agent == "replenishment":
         plan = [{"name": "replenishment_recommendations", "args": pick}]
         if sku:
@@ -616,6 +745,123 @@ def uncertainty_notes(data: dict) -> list[str]:
     return notes
 
 
+def _timing(o: dict) -> str:
+    if not o["can_meet_date"]:
+        return f"after the required date {o['required_arrival']} (late)"
+    return (f"on time for the required date {o['required_arrival']}" if o.get("required_arrival")
+            else "no required date in the look-ahead period")
+
+
+def _option_text(o: dict) -> str:
+    rest = o["purchase_remaining_qty"]
+    return (f"{o['store']} can transfer {o['transferable_qty']} (suggested {o['suggested_qty']}; "
+            + (f"buy the remaining {rest}" if rest not in (None, "0") else "covers the full quantity")
+            + f"), arriving {o['arrival_date']}, {_timing(o)}")
+
+
+def transfer_option_lines(data: dict, transfer_question: bool = False) -> list[str]:
+    """Stage 1: the transfer options already calculated for each purchase line, or why there are none (and, for a
+    transfer question about a SKU without a purchase line, that no transfer is suggested)."""
+    rr, te = data.get("replenishment_recommendations") or {}, data.get("transfer_evaluation")
+    out = []
+    for r in rr.get("recommendations", [])[:5]:
+        if te and r["sku"] == te.get("sku"):
+            continue  # stated by the transfer evaluation
+        if opts := r.get("transfer_options"):
+            out.append(f"{r['sku']} transfer option (recommendation only): "
+                       + "; ".join(_option_text(o) for o in opts) + f" ({opts[0]['arrival_basis']}).")
+        elif r.get("transfer_status") == "no_eligible_donor":
+            out.append(f"{r['sku']}: no other store can spare stock (too little history for a forecast, or nothing "
+                       f"spare), so no transfer is suggested; the calculated {r['recommended_qty']} is to be bought.")
+    if transfer_question and rr.get("query") and not rr.get("recommendations") and rr.get("store") and not te:
+        out.append(f"No transfer is suggested for {rr['query']} at {rr['store']['name']}: the calculation gives no "
+                   "purchase quantity for it there.")
+    return out
+
+
+def transfer_admin_details(data: dict) -> list[str]:
+    """Administrators only (the tool returns `details` to them alone): how each donor's spare was calculated."""
+    out = []
+    for o in (data.get("transfer_evaluation") or {}).get("options", []):
+        if d := o.get("details"):
+            out.append(f"Admin detail, {o['store']}: on hand {d['on_hand']}, reserved for approved transfers "
+                       f"{d['reserved_out']}, available {d['available']}, incoming {d['incoming']}, look-ahead demand "
+                       f"{d['lookahead_demand']} over {d['lookahead_days']} days, safety stock {d['safety_stock']}: "
+                       f"spare {o['transferable_qty']}.")
+    return out
+
+
+def transfer_request_statement(scope: dict | None, data: dict, trace: list, evaluated: bool = True) -> str | None:
+    """What was evaluated for a transfer or named-store question, from the tool result only; never the selected
+    store in place of a store the question names. `evaluated`: the Stock Replenishment Agent ran."""
+    if not scope or not (scope["transfer"] or scope["status"] != "selected"):
+        return None
+    sel, named = scope["selected"]["name"], (scope.get("named") or {}).get("name")
+    status = scope["status"]
+    others = f" The other figures in this answer are for the selected store, {sel}." if status != "selected" else ""
+    unknown = ", ".join(f'"{n}"' for n in scope.get("unknown", []))
+    if status == "unknown":
+        return (f"The question names a store that could not be identified ({unknown}: no store has that exact code or "
+                "name), so no store was evaluated in its place and no transfer is suggested." + others)
+    if status == "inactive":
+        return f"{named} is not active, so it was not evaluated and no transfer is suggested." + others
+    if status == "no_destination":
+        donor = scope["donor"]["name"]
+        return (f"The question names {donor} as the source but not the store that should receive the stock: say which "
+                f"store receives it (for example \"from {donor} to us\" or \"to <store>\"). No store was evaluated and "
+                "no transfer is suggested." + others)
+    if not evaluated:
+        if status == "selected":
+            return None
+        return (f"This answer covers the selected store, {sel}, only: "
+                + (f"{named} is named in the question but was not analysed; switch to {named} to see its figures."
+                   if named else f"the question names more than one store ({', '.join(scope['matches'])})."))
+    if status == "ambiguous":
+        return (f"The question names {', '.join(scope['matches'])}, but which store gives and which receives is not "
+                "clear: say which store should receive the stock (for example \"from <store> to us\"). No store "
+                "was evaluated." + others)
+    call = next((t for t in reversed(trace) if t.get("tool") == "transfer_evaluation"), None)
+    te = data.get("transfer_evaluation")
+    if call is None:
+        return (f"Name the SKU to evaluate for {named}: a SKU is required, so {named} was not evaluated." + others
+                if named else None)
+    if call.get("status") == "denied":
+        return f"You don't have access to {named}, so it was not evaluated and no transfer is suggested." + others
+    if call.get("status") != "ok" or te is None:
+        return f"{named or sel} could not be evaluated (not found, not active or the calculation failed), so no " \
+               "transfer is suggested." + others
+    rs, sku = te["receiving_store"]["name"], te["sku"]
+    donor = (scope.get("donor") or {}).get("name")
+    if te["status"] == "unknown_sku":
+        return f"{sku} is not an active variant at {rs}, so nothing was evaluated." + others
+    head = f"Transfer evaluation for {sku} at {rs} (receiving store, {te['data']} data):"
+    rc = te["receiving"]
+    if te["status"] == "no_forecast":
+        text = f"{head} too little sales history for a forecast, so a shortage cannot be calculated and no transfer " \
+               "is suggested."
+    elif te["status"] == "no_shortage":
+        text = (f"{head} no transfer is suggested: the calculation shows no purchase requirement (stock position "
+                f"{rc['stock_position']}, forecast {rc['units_per_day']} a day).")
+    else:
+        text = (f"{head} calculated shortage {rc['recommended_qty']} (on hand {rc['on_hand']}, incoming "
+                f"{rc['incoming']}" + (f", stock-out {rc['stock_out_date']}" if rc.get("stock_out_date") else "")
+                + ").")
+        if te["options"]:
+            text += (" " + "; ".join(_option_text(o) for o in te["options"]) + f" ({te['arrival_basis']}). "
+                     "Recommendation only: no transfer was created.")
+        if donor and te["no_option_reason"] != "single_store":
+            asked = next((o for o in te["options"] if o["store"] == donor), None)
+            text += (f" The source named in the question, {donor}, is one of these options." if asked else
+                     f" The source named in the question, {donor}, is not a calculated donor for {sku}: it cannot "
+                     "spare stock (too little history for a forecast, nothing spare, or not active).")
+        elif te["no_option_reason"] == "single_store":
+            text += " There is no other active store to transfer from, so no transfer is suggested."
+        else:
+            text += (" No other store can spare it (too little history for a forecast, or nothing spare), so no "
+                     "transfer is suggested.")
+    return text + others
+
+
 TEMPLATES = {"inventory": inventory_summary, "sales": sales_summary_text, "replenishment": replenishment_summary}
 
 
@@ -646,22 +892,38 @@ def unsupported_figures(summary: AgentSummary, *sources: Any) -> list[str]:
 # ---------------------------------------------------------------- nodes
 
 
+def _scope(ctx: dict, q: str) -> dict | None:
+    lookup = ctx["make_db"]()
+    try:
+        return store_scope(lookup, q, T.store_id(lookup))
+    except Exception:  # noqa: BLE001 - no scope means the selected store, as before
+        return None
+    finally:
+        lookup.rollback()
+        lookup.close()
+
+
 def supervisor(state: State, config: RunnableConfig) -> dict:
     ctx, q = _ctx(config), state["question"]
     t0 = time.monotonic()
+    scope = _scope(ctx, q) if "make_db" in ctx else None
+    store_q = bool(scope and scope["transfer"])
     if ctx["llm"] is not None:
         try:
             r = structured(ctx["llm"], ctx["budget"], SUPERVISOR_PROMPT, q, Route)
             agents = normalise_route(r.agents + (["sales"] if ranking_basis(q) else [])
-                                     + (["replenishment"] if is_supplier_question(q) else []))
-            return {"route": agents, "route_reason": r.reason,
+                                     + (["replenishment"] if is_supplier_question(q) or store_q else []))
+            return {"route": agents, "route_reason": r.reason, "scope": scope,
                     "trace": [{"step": "supervisor", "mode": "llm", "agents": agents, "ms": _ms(t0)}]}
         except LLMError as e:
             fb = {"fallbacks": [f"supervisor: {e}"]}
     else:
         fb = {}
     r = keyword_route(q)
-    return {"route": normalise_route(r.agents), "route_reason": r.reason, **fb,
+    if store_q and "replenishment" not in r.agents:
+        r = Route(agents=["inventory", "sales", "replenishment"],
+                  reason="Store transfer question: the Stock Replenishment Agent evaluates the receiving store")
+    return {"route": normalise_route(r.agents), "route_reason": r.reason, "scope": scope, **fb,
             "trace": [{"step": "supervisor", "mode": "deterministic", "agents": r.agents, "ms": _ms(t0)}]}
 
 
@@ -723,7 +985,7 @@ def make_agent(agent: str):
                 finally:
                     lookup.rollback()
                     lookup.close()
-            plan = deterministic_plan(agent, q, state.get("route"), sku=sku)
+            plan = deterministic_plan(agent, q, state.get("route"), sku=sku, scope=state.get("scope"))
         basis = ranking_basis(q) if agent == "sales" else None
         if basis:  # product rankings come from the product records, whatever the model planned
             plan = ensure_ranking_call(plan, basis, period_days(q))
@@ -787,10 +1049,16 @@ def make_agent(agent: str):
         if agent == "replenishment":
             # Calculated facts are added whether the explanation came from the model or the built-in text.
             request = supplier_request_statement(q, data.get("supplier_options"), trace)
-            summary.findings = ([request] if request else []) + (supplier_comparison_statement(data.get("supplier_options"))
-                                + _cross_check(data, state.get("results", [])) + low_stock_without_order(data)
+            lead = transfer_request_statement(state.get("scope"), data, trace)
+            transfer_q = bool((state.get("scope") or {}).get("transfer"))
+            summary.findings = ([lead] if lead else []) + ([request] if request else []) + (
+                supplier_comparison_statement(data.get("supplier_options")) + transfer_admin_details(data)
+                + transfer_option_lines(data, transfer_q) + _cross_check(data, state.get("results", [])) + low_stock_without_order(data)
                                 + summary.findings)
             limitations += uncertainty_notes(data)
+        if (scope := state.get("scope")) and scope["status"] != "selected":
+            # Another store is named: these figures are the selected store's, and are labelled so (D5).
+            summary.summary = f"Selected store ({scope['selected']['name']}): {summary.summary}"
         result = AgentResult(agent=agent, key_figures=key_figures(agent, data), data=data,
                              summary=summary.summary, findings=dedupe(summary.findings)[:10],
                              recommendations=dedupe(summary.recommendations)[:6])
@@ -880,6 +1148,12 @@ def finalize(state: State, config: RunnableConfig) -> dict:
     else:
         dropped_notes = []
     statement = calculation_statement(rr)
+    scope = state.get("scope")
+    if statement and scope and scope["status"] != "selected":
+        statement = f"Selected store ({scope['selected']['name']}): {statement}"
+    if lead := transfer_request_statement(scope, by_agent.get("replenishment", {}), state.get("trace", []),
+                                          "replenishment" in state["route"]):
+        statement = f"{lead} {statement}" if statement else lead
     so_data = by_agent.get("replenishment", {}).get("supplier_options")
     if so_lines := supplier_comparison_statement(so_data):
         statement = " ".join(([statement] if statement else []) + so_lines)
@@ -902,7 +1176,8 @@ def finalize(state: State, config: RunnableConfig) -> dict:
                             "You are the Retail Supervisor. Combine the specialists' results into one clear answer for "
                             "the store manager. Recommendations are advice only; you cannot change any data. Use only "
                             "figures shown in the Results or the replenishment calculation; do not count items "
-                            "yourself." + EVIDENCE_RULES,
+                            "yourself. State transfer options only as calculated; a transfer is a recommendation "
+                            "only." + EVIDENCE_RULES,
                             f"Question: {state['question']}\n"
                             + (f"Calculated results (authoritative): {statement}\n" if statement else "")
                             + "Results: " + _compact([{k: r[k] for k in ('agent', 'summary', 'key_figures', 'findings')}

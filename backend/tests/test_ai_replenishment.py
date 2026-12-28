@@ -235,7 +235,7 @@ def test_every_replenishment_tool_is_read_only(demo):
     session = T.read_only_session(demo)
     try:
         sku = demo.scalars(select(ProductVariant.sku).order_by(ProductVariant.id)).first()
-        args = {"supplier_options": {"sku": sku}}
+        args = {"supplier_options": {"sku": sku}, "transfer_evaluation": {"sku": sku}}
         for agent in ("inventory", "sales", "replenishment"):
             for name in T.agent_tools(agent):
                 if name in R.__dict__ or name in ("inventory_position", "demand_signals"):
@@ -249,7 +249,7 @@ def test_every_replenishment_tool_is_read_only(demo):
 def test_tool_permissions_and_no_mutating_tools(db):
     rep = set(T.REPLENISHMENT_TOOLS)
     assert rep == {"replenishment_recommendations", "supplier_options", "festival_outlook", "latest_saved_plan",
-                   "forecast_accuracy"}
+                   "forecast_accuracy", "transfer_evaluation"}
     assert rep.isdisjoint(T.agent_tools("inventory")) and rep.isdisjoint(T.agent_tools("sales"))
     for bad in ("approve", "create", "receive", "generate", "dismiss", "order_", "update", "delete"):
         assert not any(bad in n for a in ("inventory", "sales", "replenishment") for n in T.agent_tools(a)), bad
