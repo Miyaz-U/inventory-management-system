@@ -9,7 +9,7 @@ a variant list...). When the intent is clear, no model call is spent on planning
 import re
 from dataclasses import dataclass, field
 
-from app.ai.evidence import is_supplier_question, ranking_basis
+from app.ai.evidence import RANK_SIZE_RE, is_supplier_question, ranking_basis
 from app.ai.graph import GENERAL_WORDS, INV_WORDS, REPL_WORDS, SALES_WORDS, _has
 
 # "do not include sales analysis", "without recommendations", "no advice", "exclude sales figures"...
@@ -18,14 +18,29 @@ _VERB = r"(?:\s+(?:include|show|give|add|provide|list|mention|need|want))?"
 _FILL = r"(?:\s+(?:any|the|me|us|a))*"
 SALES_TOPIC = r"sales?(?:\s+(?:analysis|figures?|data|information|details|numbers|trends?|overview|summary))?"
 RECS_TOPIC = r"(?:recommendations?|advice|suggestions?|next\s+steps)"
+# What kind of recommendation: "stock recommendations", "restock or reorder advice", "purchase suggestions".
+RECS_KIND = (r"(?:(?:stock(?:ing)?|restock(?:ing)?|re-?order(?:ing)?|inventory|purchas(?:e|ing)|buying|ordering|"
+             r"replenishment|sales|business)\s+(?:(?:or|and|/)\s+)?){0,3}")
 EXCLUDE_SALES_RE = re.compile(rf"\b{_NEG}{_VERB}{_FILL}\s+{SALES_TOPIC}\b", re.I)
-EXCLUDE_RECS_RE = re.compile(rf"\b{_NEG}{_VERB}{_FILL}\s+(?:{SALES_TOPIC}\s+(?:or|and|nor)\s+)?{RECS_TOPIC}\b", re.I)
+EXCLUDE_SALES_ONLY_RE = re.compile(rf"\b{_NEG}{_VERB}{_FILL}\s+{SALES_TOPIC}\b(?!\s+{RECS_TOPIC})", re.I)
+EXCLUDE_RECS_RE = re.compile(
+    rf"\b{_NEG}{_VERB}{_FILL}\s+(?:{SALES_TOPIC}\s+(?:or|and|nor)\s+)?{RECS_KIND}{RECS_TOPIC}\b", re.I)
 ONLY_RE = re.compile(r"\b(?:only|just|nothing\s+else|solely)\b|^\s*list\b", re.I)
 LIST_RE = re.compile(r"\b(?:list|which|show|display|name|for\s+each|each\s+(?:product|item|variant|sku))\b", re.I)
 ALL_RE = re.compile(r"\b(?:all|every|each|complete|full)\b", re.I)
-VARIANT_LIST_RE = re.compile(r"\b(?:list|show|display)\b.*\b(?:all|every|each)\b.*"
-                             r"\b(?:variants?|skus?|items?|products?)\b"
+# A variant (SKU-level) list needs variant or SKU wording: "show each product's name" asks for product names, not
+# the stock of every variant.
+VARIANT_LIST_RE = re.compile(r"\b(?:list|show|display)\b.*\b(?:all|every|each)\b.*\b(?:variants?|skus?)\b"
                              r"|\b(?:all|every|each)\s+(?:active\s+)?(?:variants?|skus?)\b", re.I)
+VARIANT_WORDS_RE = re.compile(r"\b(?:variants?|skus?)\b", re.I)
+
+
+def requested_count(q: str) -> int | None:
+    """The ranking size a question asks for ("top 5", "5 best-selling"), if any."""
+    m = RANK_SIZE_RE.search(q)
+    return int(m[1] or m[2]) if m else None
+
+
 SUMMARY_WORDS = ("summary", "overview", "overall", "total", "value", "units", "how much stock", "how many")
 LOW_WORDS = ("low", "reorder", "below", "out of", "shortage", "running out")
 DEAD_WORDS = ("dead", "slow", "ageing", "aging", "not sell", "unsold")
@@ -51,8 +66,9 @@ class Intent:
 
 
 def read(q: str, scope: dict | None = None) -> Intent:
-    exclude_sales, exclude_recs = bool(EXCLUDE_SALES_RE.search(q)), bool(EXCLUDE_RECS_RE.search(q))
-    text = EXCLUDE_SALES_RE.sub(" ", EXCLUDE_RECS_RE.sub(" ", q)).lower()  # "sales … or recommendations" first
+    # "do not include sales recommendations" leaves out advice, not sales; "sales analysis or recommendations" both.
+    exclude_recs, exclude_sales = bool(EXCLUDE_RECS_RE.search(q)), bool(EXCLUDE_SALES_ONLY_RE.search(q))
+    text = EXCLUDE_SALES_RE.sub(" ", EXCLUDE_RECS_RE.sub(" ", q)).lower()  # the topics asked about, without exclusions
     it = Intent(None, "", exclude_sales, exclude_recs, bool(ONLY_RE.search(text)), bool(ALL_STORES_RE.search(q)),
                 text)
     transfer = bool(scope and scope.get("transfer"))

@@ -418,6 +418,34 @@ class Evidence:
                     allowed |= {v, format(Decimal(v).quantize(Decimal("1")).normalize(), "f")}  # ₹ shown rounded
         return allowed
 
+    def _ranking_sizes(self, text: str) -> set[str]:
+        """The ranking size stated in a text ("top 5", "5 best-selling"): a count of ranked products, not a sales
+        figure of the product next to it. Only sizes up to the number of ranked products count."""
+        return {str(n) for m in RANK_SIZE_RE.finditer(text)
+                if 1 <= (n := int(m[1] or m[2])) <= len(self.products or {})}
+
+    def check_ranking_list(self, text: str, requested: int | None) -> list[str]:
+        """An answer naming several ranked products must keep the calculated order (equal figures in either
+        order) and, once it lists more than one, include every product asked for (`requested`, at most the number
+        ranked), as must any answer to a question asking for several ("top 5"). Used by the unified assistant."""
+        if not self.products:
+            return []
+        low = text.lower()
+        named = [n for _, n in sorted((low.find(n), n) for n in self.products if n in low)]
+        if not named or (len(named) < 2 and not (requested and requested > 1)):
+            return []  # one product answers "which product…?"; "top 5" needs all five
+        key = "revenue" if self.ranked_by == "revenue" else "quantity"
+        values = [Decimal(str(self.products[n][key])) for n in named]
+        problems = []
+        if any(b > a for a, b in zip(values, values[1:], strict=False)):
+            problems.append("the products are not in the calculated ranking order ("
+                            + ", ".join(r["name"] for r in self.products.values()) + ")")
+        expected = min(requested or len(self.products), len(self.products))
+        if missing := [r["name"] for n, r in list(self.products.items())[:expected] if n not in named]:
+            problems.append(f"the answer lists {len(named)} of the {expected} ranked products (missing: "
+                            + ", ".join(missing) + ")")
+        return problems
+
     def _check_products(self, sent: str, negated: bool) -> list[str]:
         problems = []
         named = self._named_products(sent)
@@ -443,7 +471,7 @@ class Evidence:
             here = self._named_products(part) if len(named) > 1 else named
             if not here or not SALES_CTX_RE.search(part):
                 continue
-            bad = sorted(figures(part)[0] - self._product_figures(here))
+            bad = sorted(figures(part)[0] - self._product_figures(here) - self._ranking_sizes(part))
             if bad:
                 label = " and ".join(self.products[n]["name"] for n in here)
                 problems.append(f"figures {', '.join(bad)} are stated for '{label}', but they are not that product's "
@@ -549,6 +577,8 @@ RANK_CLAIM_RE = re.compile(
     rf"\b(?:best|top)[- ]sell(?:er|ers|ing)\b|\b{_TOP}[- ](?:[\w-]+\s+){{0,2}}?(?:products?|items?|styles?|sellers?)\b|"
     r"\b(?:most|least)[- ](?:sold|popular)\b", re.I)
 TOP_SALES_RE = re.compile(r"\b(?:highest|most|largest|biggest|top)\s+(?:net\s+|gross\s+)?(?:sales|revenue)\b", re.I)
+# "top 5", "first 3", "5 best-selling": the size of a ranking.
+RANK_SIZE_RE = re.compile(r"\b(?:top|first|best)\s+(\d{1,2})\b|\b(\d{1,2})\s+(?:best|top|most)\b", re.I)
 SINGLE_TOP_RE = re.compile(r"\b(?:highest|most|largest|biggest|number one|#1)\b|"
                            r"\b(?:top|best|leading)[- ](?:[\w-]+\s+){0,2}?(?:product|item|style|seller)\b(?!s)|"
                            r"\bbest[- ]selling\b", re.I)

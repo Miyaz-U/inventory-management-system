@@ -40,3 +40,9 @@ COMPLETE_RULES = (
     "repeat, rewrite or extend them: write one short sentence in words, with no numbers, no SKUs and no example "
     "rows."
 )
+# A product ranking: every product, in order, with its own figure.
+RANKING_RULES = (
+    " For a product ranking, list every product of the Product ranking in the same order, each with its own units "
+    "sold (and net revenue if asked). Never skip, add or reorder products. The number in 'top N' is the size of the "
+    "list, not a product's figure."
+)
