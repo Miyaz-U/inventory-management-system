@@ -13,7 +13,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 
 from app.ai import tools as T
-from app.ai.evidence import ranking_basis
+from app.ai.evidence import Evidence, ranking_basis
 from app.ai.graph import (
     NO_LOW_STOCK,
     _compact,
@@ -21,12 +21,14 @@ from app.ai.graph import (
     compose,
     finish_result,
     model_answer,
+    product_ranking_statement,
     store_scope,
     variant_stock_statement,
 )
 from app.ai.llm import LLMError
 from app.ai.unified import planner, registry
-from app.ai.unified.prompts import COMPLETE_RULES, FINAL_PROMPT, NUMBER_RULES, SALES_RULES
+from app.ai.unified.intent import requested_count
+from app.ai.unified.prompts import COMPLETE_RULES, FINAL_PROMPT, NUMBER_RULES, RANKING_RULES, SALES_RULES
 from app.ai.unified.state import ASSISTANT, UnifiedState
 from app.models import Store, User
 from app.services.stores import store_ids_for
@@ -109,7 +111,11 @@ def low_stock_list(ls: dict) -> str:
             f"level; equal is not low):\n{rows}{more}")
 
 
-ADVICE_RE = re.compile(r"\b(?:recommend\w*|advi[cs]e\w*|suggest\w*|should|consider\w*|we urge)\b", re.I)
+# Advice, including stock advice ("keep X well stocked", "restock", "reorder", "stock up"); "reorder level" is a
+# figure's name, not advice.
+ADVICE_RE = re.compile(r"\b(?:recommend\w*|advi[cs]e\w*|suggest\w*|should|consider\w*|we urge)\b"
+                       r"|\bkeep\b[^.]{0,60}?\b(?:well[- ])?stocked\b|\brestock\w*|\bre-?order(?!\s+levels?\b)\w*"
+                       r"|\bstock\s+up\b|\breplenish\w*|\btop\s+up\b", re.I)
 # "All 57 variants are listed", "the complete list": a complete-list claim (checked when a list is partial)
 COMPLETE_RE = re.compile(r"\b(?:all|every)\s+(?:the\s+)?(?:\d+\s+)?(?:active\s+)?(?:variants?|products?|items?|skus?)"
                          r"\s+(?:are|were|is|have\s+been)\s+(?:listed|shown|included)\b"
@@ -117,11 +123,55 @@ COMPLETE_RE = re.compile(r"\b(?:all|every)\s+(?:the\s+)?(?:\d+\s+)?(?:active\s+)
 SALES_RE = re.compile(r"\b(?:sales?|sold|revenue|best[- ]sell\w*|top[- ]sell\w*|bills?|payments?)\b", re.I)
 
 
+SENTENCE_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9₹])")
+
+
+def _sentences(*texts: str) -> list[str]:
+    """Sentences of the texts in order, each once."""
+    seen, out = set(), []
+    for t in texts:
+        for x in SENTENCE_RE.split(t or ""):
+            if (x := x.strip()) and x not in seen:
+                seen.add(x)
+                out.append(x)
+    return out
+
+
+def _lead(c: dict, parts: list[str]) -> None:
+    """Put calculated sentences first in the statement (what a model answer follows) and in the built-in answer,
+    without repeating a sentence either already has."""
+    c["statement"] = " ".join(_sentences(*parts, c["statement"]))
+    c["answer"] = " ".join(_sentences(c["statement"], c["answer"]))
+
+
+def ranking_list(tp: dict, requested: int | None) -> str:
+    """Every ranked product with its own figure, in the calculated order (the answer to "top N" questions)."""
+    rows, days = tp.get("products", []), tp.get("days")
+    if tp.get("ranked_by") == "revenue":
+        items = "; ".join(f"{r['name']} ({_inr(r['revenue'])} net revenue from {r['quantity']} unit(s) sold)"
+                          for r in rows)
+        text = f"Top {len(rows)} products by net revenue in the last {days} day(s), highest first: {items}."
+    else:
+        items = "; ".join(f"{r['name']} ({r['quantity']} unit(s) sold)" for r in rows)
+        text = f"Top {len(rows)} products by units sold in the last {days} day(s), highest first: {items}."
+    if requested and requested > len(rows):
+        text += f" Only {len(rows)} products are in the ranking, not {requested}."
+    return text
+
+
 def focus(c: dict, state: UnifiedState) -> list[str]:
     """Shape the answer to the question (unified only): a list asked for "only" is the answer, recommendations and
     sales left out when asked, truncated lists said to be partial. Returns notes to disclose."""
     it, by_cap = state.get("intent") or {}, {r["agent"]: r["data"] for r in c["results"]}
     inv, lead, notes = by_cap.get("inventory", {}), [], []
+    q = state["question"]
+    if (basis := ranking_basis(q)) and (tp := by_cap.get("sales", {}).get("top_products")) and tp.get("products"):
+        # every requested product, not only the top one: replaces the one-product ranking statement
+        top_only = product_ranking_statement(by_cap["sales"], basis)
+        c["statement"] = " ".join(x for x in _sentences(c["statement"]) if x not in _sentences(top_only))
+        c["answer"] = " ".join(x for x in _sentences(c["answer"]) if x not in _sentences(top_only))
+        c["findings"] = [f for f in c["findings"] if f != top_only and not f.startswith("Best sellers: ")]
+        lead.append(ranking_list(tp, requested_count(q)))
     if (ls := inv.get("low_stock_items")) is not None and (it.get("focused") or "stock_summary" not in inv):
         lead.append(low_stock_list(ls))
         c["figures"] = {"Below reorder level": str(ls["total_low"])} | c["figures"]
@@ -132,8 +182,7 @@ def focus(c: dict, state: UnifiedState) -> list[str]:
         lead.append(variant_stock_statement(vs))  # a partial list is never presented as complete
     c["complete"] = bool(lead) and bool(it.get("focused"))  # the calculated list is the whole answer
     if lead:
-        c["statement"] = " ".join(lead + ([c["statement"]] if c["statement"] else []))
-        c["answer"] = " ".join(x for x in (c["statement"], c["answer"]) if x)
+        _lead(c, lead)
     if it.get("exclude_recommendations"):
         c["recs"] = []
     if it.get("all_stores"):  # cross-store aggregation is not supported: said first, figures labelled
@@ -141,8 +190,7 @@ def focus(c: dict, state: UnifiedState) -> list[str]:
         notice = (f"The AI Assistant cannot combine figures across stores (cross-store totals are not supported). "
                   f"The figures below are for the selected store, {name}, only; they are not all-store totals.")
         # first in both the built-in answer and the calculated statement a model answer follows
-        c["statement"] = " ".join(x for x in (notice, c["statement"]) if x)
-        c["answer"] = " ".join(x for x in (notice, c["answer"]) if x)
+        _lead(c, [notice])
         c["figures"] = {"Figures for": f"{name} (selected store only)"} | c["figures"]
         notes.append(f"Figures are for the selected store ({name}) only; the AI Assistant does not combine stores."
                      + (" To see another store you can access, select it at the top of the page."
@@ -196,14 +244,31 @@ def inventory_facts(data: dict) -> list[str]:
     return lines
 
 
+RANKING_LINES = ("Best sellers: ", "Best-selling product", "Tied best-selling", "Highest revenue from a single",
+                 "Tied for highest revenue")
+
+
+def ranking_facts(tp: dict) -> list[str]:
+    """The product ranking, in order, each product with its own figures."""
+    by = "net revenue" if tp.get("ranked_by") == "revenue" else "units sold"
+    return [f"Product ranking by {by}, last {tp.get('days')} days, highest first ({len(tp['products'])} products):"
+            ] + [f"- {r['name']}: {r['quantity']} units sold, {_inr(r['revenue'])} net revenue"
+                 for r in tp["products"]]
+
+
 def results_for_model(c: dict) -> str:
-    """Inventory results as labelled facts when every inventory tool used has them; other results as before."""
+    """Inventory results as labelled facts when every inventory tool used has them; the product ranking as
+    labelled facts; other results as before."""
     facts, rest = [], []
     for r in c["results"]:
         if r["agent"] == "inventory" and r["data"] and set(r["data"]) <= FACT_TOOLS:
             facts += inventory_facts(r["data"])
         else:
-            rest.append({k: r[k] for k in ("agent", "summary", "key_figures", "findings")})
+            shown = {k: r[k] for k in ("agent", "summary", "key_figures", "findings")}
+            if r["agent"] == "sales" and (tp := r["data"].get("top_products")) and tp.get("products"):
+                facts += ranking_facts(tp)  # the whole ranking replaces the one-product and summary lines
+                shown["findings"] = [f for f in r["findings"] if not f.startswith(RANKING_LINES)]
+            rest.append(shown)
     return ("Facts:\n" + "\n".join(facts) + "\n" if facts else "") + (
         "Results: " + _compact(rest) if rest else "")
 
@@ -229,11 +294,14 @@ def answer(state: UnifiedState, config: RunnableConfig) -> dict:
                 fa, model_text = model_answer(ctx, FINAL_PROMPT, q, c, len(caps), trace)
             else:
                 rules = NUMBER_RULES + (SALES_RULES if "sales" in caps else "") + (
-                    COMPLETE_RULES if c.get("complete") else "")
+                    RANKING_RULES if c["basis"] else "") + (COMPLETE_RULES if c.get("complete") else "")
                 fa, model_text = model_answer(ctx, FINAL_PROMPT, q, c, len(caps), trace, rules=rules,
                                               results_text=results_for_model(c))
             if it.get("exclude_recommendations") and ADVICE_RE.search(fa.answer):
                 raise LLMError("the answer gave recommendations the question asked to leave out")
+            if c["basis"] and (wrong := Evidence.from_data(*c["by_agent"].values()).check_ranking_list(
+                    fa.answer, requested_count(q))):
+                raise LLMError(f"the product ranking in the answer does not match the calculation ({wrong[0]})")
             if (it.get("all_stores") or "replenishment" not in caps) and claims_combined(fa.answer):
                 raise LLMError("the answer presented the selected store's figures as combined across stores")
             if partial and COMPLETE_RE.search(fa.answer):

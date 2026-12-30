@@ -67,8 +67,6 @@ GENERAL = [
     "What are total sales in the last 7 days?",
     "Show the daily sales trend for 14 days",
     "What is the payment mix by UPI, cash and card?",
-    "Which product generated the highest revenue in the last 30 days?",
-    "What are the best sellers this month?",
     "Sales by category and by size and colour",
     "Which items show falling demand?",
     "What should I reorder this week?",
@@ -101,6 +99,34 @@ def test_focused_questions_use_fewer_tools_with_the_same_figures(client, manager
     assert all(new[t] == old[t] for t in new)  # and the same figures from each
 
 
+# Product-ranking questions (P2-B): the unified answer states the whole ranking, every product in order with its
+# own figure, where the four-agent answer states only the top product. Tools, their data, key figures and
+# recommendations are the same; the ranking lines move from the findings into the answer.
+RANKED = ["Which product generated the highest revenue in the last 30 days?", "What are the best sellers this month?"]
+
+
+def _ranking_same_business(old: dict, new: dict, q: str) -> None:
+    a, b = business(old), business(new)
+    assert a["results"] == b["results"], q  # every tool's data and each capability's own text are unchanged
+    assert a["key_figures"] == b["key_figures"] and a["recommendations"] == b["recommendations"], q
+    rows = next(r["data"]["top_products"] for r in new["answer"]["agent_results"] if r["agent"] == "sales")
+    text = b["answer"]
+    at = [text.index(p["name"]) for p in rows["products"]]
+    assert rows["products"] and at == sorted(at), q  # every ranked product, in the calculated order
+    assert all(f in a["findings"] for f in b["findings"]), q  # no finding of its own; ranking lines only moved
+    assert text.count(rows["products"][0]["name"]) == 1, q  # the top product is not repeated
+
+
+@pytest.mark.parametrize("q", RANKED)
+def test_ranking_questions_state_the_whole_ranking(client, manager_h, demo, both, q):  # noqa: F811
+    _ranking_same_business(*both(manager_h, q), q)
+
+
+def test_small_store_ranking(client, manager_h, store, both):  # noqa: F811
+    q = "What are the best sellers?"
+    _ranking_same_business(*both(manager_h, q), q)
+
+
 def test_sku_supplier_and_named_variant_parity(client, manager_h, demo, both):  # noqa: F811
     sku = demo.scalars(select(ProductVariant.sku).order_by(ProductVariant.sku)).first()
     for q in (f"Compare suppliers for SKU {sku} and show the lowest available price, MOQ, and lead time.",
@@ -111,8 +137,7 @@ def test_sku_supplier_and_named_variant_parity(client, manager_h, demo, both):  
 
 
 def test_small_store_parity(client, manager_h, store, both):  # noqa: F811
-    for q in ("Which items are low on stock?", "What are the best sellers?", "What should I reorder?",
-              "Overview of stock and sales"):
+    for q in ("Which items are low on stock?", "What should I reorder?", "Overview of stock and sales"):
         old, new = both(manager_h, q)
         assert business(old) == business(new), q
 

@@ -87,7 +87,12 @@ def _invalid(cap: str, call: dict) -> str | None:
 def built_in_plan(cap: str, q: str, caps: list[str], sku, scope, it: I.Intent) -> list[dict]:
     if cap == "inventory" and caps == ["inventory"]:  # an inventory-only question: the tools for what it asks
         return I.inventory_plan(it, sku)
-    return deterministic_plan(cap, q, caps, sku=sku, scope=scope)
+    plan = deterministic_plan(cap, q, caps, sku=sku, scope=scope)
+    if cap == "inventory" and "replenishment" not in caps and not sku and not I.VARIANT_WORDS_RE.search(it.text):
+        # the four-agent plan lists every variant for "each product" / "all products"; the assistant lists
+        # variants only when the question asks for variants or SKUs
+        plan = [c for c in plan if c["name"] != "variant_stock"]
+    return plan
 
 
 def make_plan(ctx: dict, q: str, scope: dict | None, lookup=None) -> dict:
