@@ -61,11 +61,9 @@ def both(client, monkeypatch):
 GENERAL = [
     "How is the business doing overall?",
     "Which items are low on stock?",
-    "Which product variants are strictly below their reorder level?",
     "Show dead stock that has not sold in 60 days",
     "Stock value by category",
     "Show recent stock movements",
-    "List all variants with their stock",
     "What are total sales in the last 7 days?",
     "Show the daily sales trend for 14 days",
     "What is the payment mix by UPI, cash and card?",
@@ -84,6 +82,23 @@ GENERAL = [
 def test_demo_dataset_parity(client, manager_h, demo, both, q):  # noqa: F811
     old, new = both(manager_h, q)
     assert business(old) == business(new), q
+
+
+# Questions the unified assistant answers with fewer tools by design (UAI-01/06): no full variant list for a
+# low-stock question; a "list all variants" question is answered with that list, without the stock overview.
+FOCUSED = ["Which product variants are strictly below their reorder level?", "List all variants with their stock"]
+
+
+@pytest.mark.parametrize("q", FOCUSED)
+def test_focused_questions_use_fewer_tools_with_the_same_figures(client, manager_h, demo, monkeypatch, q):  # noqa: F811
+    outs = {}
+    for engine in ("legacy", "unified"):
+        monkeypatch.setattr(get_settings(), "ai_engine", engine)
+        outs[engine] = client.post(f"{API}/ai/ask", json={"question": q}, headers=manager_h).json()
+    old, new = (_stable({k: v for r in outs[e]["answer"]["agent_results"] for k, v in r["data"].items()})
+                for e in ("legacy", "unified"))
+    assert new and set(new) < set(old)  # a strict subset of the four-agent tools
+    assert all(new[t] == old[t] for t in new)  # and the same figures from each
 
 
 def test_sku_supplier_and_named_variant_parity(client, manager_h, demo, both):  # noqa: F811

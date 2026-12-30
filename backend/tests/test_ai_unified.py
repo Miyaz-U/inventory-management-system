@@ -115,11 +115,24 @@ def _ctx(llm=None, calls=4):
             "settings": type("S", (), {"ai_max_tool_calls": calls})()}
 
 
-def test_replenishment_questions_use_fixed_plans_even_when_the_model_chooses_tools(use_llm):  # noqa: F811
+AMBIG = "Give me a quick update, please"  # no clear topic: the model plans
+
+
+def test_clear_questions_are_planned_without_a_model_call(use_llm):  # noqa: F811
+    llm = use_llm([])
+    for q, caps in (("Which items are low on stock?", ["inventory"]), ("What are total sales this week?", ["sales"]),
+                    ("Show stock and sales for this month", ["inventory", "sales"]),
+                    ("Generate a replenishment plan", ["inventory", "sales", "replenishment"])):
+        p = make_plan(_ctx(llm), q, None)
+        assert (p["capabilities"], p["mode"]) == (caps, "rules"), q
+    assert llm.calls == []  # the token budget is left for the answer
+
+
+def test_replenishment_uses_fixed_plans_even_when_the_model_chooses_tools(use_llm):  # noqa: F811
     llm = use_llm([{"capabilities": ["replenishment"], "reason": "r",
                     "calls": [{"name": "stock_summary", "args": {}}, {"name": "payment_mix", "args": {"days": 3}}]}])
-    p = make_plan(_ctx(llm), "What should I reorder this week?", None)
-    assert p["capabilities"] == ["inventory", "sales", "replenishment"]
+    p = make_plan(_ctx(llm), AMBIG, None)
+    assert len(llm.calls) == 1 and p["capabilities"] == ["inventory", "sales", "replenishment"]
     assert p["plans"]["replenishment"][0]["name"] == "replenishment_recommendations"
     assert p["plans"]["inventory"] == [{"name": "stock_summary", "args": {}}, {"name": "low_stock_items",
                                        "args": {"limit": 10}}, {"name": "inventory_position", "args": {"limit": 8}}]
@@ -131,10 +144,27 @@ def test_model_cannot_add_tools_outside_its_capabilities_or_unknown_tools(use_ll
     llm = use_llm([{"capabilities": ["inventory"], "reason": "r", "calls": [
         {"name": "low_stock_items", "args": {"limit": 5}}, {"name": "top_products", "args": {}},
         {"name": "create_transfer", "args": {"sku": "X"}}]}])
-    p = make_plan(_ctx(llm), "Which items are low on stock?", None)
+    p = make_plan(_ctx(llm), AMBIG, None)
     assert p["capabilities"] == ["inventory"]
     assert p["plans"] == {"inventory": [{"name": "low_stock_items", "args": {"limit": 5}}]}
     assert [c["name"] for c in p["denied"]] == ["top_products", "create_transfer"]
+
+
+def test_invalid_model_arguments_use_the_built_in_plan(use_llm):  # noqa: F811
+    # Manual test 1: the model planned sales_summary(days=0), which failed; now the built-in sales plan answers.
+    llm = use_llm([{"capabilities": ["sales"], "reason": "r", "calls": [{"name": "sales_summary",
+                                                                        "args": {"days": 0}}]}])
+    p = make_plan(_ctx(llm), AMBIG, None)
+    assert p["plans"]["sales"][0] == {"name": "sales_summary", "args": {"days": 30}}
+    assert any("invalid arguments chosen by the model (sales_summary" in f for f in p["fallbacks"])
+
+
+def test_planning_is_skipped_when_the_answer_would_lack_tokens(use_llm):  # noqa: F811
+    llm = use_llm([{"capabilities": ["sales"], "reason": "r", "calls": []}])
+    ctx = _ctx(llm)
+    ctx["budget"].max_tokens = 2000  # below PLAN_MIN_TOKENS: keep it for the answer
+    p = make_plan(ctx, AMBIG, None)
+    assert llm.calls == [] and p["mode"] == "deterministic" and p["capabilities"] == ["inventory", "sales"]
 
 
 def test_supplier_transfer_and_ranking_questions_force_their_capabilities(use_llm):  # noqa: F811
@@ -167,48 +197,82 @@ def test_a_duration_is_not_a_sku_and_no_supplier_lookup_is_invented(client, mana
 # ---------------------------------------------------------------- model use and deterministic fallback
 
 
-def test_model_backed_answer_uses_two_model_calls_and_keeps_calculated_statements(client, manager_h, store,  # noqa: F811
-                                                                                  unified, use_llm):  # noqa: F811
-    llm = use_llm([PLAN_INV, FINE])
+def test_clear_question_uses_one_model_call_and_keeps_calculated_statements(client, manager_h, store,  # noqa: F811
+                                                                           unified, use_llm):  # noqa: F811
+    llm = use_llm([FINE])
     out = ask(client, manager_h)
-    assert out["mode"] == "llm" and len(llm.calls) == 2
+    assert out["mode"] == "llm" and len(llm.calls) == 1
     assert out["answer"]["answer"].endswith(FINE["answer"])
-    assert tools(out) == [("stock_summary", "ok"), ("low_stock_items", "ok")] and out["answer"]["reasoning_summary"] == "From the tools."
-    assert out["trace"][0] == {**out["trace"][0], "step": "assistant_plan", "mode": "llm", "agents": ["inventory"]}
+    assert tools(out) == [("stock_summary", "ok"), ("low_stock_items", "ok")]
+    assert out["answer"]["reasoning_summary"] == "From the tools."
+    assert out["trace"][0] == {**out["trace"][0], "step": "assistant_plan", "mode": "rules", "agents": ["inventory"]}
 
 
-@pytest.mark.parametrize("plan_reply,final_reply,expect", [
-    (ConnectionError("Ollama is not running"), FINE, "assistant planning"),  # Ollama unavailable at planning
-    ("not json at all", FINE, "assistant planning"),  # invalid structured output
-    ({"capabilities": [], "reason": "x"}, FINE, "assistant planning"),  # schema violation
-    (PLAN_INV, RuntimeError("model crashed"), "assistant answer"),  # model error
-    (PLAN_INV, {"answer": "There are 987 items below their reorder level.", "reasoning_summary": "x"},
-     "figures that are not in the results"),  # invented figure
-    (PLAN_INV, {"answer": "No inventory records were found for this store.", "reasoning_summary": "x"},
-     "says no inventory records were found"),  # contradicts the tool records
+def test_ambiguous_question_uses_two_model_calls(client, manager_h, store, unified, use_llm):  # noqa: F811
+    llm = use_llm([PLAN_INV, FINE])
+    out = ask(client, manager_h, AMBIG)
+    assert out["mode"] == "llm" and len(llm.calls) == 2
+    assert tools(out) == [("stock_summary", "ok"), ("low_stock_items", "ok")]
+    assert out["trace"][0]["mode"] == "llm"
+
+
+@pytest.mark.parametrize("plan_reply", [
+    ConnectionError("Ollama is not running"),  # Ollama unavailable at planning
+    "not json at all",  # invalid structured output
+    {"capabilities": [], "reason": "x"},  # schema violation
 ])
-def test_every_model_failure_falls_back_to_the_built_in_answer(client, manager_h, store, unified, use_llm,  # noqa: F811
-                                                               plan_reply, final_reply, expect):
-    built_in = ask(client, manager_h)["answer"]  # no model installed yet: deterministic
-    use_llm([plan_reply, final_reply])
-    out = ask(client, manager_h)
+def test_planning_failures_fall_back_to_the_built_in_plan(client, manager_h, store, unified, use_llm,  # noqa: F811
+                                                          plan_reply):
+    built_in = ask(client, manager_h, AMBIG)["answer"]  # no model installed yet: deterministic
+    use_llm([plan_reply, FINE])
+    out = ask(client, manager_h, AMBIG)
     assert out["mode"] == "fallback" and out["status"] == "ok"
-    assert any(expect in x for x in out["answer"]["limitations"])
-    if expect != "assistant planning":
-        assert out["answer"]["answer"] == built_in["answer"]  # the built-in text, never the rejected one
-        assert "987" not in out["answer"]["answer"]
+    assert any("assistant planning" in x for x in out["answer"]["limitations"])
     assert out["answer"]["findings"] == built_in["findings"]
 
 
-def test_model_timeout_and_exhausted_budget_fall_back(client, manager_h, store, unified, use_llm, limits):  # noqa: F811
-    limits(ai_timeout_seconds=1)
-    use_llm([lambda m: time.sleep(3) or "{}", FINE])
+@pytest.mark.parametrize("final_reply,expect", [
+    (RuntimeError("model crashed"), "assistant answer"),  # model error
+    ({"answer": "There are 987 items below their reorder level.", "reasoning_summary": "x"},
+     "figures that are not in the results"),  # invented figure
+    ({"answer": "No inventory records were found for this store.", "reasoning_summary": "x"},
+     "says no inventory records were found"),  # contradicts the tool records
+])
+def test_answer_failures_fall_back_to_the_built_in_answer(client, manager_h, store, unified, use_llm,  # noqa: F811
+                                                          final_reply, expect):
+    built_in = ask(client, manager_h)["answer"]
+    use_llm([final_reply])
     out = ask(client, manager_h)
-    assert out["mode"] == "fallback" and any("assistant planning" in x for x in out["answer"]["limitations"])
-    limits(ai_timeout_seconds=5, ai_max_llm_calls=1)  # the plan uses the only call: the answer is built-in
-    use_llm([PLAN_INV, FINE])
+    assert out["mode"] == "fallback" and out["status"] == "ok"
+    assert any(expect in x for x in out["answer"]["limitations"])
+    assert out["answer"]["answer"] == built_in["answer"]  # the built-in text, never the rejected one
+    assert "987" not in out["answer"]["answer"] and out["answer"]["findings"] == built_in["findings"]
+
+
+def test_model_timeout_and_exhausted_budgets_fall_back(client, db, manager_h, store, unified, use_llm,  # noqa: F811
+                                                       limits):  # noqa: F811
+    limits(ai_timeout_seconds=1)
+    use_llm([lambda m: time.sleep(3) or "{}"])
     out = ask(client, manager_h)
     assert out["mode"] == "fallback" and any("assistant answer" in x for x in out["answer"]["limitations"])
+    limits(ai_timeout_seconds=5, ai_max_llm_calls=1)  # the plan uses the only call: the answer is built-in
+    use_llm([PLAN_INV, FINE])
+    out = ask(client, manager_h, AMBIG)
+    assert out["mode"] == "fallback" and any("LLM call limit reached" in x for x in out["answer"]["limitations"])
+    # Tokens are counted per call (input + output, 150 per fake call) and saved on the run.
+    limits(ai_max_llm_calls=6)
+    use_llm([FINE])
+    out = ask(client, manager_h)
+    assert (out["input_tokens"], out["output_tokens"]) == (100, 50)
+    # The daily token budget (AI_DAILY_TOKEN_LIMIT counts tokens, not questions): once used up, no model call is
+    # made and the answer says so; the built-in answer is complete.
+    used = client.get(f"{API}/ai/status", headers=manager_h).json()["usage_today"]["tokens"]
+    limits(ai_daily_token_limit=used)
+    llm = use_llm([FINE])
+    out = ask(client, manager_h)
+    assert out["mode"] == "deterministic" and llm.calls == []
+    assert any(f"Daily AI token budget ({used}) used up" in x for x in out["answer"]["limitations"])
+    assert out["answer"]["findings"]
 
 
 def test_failing_tool_is_reported_and_its_figures_omitted(client, manager_h, store, unified, monkeypatch):  # noqa: F811

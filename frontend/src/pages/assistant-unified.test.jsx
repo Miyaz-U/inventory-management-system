@@ -95,4 +95,20 @@ describe('AI assistant page with the unified engine', () => {
     await user.click(screen.getByRole('button', { name: /how this answer was produced/i }))
     expect(screen.getByText('Old agent output')).toBeInTheDocument()
   })
+  it('says when the daily AI token budget is used up, so the model badge is not misleading', async () => {
+    const llm = { ...status('unified'), provider: 'ollama', model: 'llama3.2:3b', mode: 'llm' }
+    mockApi({ 'GET /auth/me': [200, USERS.manager], 'GET /ai/runs': [200, []],
+      'GET /ai/status': [200, { ...llm, usage_today: { requests: 3, tokens: 20000 } }] })
+    renderApp('/assistant', { as: 'manager' })
+    expect(await screen.findByTestId('ai-token-budget-used')).toHaveTextContent("Today's AI token budget is used up")
+  })
+
+  it('shows no budget notice while tokens remain', async () => {
+    const llm = { ...status('unified'), provider: 'ollama', model: 'llama3.2:3b', mode: 'llm' }
+    mockApi({ 'GET /auth/me': [200, USERS.manager], 'GET /ai/runs': [200, []],
+      'GET /ai/status': [200, { ...llm, usage_today: { requests: 3, tokens: 19999 } }] })
+    renderApp('/assistant', { as: 'manager' })
+    expect(await screen.findByTestId('ai-usage')).toBeInTheDocument()
+    expect(screen.queryByTestId('ai-token-budget-used')).toBeNull()
+  })
 })

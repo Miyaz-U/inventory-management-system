@@ -25,6 +25,8 @@ class UnifiedState(TypedDict, total=False):
     scope: dict  # store_scope: the selected store and any other store named in the question
     plans: dict  # capability -> tool calls (each {"name", "args"})
     denied: list  # model-chosen calls outside the plan (traced as denied, never run)
+    intent: dict  # what the answer must respect: exclude_sales, exclude_recommendations, focused, all_stores
+    # (+ store_name and can_switch for a cross-store question)
     results: list[dict]  # AgentResult dicts, one per capability (supporting data stays grouped)
     trace: Annotated[list[dict], operator.add]
     limitations: Annotated[list[str], operator.add]
