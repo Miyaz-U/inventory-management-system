@@ -367,6 +367,7 @@ export default function Assistant() {
                   <p>Questions today: <strong>{s.usage_today.requests}</strong> / {s.limits.daily_requests}</p>
                   <p>AI tokens today: <strong>{formatNumber(s.usage_today.tokens)}</strong> / {formatNumber(s.limits.daily_tokens)}</p>
                   <p>Per question: ≤ {s.limits.llm_calls_per_question} model calls, ≤ {formatNumber(s.limits.tokens_per_question)} tokens, {s.limits.timeout_seconds}s</p>
+                  {s.mode === 'llm' && s.usage_today.tokens >= s.limits.daily_tokens && <p className="mt-1 font-medium text-amber-700" data-testid="ai-token-budget-used">Today's AI token budget is used up, so answers use built-in analysis until tomorrow.</p>}
                 </div>
               </div>
             )}
