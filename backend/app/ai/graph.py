@@ -969,6 +969,38 @@ def _run_plan(db, agent: str, plan: list[dict], trace: list, limitations: list) 
     return data
 
 
+def finish_result(agent: str, summary: AgentSummary | None, data: dict, q: str, scope: dict | None, trace: list,
+                  results: list[dict], basis: str | None, limitations: list) -> AgentResult:
+    """One capability's result from its tool data: the explanation (the model's, or the built-in template when
+    `summary` is None) with the calculated facts that always lead it. Shared by the four-agent graph and the unified
+    assistant, so both state the same calculated facts. `results`: the inventory and sales results already made
+    (the replenishment result cross-checks them); `limitations` is extended in place."""
+    if summary is None:
+        summary = TEMPLATES[agent](data)
+    if basis:  # the calculated ranking (or why there is none) always leads the sales findings
+        summary.findings = [product_ranking_statement(data, basis)] + summary.findings
+    if agent == "inventory":
+        # Threshold facts and advice always come from the filtered records, never from the model.
+        summary.findings = low_stock_statement(data) + summary.findings
+        summary.recommendations = TEMPLATES["inventory"](data).recommendations
+    if agent == "replenishment":
+        # Calculated facts are added whether the explanation came from the model or the built-in text.
+        request = supplier_request_statement(q, data.get("supplier_options"), trace)
+        lead = transfer_request_statement(scope, data, trace)
+        transfer_q = bool((scope or {}).get("transfer"))
+        summary.findings = ([lead] if lead else []) + ([request] if request else []) + (
+            supplier_comparison_statement(data.get("supplier_options")) + transfer_admin_details(data)
+            + transfer_option_lines(data, transfer_q) + _cross_check(data, results) + low_stock_without_order(data)
+            + summary.findings)
+        limitations += uncertainty_notes(data)
+    if scope and scope["status"] != "selected":
+        # Another store is named: these figures are the selected store's, and are labelled so (D5).
+        summary.summary = f"Selected store ({scope['selected']['name']}): {summary.summary}"
+    return AgentResult(agent=agent, key_figures=key_figures(agent, data), data=data,
+                       summary=summary.summary, findings=dedupe(summary.findings)[:10],
+                       recommendations=dedupe(summary.recommendations)[:6])
+
+
 def make_agent(agent: str):
     def node(state: State, config: RunnableConfig) -> dict:
         ctx, q = _ctx(config), state["question"]
@@ -1048,30 +1080,8 @@ def make_agent(agent: str):
                     rejected = ""
             except LLMError as e:
                 fallbacks.append(f"{agent} agent summary: {e}")
-        if summary is None:
-            summary = TEMPLATES[agent](data)
-        if basis:  # the calculated ranking (or why there is none) always leads the sales findings
-            summary.findings = [product_ranking_statement(data, basis)] + summary.findings
-        if agent == "inventory":
-            # Threshold facts and advice always come from the filtered records, never from the model.
-            summary.findings = low_stock_statement(data) + summary.findings
-            summary.recommendations = TEMPLATES["inventory"](data).recommendations
-        if agent == "replenishment":
-            # Calculated facts are added whether the explanation came from the model or the built-in text.
-            request = supplier_request_statement(q, data.get("supplier_options"), trace)
-            lead = transfer_request_statement(state.get("scope"), data, trace)
-            transfer_q = bool((state.get("scope") or {}).get("transfer"))
-            summary.findings = ([lead] if lead else []) + ([request] if request else []) + (
-                supplier_comparison_statement(data.get("supplier_options")) + transfer_admin_details(data)
-                + transfer_option_lines(data, transfer_q) + _cross_check(data, state.get("results", [])) + low_stock_without_order(data)
-                                + summary.findings)
-            limitations += uncertainty_notes(data)
-        if (scope := state.get("scope")) and scope["status"] != "selected":
-            # Another store is named: these figures are the selected store's, and are labelled so (D5).
-            summary.summary = f"Selected store ({scope['selected']['name']}): {summary.summary}"
-        result = AgentResult(agent=agent, key_figures=key_figures(agent, data), data=data,
-                             summary=summary.summary, findings=dedupe(summary.findings)[:10],
-                             recommendations=dedupe(summary.recommendations)[:6])
+        result = finish_result(agent, summary, data, q, state.get("scope"), trace, state.get("results", []), basis,
+                               limitations)
         trace.append({"step": f"{agent}_agent", "plan": mode, "summary": summary_mode}
                      | ({"rejected": rejected[:400]} if rejected else {}))
         return {"results": [result.model_dump()], "trace": trace, "fallbacks": fallbacks, "limitations": limitations}
@@ -1124,9 +1134,12 @@ def _recheck_specialists(results: list[dict]) -> tuple[list[dict], list[str]]:
     return out, notes
 
 
-def finalize(state: State, config: RunnableConfig) -> dict:
-    ctx = _ctx(config)
-    results, recheck_notes = _recheck_specialists(sorted(state.get("results", []), key=lambda r: r["agent"]))
+def compose(results: list[dict], question: str, route: list[str], scope: dict | None, trace: list) -> dict:
+    """The built-in answer from the capability results (deterministic): calculated statements first, the
+    replenishment explanation leading, ordering advice dropped when the replenishment calculation ran, and every
+    recommendation checked against the calculated evidence. Shared by the four-agent graph and the unified
+    assistant."""
+    results, recheck_notes = _recheck_specialists(sorted(results, key=lambda r: r["agent"]))
     figures, findings, recs = {}, [], []
     # The replenishment agent's explanation leads (it is what a replenishment question asks for).
     ordered = sorted(results, key=lambda r: r["agent"] != "replenishment")
@@ -1158,60 +1171,84 @@ def finalize(state: State, config: RunnableConfig) -> dict:
     else:
         dropped_notes = []
     statement = calculation_statement(rr)
-    scope = state.get("scope")
     if statement and scope and scope["status"] != "selected":
         statement = f"Selected store ({scope['selected']['name']}): {statement}"
-    if lead := transfer_request_statement(scope, by_agent.get("replenishment", {}), state.get("trace", []),
-                                          "replenishment" in state["route"]):
+    if lead := transfer_request_statement(scope, by_agent.get("replenishment", {}), trace,
+                                          "replenishment" in route):
         statement = f"{lead} {statement}" if statement else lead
     so_data = by_agent.get("replenishment", {}).get("supplier_options")
     if so_lines := supplier_comparison_statement(so_data):
         statement = " ".join(([statement] if statement else []) + so_lines)
-    if request := supplier_request_statement(state["question"], so_data, state.get("trace", [])):
+    if request := supplier_request_statement(question, so_data, trace):
         statement = " ".join(([request] if request else []) + ([statement] if statement else []))
-    if basis := ranking_basis(state["question"]):  # product-ranking question: the calculated ranking leads
+    basis = ranking_basis(question)
+    if basis:  # product-ranking question: the calculated ranking leads
         rank = product_ranking_statement(by_agent.get("sales"), basis)
         statement = f"{statement} {rank}" if statement else rank
-    tools_used = sorted({t["tool"] for t in state.get("trace", []) if t.get("status") == "ok"})
+    tools_used = sorted({t["tool"] for t in trace if t.get("status") == "ok"})
     answer = " ".join(dedupe(([statement] if statement else []) + [r["summary"] for r in ordered]))
+    return {"results": results, "recheck_notes": recheck_notes, "figures": figures, "findings": findings,
+            "recs": recs, "dropped_notes": dropped_notes, "statement": statement, "by_agent": by_agent,
+            "tools_used": tools_used, "answer": answer, "basis": basis}
+
+
+def model_answer(ctx: dict, system: str, question: str, c: dict, n_route: int, trace: list) -> tuple[FinalAnswer, str]:
+    """The model's answer, validated against the calculated evidence (raises LLMError with the rejected text kept
+    on the exception as `rejected`). `c` is compose()'s result; `n_route` the number of capabilities used (a fact
+    about the run the answer may state). Shared by the four-agent graph and the unified assistant."""
+    statement, results, by_agent, tools_used = c["statement"], c["results"], c["by_agent"], c["tools_used"]
+    fa = structured(ctx["llm"], ctx["budget"], system + EVIDENCE_RULES,
+                    f"Question: {question}\n"
+                    + (f"Calculated results (authoritative): {statement}\n" if statement else "")
+                    + "Results: " + _compact([{k: r[k] for k in ('agent', 'summary', 'key_figures', 'findings')}
+                                              for r in results]),
+                    FinalAnswer)
+    as_summary = AgentSummary(summary=fa.answer, findings=[fa.reasoning_summary])
+    # Counts of the run itself ("used 2 queries", "3 agents") are facts too, not invented figures.
+    run_facts = f"{len(tools_used)} {n_route} {sum(1 for t in trace if t.get('tool'))}"
+    # Evidence: the tool data, the calculation statement, the question, facts about this run, and the
+    # specialists' results the model was shown (built-in text or model text that already passed these checks).
+    verified = [{k: r[k] for k in ("summary", "key_figures", "findings", "recommendations")} for r in results]
+    if bad := unsupported_figures(as_summary, public(by_agent), statement or "", question, run_facts,
+                                  verified, today_local().isoformat()):
+        e = LLMError(f"the final answer used figures that are not in the results ({', '.join(bad[:5])})")
+        e.rejected = _model_text(as_summary)
+        raise e
+    ev = Evidence.from_data(*by_agent.values())
+    if wrong := (ev.check(fa.answer, fa.reasoning_summary) + ev.check_ranking(c["basis"], fa.answer)
+                 + ev.check_supplier_request(question, fa.answer)):
+        e = LLMError(f"the final answer contradicted the calculated evidence ({wrong[0]})")
+        e.rejected = _model_text(as_summary)
+        raise e
+    return fa, " ".join(dedupe(([statement] if statement else []) + [fa.answer]))
+
+
+FINAL_PROMPT = ("You are the Retail Supervisor. Combine the specialists' results into one clear answer for "
+                "the store manager. Recommendations are advice only; you cannot change any data. Use only "
+                "figures shown in the Results or the replenishment calculation; do not count items "
+                "yourself. State transfer options only as calculated; a transfer is a recommendation "
+                "only.")
+
+
+def finalize(state: State, config: RunnableConfig) -> dict:
+    ctx = _ctx(config)
+    c = compose(state.get("results", []), state["question"], state["route"], state.get("scope"),
+                state.get("trace", []))
+    results, recheck_notes, dropped_notes = c["results"], c["recheck_notes"], c["dropped_notes"]
+    figures, findings, recs, answer = c["figures"], c["findings"], c["recs"], c["answer"]
     reasoning = (f"The supervisor sent this to the {' and '.join(state['route'])} agent(s): {state['route_reason']}. "
-                 f"Figures come from read-only queries: {', '.join(tools_used) or 'none'}.")
+                 f"Figures come from read-only queries: {', '.join(c['tools_used']) or 'none'}.")
     if "replenishment" in state["route"]:
         reasoning += (" The Stock Replenishment Agent used the Sales and Inventory results and the deterministic "
                       "replenishment calculation; quantities are calculated, not generated, and nothing was ordered.")
-    mode, final_rejected = "deterministic", ""
+    mode = "deterministic"
     if ctx["llm"] is not None:
         try:
-            fa = structured(ctx["llm"], ctx["budget"],
-                            "You are the Retail Supervisor. Combine the specialists' results into one clear answer for "
-                            "the store manager. Recommendations are advice only; you cannot change any data. Use only "
-                            "figures shown in the Results or the replenishment calculation; do not count items "
-                            "yourself. State transfer options only as calculated; a transfer is a recommendation "
-                            "only." + EVIDENCE_RULES,
-                            f"Question: {state['question']}\n"
-                            + (f"Calculated results (authoritative): {statement}\n" if statement else "")
-                            + "Results: " + _compact([{k: r[k] for k in ('agent', 'summary', 'key_figures', 'findings')}
-                                                      for r in results]),
-                            FinalAnswer)
-            as_summary = AgentSummary(summary=fa.answer, findings=[fa.reasoning_summary])
-            # Counts of the run itself ("used 2 queries", "3 agents") are facts too, not invented figures.
-            run_facts = (f"{len(tools_used)} {len(state['route'])} "
-                         f"{sum(1 for t in state.get('trace', []) if t.get('tool'))}")
-            # Evidence: the tool data, the calculation statement, the question, facts about this run, and the
-            # specialists' results the model was shown (built-in text or model text that already passed these checks).
-            verified = [{k: r[k] for k in ("summary", "key_figures", "findings", "recommendations")} for r in results]
-            if bad := unsupported_figures(as_summary, public(by_agent), statement or "", state["question"], run_facts,
-                                          verified, today_local().isoformat()):
-                final_rejected = _model_text(as_summary)
-                raise LLMError(f"the final answer used figures that are not in the results ({', '.join(bad[:5])})")
-            ev = Evidence.from_data(*by_agent.values())
-            if wrong := (ev.check(fa.answer, fa.reasoning_summary) + ev.check_ranking(basis, fa.answer)
-                         + ev.check_supplier_request(state["question"], fa.answer)):
-                final_rejected = _model_text(as_summary)
-                raise LLMError(f"the final answer contradicted the calculated evidence ({wrong[0]})")
-            answer = " ".join(dedupe(([statement] if statement else []) + [fa.answer]))
+            fa, answer = model_answer(ctx, FINAL_PROMPT, state["question"], c, len(state["route"]),
+                                      state.get("trace", []))
             reasoning, mode = fa.reasoning_summary, "llm"
         except LLMError as e:
+            final_rejected = getattr(e, "rejected", "")
             return {"answer": _answer(answer, reasoning, figures, findings, recs, results, state),
                     "fallbacks": recheck_notes + [f"supervisor summary: {e}"], "limitations": dropped_notes,
                     "trace": [{"step": "finalize", "mode": "deterministic"}

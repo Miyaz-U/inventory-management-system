@@ -13,6 +13,7 @@ from app.ai.llm import Budget
 from app.ai.replenishment_tools import RunContext
 from app.ai.schemas import AIAnswer
 from app.ai.tools import read_only_session
+from app.ai.unified import UNIFIED_GRAPH
 from app.core.config import Settings
 from app.core.errors import DomainError
 from app.models import AIRun, User
@@ -36,6 +37,11 @@ def usage_today(db: Session, user: User) -> dict:
                func.coalesce(func.sum(AIRun.output_tokens), 0))
         .where(AIRun.user_id == user.id, AIRun.created_at >= since)).one()
     return {"requests": n, "tokens": int(tin) + int(tout)}
+
+
+def graph_for(s: Settings):
+    """The configured engine (validated by Settings): the four-agent graph unless AI_ENGINE=unified."""
+    return UNIFIED_GRAPH if s.ai_engine == "unified" else GRAPH
 
 
 def ask(db: Session, user: User, question: str, llm: BaseChatModel | None, s: Settings,
@@ -71,7 +77,7 @@ def ask(db: Session, user: User, question: str, llm: BaseChatModel | None, s: Se
     run = AIRun(user_id=user.id, question=question[:500], mode="deterministic", agents=[], status="ok",
                 response={}, trace=[], error="")
     try:
-        state = GRAPH.invoke(
+        state = graph_for(s).invoke(
             {"question": question},
             config={"configurable": {"make_db": make_db, "llm": llm,
                                      "budget": budget, "settings": s},

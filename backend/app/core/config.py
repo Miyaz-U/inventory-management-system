@@ -1,4 +1,5 @@
 from functools import lru_cache
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -22,6 +23,9 @@ class Settings(BaseSettings):
     llm_model: str = ""  # e.g. qwen2.5:3b (must already be downloaded with `ollama pull`)
     llm_base_url: str = "http://localhost:11434"  # local Ollama server only
     llm_max_output_tokens: int = 600
+    # AI engine: "legacy" (the four-agent graph, default) or "unified" (one assistant over the same tools).
+    # Any other value fails at start-up, so an unintended engine is never selected silently.
+    ai_engine: Literal["legacy", "unified"] = "legacy"
     ai_max_tool_calls: int = 4
     ai_timeout_seconds: int = 30
     ai_daily_token_limit: int = 20000

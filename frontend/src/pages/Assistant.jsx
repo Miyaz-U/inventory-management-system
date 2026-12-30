@@ -11,7 +11,14 @@ export const AGENTS = {
   inventory: { label: 'Inventory Intelligence Agent', icon: Boxes, color: 'blue' },
   sales: { label: 'Sales Intelligence Agent', icon: TrendingUp, color: 'brand' },
   replenishment: { label: 'Stock Replenishment Agent', icon: PackagePlus, color: 'green' },
+  assistant: { label: 'Trendz AI Assistant', icon: Bot, color: 'brand' },
 }
+// Any agent name, including one this page does not know (an older or newer saved run), renders safely.
+export const agentInfo = (a) => AGENTS[a] ?? { label: String(a || 'Unknown agent'), icon: Bot, color: 'slate' }
+// The unified assistant groups its supporting data by capability.
+const CAPABILITY = { inventory: 'Inventory', sales: 'Sales', replenishment: 'Stock replenishment' }
+const LEGACY_AGENTS = ['supervisor', 'inventory', 'sales', 'replenishment']
+const isUnified = (agents) => (agents ?? []).includes('assistant')
 export const MODE = {
   deterministic: ['Built-in analysis', 'slate'],
   llm: ['AI model', 'green'],
@@ -171,7 +178,7 @@ function AgentBadges({ agents }) {
   return (
     <span className="flex flex-wrap gap-1">
       {agents.map((a) => {
-        const A = AGENTS[a]
+        const A = agentInfo(a)
         return <Badge key={a} color={A.color}><A.icon className="mr-1 size-3" aria-hidden />{A.label}</Badge>
       })}
     </span>
@@ -182,6 +189,7 @@ export function AnswerCard({ run }) {
   const a = run.answer
   const [open, setOpen] = useState(false)
   const [mode, modeColor] = MODE[a.mode] ?? [a.mode, 'slate']
+  const unified = isUnified(a.agents_used)
   return (
     <Card>
       <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
@@ -190,7 +198,7 @@ export function AnswerCard({ run }) {
       </div>
       <div className="mb-3 flex flex-wrap items-center gap-2 text-xs text-slate-600" data-testid="ai-handled-by">
         <span>Handled by</span>
-        <AgentBadges agents={['supervisor', ...a.agents_used]} />
+        <AgentBadges agents={unified ? ['assistant'] : ['supervisor', ...a.agents_used]} />
         <Badge color={modeColor}>{mode}</Badge>
       </div>
       <p className="whitespace-pre-line text-sm leading-relaxed text-slate-800" data-testid="ai-answer">{a.answer}</p>
@@ -230,7 +238,7 @@ export function AnswerCard({ run }) {
       {open && (
         <div className="mt-3 space-y-4 border-t border-slate-100 pt-3 text-sm">
           <p className="text-slate-700"><span className="font-medium">Reasoning:</span> {a.reasoning_summary}</p>
-          <p className="text-slate-700"><span className="font-medium">Supervisor routing:</span> {a.route_reason}</p>
+          <p className="text-slate-700"><span className="font-medium">{unified ? 'Plan:' : 'Supervisor routing:'}</span> {a.route_reason}</p>
           <ol className="space-y-1 text-xs" aria-label="Execution trace">
             {run.trace.map((t, i) => (
               <li key={i} className="flex flex-wrap gap-2">
@@ -245,7 +253,7 @@ export function AnswerCard({ run }) {
           </ol>
           {a.agent_results.map((r) => (
             <div key={r.agent} className="space-y-3 rounded-lg p-3 ring-1 ring-slate-200">
-              <p className="font-medium">{AGENTS[r.agent].label}</p>
+              <p className="font-medium">{unified ? `${CAPABILITY[r.agent] ?? r.agent} data` : agentInfo(r.agent).label}</p>
               <p className="text-slate-700">{r.summary}</p>
               <p className="text-xs font-medium text-slate-500">Supporting data (read-only queries)</p>
               {Object.entries(r.data).map(([name, d]) => <ToolData key={name} name={name} data={d} />)}
@@ -294,9 +302,12 @@ export default function Assistant() {
   }
 
   const s = status.data
+  const unifiedEngine = s?.engine === 'unified'
   return (
     <>
-      <PageHeader title="AI assistant" subtitle="Ask about stock, sales and what to reorder. Four agents answer from live store data (read-only): a supervisor routes your question to the Inventory, Sales and Stock Replenishment agents." />
+      <PageHeader title="AI assistant" subtitle={unifiedEngine
+        ? 'Ask about stock, sales and what to reorder. The Trendz AI Assistant answers from live store data (read-only).'
+        : 'Ask about stock, sales and what to reorder. Four agents answer from live store data (read-only): a supervisor routes your question to the Inventory, Sales and Stock Replenishment agents.'} />
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
           <Card>
@@ -327,7 +338,7 @@ export default function Assistant() {
             <Card>
               <div role="status" className="flex flex-wrap items-center gap-3 text-sm text-slate-600">
                 <Loader2 className="size-5 animate-spin text-brand-600" aria-hidden />
-                <span>Retail Supervisor is routing your question to the Inventory, Sales and/or Stock Replenishment agents…</span>
+                <span>{unifiedEngine ? 'Trendz AI Assistant is analysing your question…' : 'Retail Supervisor is routing your question to the Inventory, Sales and/or Stock Replenishment agents…'}</span>
               </div>
             </Card>
           )}
@@ -348,9 +359,9 @@ export default function Assistant() {
                   <Badge color={s.mode === 'llm' ? 'green' : 'slate'}>{s.mode === 'llm' ? `AI model (${s.provider})` : 'Built-in analysis (no AI model)'}</Badge>
                 </p>
                 {s.mode !== 'llm' && <p className="text-xs text-slate-500">{s.note || 'No AI provider is configured, so answers use built-in analysis — no paid API calls.'}</p>}
-                <p className="text-xs font-medium text-slate-600">4 agents</p>
+                <p className="text-xs font-medium text-slate-600">{unifiedEngine ? 'One assistant' : '4 agents'}</p>
                 <ul className="space-y-1" aria-label="Agents">
-                  {Object.entries(AGENTS).map(([k, A]) => <li key={k} className="flex items-center gap-2"><A.icon className="size-4 text-slate-500" aria-hidden />{A.label}</li>)}
+                  {(unifiedEngine ? ['assistant'] : LEGACY_AGENTS).map((k) => { const A = agentInfo(k); return <li key={k} className="flex items-center gap-2"><A.icon className="size-4 text-slate-500" aria-hidden />{A.label}</li> })}
                 </ul>
                 <div className="rounded-lg bg-slate-50 p-3 text-xs text-slate-600" data-testid="ai-usage">
                   <p>Questions today: <strong>{s.usage_today.requests}</strong> / {s.limits.daily_requests}</p>
@@ -366,7 +377,7 @@ export default function Assistant() {
                 {history.data.map((h) => (
                   <li key={h.id}>
                     <button onClick={() => open(h.id)} className="text-left text-brand-700 hover:underline">{h.question}</button>
-                    <p className="text-xs text-slate-500">{formatDateTime(h.created_at)} · {h.agents.map((a) => AGENTS[a]?.label.split(' ')[0]).join(' + ')} · {(MODE[h.mode] ?? [h.mode])[0]}</p>
+                    <p className="text-xs text-slate-500">{formatDateTime(h.created_at)} · {isUnified(h.agents) ? agentInfo('assistant').label : h.agents.map((a) => agentInfo(a).label.split(' ')[0]).join(' + ')} · {(MODE[h.mode] ?? [h.mode])[0]}</p>
                   </li>
                 ))}
               </ul>
