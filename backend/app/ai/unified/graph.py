@@ -7,16 +7,26 @@ statements, evidence checks), so the figures are the same; it never invokes the 
 
 import re
 import time
+from decimal import Decimal
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 
 from app.ai import tools as T
 from app.ai.evidence import ranking_basis
-from app.ai.graph import NO_LOW_STOCK, compose, finish_result, model_answer, store_scope, variant_stock_statement
+from app.ai.graph import (
+    NO_LOW_STOCK,
+    _compact,
+    _inr,
+    compose,
+    finish_result,
+    model_answer,
+    store_scope,
+    variant_stock_statement,
+)
 from app.ai.llm import LLMError
 from app.ai.unified import planner, registry
-from app.ai.unified.prompts import FINAL_PROMPT
+from app.ai.unified.prompts import COMPLETE_RULES, FINAL_PROMPT, NUMBER_RULES, SALES_RULES
 from app.ai.unified.state import ASSISTANT, UnifiedState
 from app.models import Store, User
 from app.services.stores import store_ids_for
@@ -120,6 +130,7 @@ def focus(c: dict, state: UnifiedState) -> list[str]:
             c["answer"] = ""
     if (vs := inv.get("variant_stock")) is not None and vs["truncated"]:
         lead.append(variant_stock_statement(vs))  # a partial list is never presented as complete
+    c["complete"] = bool(lead) and bool(it.get("focused"))  # the calculated list is the whole answer
     if lead:
         c["statement"] = " ".join(lead + ([c["statement"]] if c["statement"] else []))
         c["answer"] = " ".join(x for x in (c["statement"], c["answer"]) if x)
@@ -152,6 +163,51 @@ def claims_combined(text: str) -> bool:
     return any(COMBINED_RE.search(x) and not NEGATED_RE.search(x) for x in re.split(r"(?<=[.!?])\s+|\n", text))
 
 
+def _plain(v) -> str:
+    return format(Decimal(str(v)).normalize(), "f")
+
+
+# Inventory tools whose records are shown to the model as labelled facts (the others keep their result text).
+FACT_TOOLS = {"stock_summary", "low_stock_items", "variant_stock"}
+
+
+def inventory_facts(data: dict) -> list[str]:
+    """The inventory records as short labelled lines with exact values, so a small model can copy each figure with
+    its meaning (stock value vs units vs variant counts) instead of reading it out of a sentence."""
+    lines = []
+    if st := data.get("stock_summary"):
+        lines += [f"Stock value at cost: {_inr(st['stock_value'])} (exactly {_plain(st['stock_value'])} rupees)",
+                  f"Units in stock: {_plain(st['units'])}", f"Active variants: {st['active_variants']}",
+                  f"Low-stock variants (stock below the reorder level): {st['low_stock_variants']}",
+                  f"Out-of-stock variants (no stock): {st['out_of_stock_variants']}"]
+        if "in_transit_units" in st:
+            lines.append(f"Units in transit to this store: {_plain(st['in_transit_units'])}")
+    if (ls := data.get("low_stock_items")) is not None:
+        lines.append(f"Variants below their reorder level: {ls['total_low']}" + (" (none)" if not ls["total_low"]
+                                                                                 else ""))
+        lines += [f"- {i['sku']} ({i['product']}, {i['size']}/{i['color']}): stock {i['stock']}, reorder level "
+                  f"{i['reorder_level']}" for i in ls["items"]]
+        if ls["total_low"] > len(ls["items"]):
+            lines.append(f"Only the first {len(ls['items'])} are listed; the list is incomplete.")
+    if (vs := data.get("variant_stock")) is not None:
+        lines.append(f"Active variants matching the search: {vs['total']}; rows retrieved: {vs['listed']}"
+                     + ("; the list is incomplete" if vs["truncated"] else "")
+                     + " (the rows are shown to the manager in a table: do not list them)")
+    return lines
+
+
+def results_for_model(c: dict) -> str:
+    """Inventory results as labelled facts when every inventory tool used has them; other results as before."""
+    facts, rest = [], []
+    for r in c["results"]:
+        if r["agent"] == "inventory" and r["data"] and set(r["data"]) <= FACT_TOOLS:
+            facts += inventory_facts(r["data"])
+        else:
+            rest.append({k: r[k] for k in ("agent", "summary", "key_figures", "findings")})
+    return ("Facts:\n" + "\n".join(facts) + "\n" if facts else "") + (
+        "Results: " + _compact(rest) if rest else "")
+
+
 def answer(state: UnifiedState, config: RunnableConfig) -> dict:
     ctx, q, caps = config["configurable"], state["question"], state["capabilities"]
     trace = state.get("trace", [])
@@ -169,7 +225,13 @@ def answer(state: UnifiedState, config: RunnableConfig) -> dict:
     text, mode, fallbacks, extra = c["answer"], "deterministic", list(c["recheck_notes"]), {}
     if ctx["llm"] is not None:
         try:
-            fa, model_text = model_answer(ctx, FINAL_PROMPT, q, c, len(caps), trace)
+            if "replenishment" in caps:  # the four-agent rules and result text (replenishment and supplier rules)
+                fa, model_text = model_answer(ctx, FINAL_PROMPT, q, c, len(caps), trace)
+            else:
+                rules = NUMBER_RULES + (SALES_RULES if "sales" in caps else "") + (
+                    COMPLETE_RULES if c.get("complete") else "")
+                fa, model_text = model_answer(ctx, FINAL_PROMPT, q, c, len(caps), trace, rules=rules,
+                                              results_text=results_for_model(c))
             if it.get("exclude_recommendations") and ADVICE_RE.search(fa.answer):
                 raise LLMError("the answer gave recommendations the question asked to leave out")
             if (it.get("all_stores") or "replenishment" not in caps) and claims_combined(fa.answer):
