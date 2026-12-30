@@ -1192,16 +1192,21 @@ def compose(results: list[dict], question: str, route: list[str], scope: dict | 
             "tools_used": tools_used, "answer": answer, "basis": basis}
 
 
-def model_answer(ctx: dict, system: str, question: str, c: dict, n_route: int, trace: list) -> tuple[FinalAnswer, str]:
+def model_answer(ctx: dict, system: str, question: str, c: dict, n_route: int, trace: list, *,
+                 rules: str = EVIDENCE_RULES, results_text: str | None = None) -> tuple[FinalAnswer, str]:
     """The model's answer, validated against the calculated evidence (raises LLMError with the rejected text kept
     on the exception as `rejected`). `c` is compose()'s result; `n_route` the number of capabilities used (a fact
-    about the run the answer may state). Shared by the four-agent graph and the unified assistant."""
+    about the run the answer may state). Shared by the four-agent graph and the unified assistant: the unified
+    assistant passes its own `rules` and `results_text` (how the results are shown to the model); the evidence the
+    answer is checked against is the same either way."""
     statement, results, by_agent, tools_used = c["statement"], c["results"], c["by_agent"], c["tools_used"]
-    fa = structured(ctx["llm"], ctx["budget"], system + EVIDENCE_RULES,
+    if results_text is None:
+        results_text = "Results: " + _compact([{k: r[k] for k in ('agent', 'summary', 'key_figures', 'findings')}
+                                               for r in results])
+    fa = structured(ctx["llm"], ctx["budget"], system + rules,
                     f"Question: {question}\n"
                     + (f"Calculated results (authoritative): {statement}\n" if statement else "")
-                    + "Results: " + _compact([{k: r[k] for k in ('agent', 'summary', 'key_figures', 'findings')}
-                                              for r in results]),
+                    + results_text,
                     FinalAnswer)
     as_summary = AgentSummary(summary=fa.answer, findings=[fa.reasoning_summary])
     # Counts of the run itself ("used 2 queries", "3 agents") are facts too, not invented figures.
