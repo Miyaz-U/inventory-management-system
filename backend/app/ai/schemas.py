@@ -5,6 +5,8 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 AgentName = Literal["inventory", "sales", "replenishment"]
+# Who answered: the four-agent graph lists its specialists; the unified engine answers as "assistant".
+AnswerAgent = Literal["inventory", "sales", "replenishment", "assistant"]
 
 
 class Route(BaseModel):
@@ -46,7 +48,7 @@ class FinalAnswer(BaseModel):
 
 class AIAnswer(BaseModel):
     answer: str
-    agents_used: list[AgentName]
+    agents_used: list[AnswerAgent]
     route_reason: str
     key_figures: dict[str, str]
     findings: list[str]

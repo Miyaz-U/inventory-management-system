@@ -7,11 +7,13 @@ from langchain_core.language_models import BaseChatModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.ai.evidence import public
 from app.ai.graph import GRAPH
 from app.ai.llm import Budget
 from app.ai.replenishment_tools import RunContext
 from app.ai.schemas import AIAnswer
 from app.ai.tools import read_only_session
+from app.ai.unified import UNIFIED_GRAPH
 from app.core.config import Settings
 from app.core.errors import DomainError
 from app.models import AIRun, User
@@ -35,6 +37,11 @@ def usage_today(db: Session, user: User) -> dict:
                func.coalesce(func.sum(AIRun.output_tokens), 0))
         .where(AIRun.user_id == user.id, AIRun.created_at >= since)).one()
     return {"requests": n, "tokens": int(tin) + int(tout)}
+
+
+def graph_for(s: Settings):
+    """The configured engine (validated by Settings): the four-agent graph unless AI_ENGINE=unified."""
+    return UNIFIED_GRAPH if s.ai_engine == "unified" else GRAPH
 
 
 def ask(db: Session, user: User, question: str, llm: BaseChatModel | None, s: Settings,
@@ -70,7 +77,7 @@ def ask(db: Session, user: User, question: str, llm: BaseChatModel | None, s: Se
     run = AIRun(user_id=user.id, question=question[:500], mode="deterministic", agents=[], status="ok",
                 response={}, trace=[], error="")
     try:
-        state = GRAPH.invoke(
+        state = graph_for(s).invoke(
             {"question": question},
             config={"configurable": {"make_db": make_db, "llm": llm,
                                      "budget": budget, "settings": s},
@@ -81,10 +88,13 @@ def ask(db: Session, user: User, question: str, llm: BaseChatModel | None, s: Se
         if fallbacks:
             limitations.append("The AI provider could not complete every step (" + "; ".join(fallbacks)[:300]
                                + "); those parts use built-in analysis of the same data.")
-        answer = AIAnswer(**state["answer"], mode=mode, limitations=limitations + state.get("limitations", []))
+        # Internal evidence sets (keys starting with "_", e.g. `_skus`, `_stores`) are for the checks inside the
+        # graph only: they never leave it, so they are not returned or saved.
+        answer = AIAnswer(**public(state["answer"]), mode=mode,
+                          limitations=limitations + state.get("limitations", []))
         run.mode, run.agents = mode, answer.agents_used
         run.response = answer.model_dump()
-        run.trace = state.get("trace", [])
+        run.trace = public(state.get("trace", []))
     except Exception as e:  # unexpected: keep a record, report a clean error
         run.status, run.error = "error", f"{type(e).__name__}: {e}"[:500]
     run.input_tokens, run.output_tokens = budget.input_tokens, budget.output_tokens

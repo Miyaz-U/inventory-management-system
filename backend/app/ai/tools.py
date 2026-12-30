@@ -30,11 +30,26 @@ def _block_writes(session, flush_context, instances):
         raise ReadOnlyViolation("AI tools have read-only access; writes are not allowed")
 
 
+def _block_statements(state):
+    """Only SELECT statements (and the ORM's own loads) may run: Core insert/update/delete and raw SQL are refused
+    before they reach the database, so they cannot bypass the flush guard."""
+    if state.session.info.get("read_only") and not state.is_select:
+        raise ReadOnlyViolation("AI tools have read-only access; only SELECT statements are allowed")
+
+
+def _block_commit(session):
+    if session.info.get("read_only"):
+        raise ReadOnlyViolation("AI tools have read-only access; a commit is not allowed")
+
+
 def read_only_session(db: Session) -> Session:
-    """Mark a session read-only: any flush raises. Caller must roll back / close it."""
+    """Mark a session read-only: any flush, commit or non-SELECT statement raises. Caller must roll back / close it.
+    (Statements on a raw connection taken from the session are not covered; AI code never does that.)"""
     db.info["read_only"] = True
-    if not event.contains(db, "before_flush", _block_writes):
-        event.listen(db, "before_flush", _block_writes)
+    for name, fn in (("before_flush", _block_writes), ("do_orm_execute", _block_statements),
+                     ("before_commit", _block_commit)):
+        if not event.contains(db, name, fn):
+            event.listen(db, name, fn)
     return db
 
 

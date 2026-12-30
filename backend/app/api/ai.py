@@ -9,9 +9,11 @@ from pydantic import Field
 from sqlalchemy import select
 
 from app.ai import service
+from app.ai.evidence import public
 from app.ai.llm import make_llm
 from app.ai.schemas import AIAnswer
 from app.ai.tools import AGENT_TOOLS, agent_tools
+from app.ai.unified.registry import all_tools
 from app.core.config import get_settings
 from app.core.deps import DB, ActiveStore, ManagerUser
 from app.models import AIRun
@@ -61,9 +63,12 @@ def status(user: ManagerUser, db: DB, llm: LLM):
     return {
         "provider": s.llm_provider, "model": s.llm_model if model else None,
         "mode": "llm" if model else "deterministic", "note": note,
-        "agents": {"supervisor": "Retail Supervisor Agent", "inventory": "Inventory Intelligence Agent",
-                   "sales": "Sales Intelligence Agent", "replenishment": "Stock Replenishment Agent"},
-        "tools": {a: sorted(agent_tools(a)) for a in AGENT_TOOLS},
+        "engine": s.ai_engine,
+        **({"agents": {"assistant": "Trendz AI Assistant"}, "tools": {"assistant": all_tools()}}
+           if s.ai_engine == "unified" else
+           {"agents": {"supervisor": "Retail Supervisor Agent", "inventory": "Inventory Intelligence Agent",
+                       "sales": "Sales Intelligence Agent", "replenishment": "Stock Replenishment Agent"},
+            "tools": {a: sorted(agent_tools(a)) for a in AGENT_TOOLS}}),
         "limits": {"daily_requests": s.ai_daily_request_limit, "daily_tokens": s.ai_daily_token_limit,
                    "tokens_per_question": s.ai_max_run_tokens, "llm_calls_per_question": s.ai_max_llm_calls,
                    "tool_calls_per_agent": s.ai_max_tool_calls, "timeout_seconds": s.ai_timeout_seconds,
@@ -72,13 +77,18 @@ def status(user: ManagerUser, db: DB, llm: LLM):
     }
 
 
+def _out(run: AIRun) -> dict:
+    """A run as the API returns it. Runs saved before internal keys were removed are cleaned here too."""
+    return {**RunOut.model_validate(run).model_dump(), "answer": public(run.response), "trace": public(run.trace)}
+
+
 @router.post("/ask", response_model=AskOut)
 def ask(body: AskIn, user: ManagerUser, store: ActiveStore, db: DB, llm: LLM):
     """Answers about the active store: every figure the agents read is that store's."""
     model, note = llm
     db.info["ai_store_id"] = store.id
     run = service.ask(db, user, body.question, model, get_settings(), note)
-    return {**RunOut.model_validate(run).model_dump(), "answer": run.response, "trace": run.trace}
+    return _out(run)
 
 
 @router.get("/runs", response_model=list[RunOut])
@@ -93,4 +103,4 @@ def run_detail(run_id: int, user: ManagerUser, db: DB):
     if run is None or (run.user_id != user.id and user.role != "admin") or run.status != "ok":
         from app.core.errors import NotFound
         raise NotFound("AI run not found")
-    return {**RunOut.model_validate(run).model_dump(), "answer": run.response, "trace": run.trace}
+    return _out(run)
