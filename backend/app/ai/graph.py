@@ -36,8 +36,9 @@ from app.ai.evidence import (
 )
 from app.ai.llm import LLMError, structured
 from app.ai.schemas import AgentResult, AgentSummary, FinalAnswer, Route, ToolPlan
-from app.models import ProductVariant, Store
+from app.models import ProductVariant, Store, User
 from app.services.queries import today_local
+from app.services.stores import can_access
 
 NODE = {"inventory": "inventory_agent", "sales": "sales_agent", "replenishment": "replenishment_agent"}
 SPECIALISTS = ("inventory", "sales")
@@ -209,7 +210,16 @@ def store_scope(db, q: str, selected_id: int) -> dict:
                 any(w[0].isupper() or w[0].isdigit() for w in name.split()
                     if w.lower() not in {"store", "branch", "shop", "outlet", "showroom"}):
             unknown.append(name)
-    ref = lambda st: {"id": st.id, "code": st.code, "name": st.name, "is_active": st.is_active}  # noqa: E731
+    # A signed-in user who is not an administrator sees the names of active stores (donors, decision A) and of
+    # stores they can access; any other store (inactive and not theirs) is shown only as the question wrote it.
+    uid = db.info.get("ai_user_id")
+    user = db.get(User, uid) if uid is not None else None
+    allowed = lambda st: user is None or can_access(db, user, st.id)  # noqa: E731
+    written = {}
+    for st, _, a, b in hits:
+        written.setdefault(st.id, q[a:b])
+    name = lambda st: st.name if st.is_active or allowed(st) else written.get(st.id, st.code)  # noqa: E731
+    ref = lambda st: {"id": st.id, "code": st.code, "name": name(st), "is_active": st.is_active}  # noqa: E731
     roles = [(st, _role(q, a, b)) for st, _, a, b in hits]
     distinct = lambda xs: list({st.id: st for st in xs}.values())  # noqa: E731
     receivers = distinct(st for st, r in roles if r == "receiving")
@@ -222,7 +232,7 @@ def store_scope(db, q: str, selected_id: int) -> dict:
     if donors and not receivers and len(unclear) == 1:  # "from X" and one other store: that one receives
         receivers, unclear = unclear, []
     out = {"selected": ref(sel), "named": None, "donor": None, "status": "selected",
-           "matches": [st.name for st in distinct(st for st, *_ in hits)], "unknown": unknown, "transfer": is_transfer_question(q),
+           "matches": [name(st) for st in distinct(st for st, *_ in hits)], "unknown": unknown, "transfer": is_transfer_question(q),
            "receiving_basis": "selected"}
     if unknown:
         return out | {"status": "unknown"}
@@ -238,7 +248,7 @@ def store_scope(db, q: str, selected_id: int) -> dict:
         if receiving is not None:
             out["receiving_basis"] = "named"
         return out
-    if not receiving.is_active:
+    if not receiving.is_active and allowed(receiving):  # otherwise the evaluation is refused for lack of access
         return out | {"status": "inactive", "named": ref(receiving)}
     return out | {"status": "named", "named": ref(receiving), "receiving_basis": "named"}
 

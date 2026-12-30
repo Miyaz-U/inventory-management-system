@@ -316,7 +316,9 @@ def transfer_evaluation(db: Session, a: TransferCheck) -> dict:
     uid = db.info.get("ai_user_id")
     user = db.get(User, uid) if uid is not None else None
     if target.id != selected.id and (user is None or not can_access(db, user, target.id)):
-        raise ToolDenied(f"You don't have access to {target.name}, so it was not evaluated")
+        # an inactive store the user cannot access is named only as asked (its name is not revealed)
+        raise ToolDenied(f"You don't have access to {target.name if target.is_active else a.store.strip()}, "
+                         "so it was not evaluated")
     if not target.is_active:
         raise ValueError(f"{target.name} is not active, so it was not evaluated")
     admin = user is not None and user.role == "admin"
@@ -467,10 +469,14 @@ def latest_saved_plan(db: Session, _: NoArgs) -> dict:
 
 def forecast_accuracy(db: Session, _: NoArgs) -> dict:
     """Point-in-time backtest summary (MAE, WAPE, bias vs a naive baseline). Simulated data proves nothing."""
+    from app.ai.tools import store_id
     run = _run(db)
-    res = rp.backtest(db, now=run.as_of, max_origins=4, persist=False)
-    out = {"status": res["status"], "data": res["data"], "data_note": res["data_note"], "horizon_days":
-           res["horizon_days"], "origins": res["origins"]}
+    # The selected store of this run (set by /ai/ask from the signed-in user's checked store; never a tool argument),
+    # as the Replenishment page's forecast check does with its active store.
+    store = db.get(Store, store_id(db))
+    res = rp.backtest(db, now=run.as_of, max_origins=4, persist=False, store=store)
+    out = {"store": _store_ref(store), "status": res["status"], "data": res["data"], "data_note": res["data_note"],
+           "horizon_days": res["horizon_days"], "origins": res["origins"]}
     if res.get("point_in_time"):
         groups = res["point_in_time"]["groups"]
         out["groups"] = {g: {k: {m: s(v) for m, v in vals.items()}

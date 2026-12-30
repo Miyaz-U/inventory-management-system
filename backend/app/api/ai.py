@@ -9,6 +9,7 @@ from pydantic import Field
 from sqlalchemy import select
 
 from app.ai import service
+from app.ai.evidence import public
 from app.ai.llm import make_llm
 from app.ai.schemas import AIAnswer
 from app.ai.tools import AGENT_TOOLS, agent_tools
@@ -72,13 +73,18 @@ def status(user: ManagerUser, db: DB, llm: LLM):
     }
 
 
+def _out(run: AIRun) -> dict:
+    """A run as the API returns it. Runs saved before internal keys were removed are cleaned here too."""
+    return {**RunOut.model_validate(run).model_dump(), "answer": public(run.response), "trace": public(run.trace)}
+
+
 @router.post("/ask", response_model=AskOut)
 def ask(body: AskIn, user: ManagerUser, store: ActiveStore, db: DB, llm: LLM):
     """Answers about the active store: every figure the agents read is that store's."""
     model, note = llm
     db.info["ai_store_id"] = store.id
     run = service.ask(db, user, body.question, model, get_settings(), note)
-    return {**RunOut.model_validate(run).model_dump(), "answer": run.response, "trace": run.trace}
+    return _out(run)
 
 
 @router.get("/runs", response_model=list[RunOut])
@@ -93,4 +99,4 @@ def run_detail(run_id: int, user: ManagerUser, db: DB):
     if run is None or (run.user_id != user.id and user.role != "admin") or run.status != "ok":
         from app.core.errors import NotFound
         raise NotFound("AI run not found")
-    return {**RunOut.model_validate(run).model_dump(), "answer": run.response, "trace": run.trace}
+    return _out(run)

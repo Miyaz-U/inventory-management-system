@@ -216,9 +216,33 @@ def demo(db):
     return db
 
 
-def _first_rec(client, h, use):
+def internal_data(db, d) -> dict[str, dict]:
+    """Each agent's tool results with their internal evidence sets (keys starting with "_"). Those sets stay inside
+    the graph and are never returned by the API, so they are rebuilt here by re-running the same read-only tool
+    calls (same arguments, from the trace) on the same data."""
+    from app.ai import tools as T
+    from app.ai.replenishment_tools import RunContext
+    assert not any(str(k).startswith("_") for r in d["answer"]["agent_results"] for t in r["data"].values()
+                   for k in t)  # the public answer never carries them
+    db.info["ai_run"] = RunContext()
+    try:
+        out = {}
+        for t in d["trace"]:
+            if t.get("tool") and t.get("status") == "ok":
+                a = t["step"].removesuffix("_agent")
+                out.setdefault(a, {})[t["tool"]] = T.run_tool(db, a, t["tool"], t["args"])
+        return out
+    finally:
+        db.info.pop("ai_run", None)
+        db.rollback()
+
+
+def _first_rec(client, h, use, db=None):
     use(model({"answer": "ok", "reasoning_summary": "ok"}))
-    rr = agent(ask(client, h), "replenishment")["data"]["replenishment_recommendations"]
+    d = ask(client, h)
+    rr = agent(d, "replenishment")["data"]["replenishment_recommendations"]
+    if db is not None:  # with the internal evidence sets
+        rr = internal_data(db, d)["replenishment"]["replenishment_recommendations"]
     assert rr["total_recommendations"] > 0
     return rr, rr["recommendations"][0]
 
@@ -241,7 +265,7 @@ def test_unsupported_model_quantity_is_rejected_and_calculated_one_accepted(clie
 
 
 def test_model_cannot_advise_ordering_an_item_the_calculation_does_not_recommend(client, manager_h, demo, use):
-    rr, _ = _first_rec(client, manager_h, use)
+    rr, _ = _first_rec(client, manager_h, use, demo)
     not_recommended = next(v.sku for v in demo.scalars(select(ProductVariant).order_by(ProductVariant.sku))
                            if v.sku not in set(rr["_recommended_skus"]))
     use(model({"answer": f"Reorder {not_recommended} as well.", "reasoning_summary": "x"},
@@ -255,7 +279,7 @@ def test_model_cannot_advise_ordering_an_item_the_calculation_does_not_recommend
 def test_answer_evidence_is_consistent_and_findings_are_not_repeated(client, manager_h, demo):
     d = ask(client, manager_h)
     a = d["answer"]
-    datas = [r["data"] for r in a["agent_results"]]
+    datas = list(internal_data(demo, d).values())
     assert Evidence.from_data(*datas).check(a["answer"], *a["findings"], *a["recommendations"]) == []
     for lst in (a["findings"], a["recommendations"]):
         keys = [x.strip().rstrip(".").lower() for x in lst]
@@ -374,7 +398,7 @@ def test_product_names_pair_with_their_own_quantities():
 
 
 def test_sku_quantity_map_matches_the_calculation(client, manager_h, demo, use):
-    rr, _ = _first_rec(client, manager_h, use)
+    rr, _ = _first_rec(client, manager_h, use, demo)
     pairs = dict(p.rsplit("=", 1) for p in rr["_order_quantities_by_sku"])
     assert set(pairs) == set(rr["_recommended_skus"]) and len(rr["_recommended_skus"]) == rr["total_recommendations"]
     for item in rr["recommendations"]:

@@ -7,6 +7,7 @@ from langchain_core.language_models import BaseChatModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.ai.evidence import public
 from app.ai.graph import GRAPH
 from app.ai.llm import Budget
 from app.ai.replenishment_tools import RunContext
@@ -81,10 +82,13 @@ def ask(db: Session, user: User, question: str, llm: BaseChatModel | None, s: Se
         if fallbacks:
             limitations.append("The AI provider could not complete every step (" + "; ".join(fallbacks)[:300]
                                + "); those parts use built-in analysis of the same data.")
-        answer = AIAnswer(**state["answer"], mode=mode, limitations=limitations + state.get("limitations", []))
+        # Internal evidence sets (keys starting with "_", e.g. `_skus`, `_stores`) are for the checks inside the
+        # graph only: they never leave it, so they are not returned or saved.
+        answer = AIAnswer(**public(state["answer"]), mode=mode,
+                          limitations=limitations + state.get("limitations", []))
         run.mode, run.agents = mode, answer.agents_used
         run.response = answer.model_dump()
-        run.trace = state.get("trace", [])
+        run.trace = public(state.get("trace", []))
     except Exception as e:  # unexpected: keep a record, report a clean error
         run.status, run.error = "error", f"{type(e).__name__}: {e}"[:500]
     run.input_tokens, run.output_tokens = budget.input_tokens, budget.output_tokens
