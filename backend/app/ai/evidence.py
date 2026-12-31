@@ -200,11 +200,25 @@ class Evidence:
         problems: list[str] = []
         for text in texts:
             last: frozenset | None = None  # the SKU named last in this text, for a later sentence that names none
-            for sent in _sentences(text or ""):
-                problems += self._check_sentence(sent, last)
+            # a correct rank ("2. Shirt") is a position, not a figure; a wrong one stays and fails (_check_ranks)
+            sents = _sentences(without_valid_ranks(text or "", rank_positions(self.products, self.ranked_by)))
+            for i, sent in enumerate(sents):
+                # "Here are the top 5 best-selling products:" introduces the list on the lines after it: the
+                # ranking names its products there (each line is still checked on its own)
+                intro = sent.rstrip().endswith(":") and any(self._named_products(x) for x in sents[i + 1:i + 3])
+                problems += self._check_sentence(sent, last, intro=intro)
                 if named := self._mentioned(sent):
                     last = frozenset(named[-1][1])
+            problems += self._check_ranks(text or "")
         return list(dict.fromkeys(problems))
+
+    def _check_ranks(self, text: str) -> list[str]:
+        """A rank written next to a ranked product ("3. Floral Midi Dress", "Rank 3:", "#3", "ranked #3") must be
+        that product's own position in the product-level sales data (tied products may take either)."""
+        positions = rank_positions(self.products, self.ranked_by)
+        return [f"'{self.products[name]['name']}' is given rank {n}, but it is ranked "
+                + " or ".join(str(x) for x in sorted(positions[name])) + " in the product-level sales data"
+                for n, name, ok, _ in rank_markers(text, positions) if not ok]
 
     def _mentioned(self, sent: str) -> list[tuple[str, set[str]]]:
         out = [(sku, {sku}) for sku in SKU_RE.findall(sent)]
@@ -212,7 +226,7 @@ class Evidence:
         out += [(name, skus) for name, skus in self.names.items() if name in low]
         return out
 
-    def _check_sentence(self, sent: str, last: frozenset | None = None) -> list[str]:
+    def _check_sentence(self, sent: str, last: frozenset | None = None, intro: bool = False) -> list[str]:
         problems = []
         mentioned = self._mentioned(sent)
         negated = bool(NEGATION_RE.search(sent))
@@ -241,7 +255,7 @@ class Evidence:
             if self.total_recommendations == 0:
                 problems.append("advises ordering, but the replenishment calculation currently recommends no orders")
         if self.products is not None:
-            problems += self._check_products(sent, negated)
+            problems += self._check_products(sent, negated, intro)
         if self.suppliers:
             problems += self._check_suppliers(sent)
         if self.transfers is not None and TRANSFER_CLAIM_RE.search(sent):  # negated clauses are skipped inside
@@ -446,12 +460,12 @@ class Evidence:
                             + ", ".join(missing) + ")")
         return problems
 
-    def _check_products(self, sent: str, negated: bool) -> list[str]:
+    def _check_products(self, sent: str, negated: bool, intro: bool = False) -> list[str]:
         problems = []
         named = self._named_products(sent)
         claim = RANK_CLAIM_RE.search(sent) or (TOP_SALES_RE.search(sent) and (named or PRODUCT_WORD_RE.search(sent)))
         if claim and not negated:
-            if not named:
+            if not named and not intro:
                 problems.append("states a product ranking without naming a product from the product-level sales "
                                 "data (top_products)")
             elif len(named) == 1 and SINGLE_TOP_RE.search(sent):
@@ -762,12 +776,73 @@ def evidence_figures(*sources) -> tuple[set[str], set[str]]:
     return nums, dates
 
 
+# A rank written next to a product name: before it ("3. X", "3) X", "#3 X", "Rank 3: X", optionally bold) after a
+# line start, punctuation, "and" or "rank", or after it ("X ranked #3", "X (rank 3)").
+_LEAD = r"(?:(?:^|(?<=[\n,;:(]))\s*|(?<=\band)\s+|(?<=\bthen)\s+)"
+_RANK_BEFORE = (rf"(?:{_LEAD}(?:rank(?:ed)?\s*#?\s*|#|no\.\s*)?|(?<=[.!?])\s+(?:rank\s*#?\s*|#))"  # "Rank"/"#"
+                r"(\d{1,2})\s*(?:[.):]|-(?=\s))?\s*\*{0,2}\s*")  # may follow a full stop; a bare "3." may not
+_RANK_AFTER = r"\*{0,2}\s*,?\s*(?:\(\s*)?(?:is\s+)?(?:ranked|rank)\s*(?:#|number\s+|no\.\s*)?(\d{1,2})\b"
+
+
+def rank_positions(products: dict | list | None, ranked_by: str | None) -> dict[str, set[int]]:
+    """Each ranked product's position(s) (1 = first), by lower-case name; products with equal figures share
+    their positions, so a tie may be written in either order."""
+    rows = list((products or {}).values()) if isinstance(products, dict) else list(products or [])
+    key = "revenue" if ranked_by == "revenue" else "quantity"
+    vals = [Decimal(str(r.get(key, 0))) for r in rows]
+    return {r["name"].lower(): {j + 1 for j, v in enumerate(vals) if v == vals[i]}
+            for i, r in enumerate(rows) if r.get("name")}
+
+
+def rank_markers(text: str, positions: dict[str, set[int]]) -> list[tuple[int, str, bool, tuple[int, int]]]:
+    """Ranks written next to ranked product names: (rank, name, is that product's position, marker span)."""
+    out = []
+    for name in positions:
+        for m in re.finditer(re.escape(name), text, re.I):
+            before = re.search(_RANK_BEFORE + r"$", text[:m.start()], re.I)
+            after = re.match(_RANK_AFTER, text[m.end():], re.I)
+            for g, base in ((before, 0), (after, m.end())):
+                if g and 1 <= (n := int(g[1])) <= 20:
+                    out.append((n, name, n in positions[name], (base + g.start(), base + g.end())))
+    return out
+
+
+def without_valid_ranks(text: str, positions: dict[str, set[int]]) -> str:
+    """The text with each correct rank removed (a position, not a figure); a wrong rank stays a figure."""
+    for _, _, ok, (a, b) in sorted(rank_markers(text, positions), key=lambda x: -x[3][0]):
+        if ok:  # the marker and its punctuation ("2. ", "Rank 3: ", " ranked #3"), so no sentence break is left
+            text = text[:a] + (" " if a and text[a - 1] not in " \n" else "") + text[b:]
+    return text
+
+
+def _rankings(sources) -> list[tuple[list, str]]:
+    """The product rankings (top_products data) found anywhere in the evidence sources."""
+    found = []
+
+    def walk(v) -> None:
+        if isinstance(v, dict):
+            tp = v.get("top_products")
+            if isinstance(tp, dict) and isinstance(tp.get("products"), list):
+                found.append((tp["products"], tp.get("ranked_by", "quantity")))
+            for x in v.values():
+                walk(x)
+        elif isinstance(v, (list, tuple)):
+            for x in v:
+                walk(x)
+    walk(list(sources))
+    return found
+
+
 def unsupported(texts, *sources) -> list[str]:
     """Figures in model texts that the evidence does not contain (empty list = every figure is supported)."""
     allowed_nums, allowed_dates = evidence_figures(*sources)
+    positions = {}
+    for rows, key in _rankings(sources):
+        for name, at in rank_positions(rows, key).items():
+            positions.setdefault(name, set()).update(at)
     used_nums, used_dates = set(), set()
     for t in texts:
-        a, b = figures(t)
+        a, b = figures(without_valid_ranks(t or "", positions))
         used_nums |= a
         used_dates |= b
     bad_dates = {d for d in used_dates if d not in allowed_dates}

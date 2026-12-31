@@ -7,7 +7,7 @@ import re
 
 import pytest
 
-from app.ai.evidence import Evidence
+from app.ai.evidence import Evidence, unsupported
 from app.ai.unified import intent as I
 from app.core.config import get_settings
 from tests.test_ai import store, use_llm  # noqa: F401 - fixtures
@@ -231,3 +231,100 @@ def test_ranking_list_check():
     assert ev.check_ranking_list("Kurti, Shirt, Dress.", 3) == []
     assert ev.check_ranking_list("Kurti is the best seller.", None) == []  # "which product…?" needs one
     assert ev.check_ranking_list("Kurti is the best seller.", 5)  # "top 5" needs five
+
+
+# --- P2-B real-model formats ------------------------------------------------------------------------------------
+# Correct answers in the list formats a small local model writes. They were rejected: an introductory line before
+# the list ("Here are the top 5 …:") was checked alone as a ranking naming no product, and rank positions written
+# inline ("1. A (66 units), 2. B …", "Rank 3:", "#3") were read as unsupported figures.
+def _list_answer(rows, style: str) -> str:
+    return {
+        "intro_bullets": "Here are the top 5 best-selling products in the selected store over the last 30 days:\n"
+                         + "\n".join(f"- {n}: {q} units sold" for n, q in rows),
+        "intro_bold_numbered": "Here are the top 5 best-selling products:\n\n"
+                               + "\n".join(f"{i}. **{n}**: {q} units" for i, (n, q) in enumerate(rows, 1)),
+        "inline_numbered": "The top 5 best-selling products over the last 30 days are: "
+                           + ", ".join(f"{i}. {n} ({q} units)" for i, (n, q) in enumerate(rows, 1)) + ".",
+        "rank_prefix": " ".join(f"Rank {i}: {n} with {q} units sold." for i, (n, q) in enumerate(rows, 1)),
+        "ranked_hash": " ".join(f"{n} ranked #{i} with {q} units sold." for i, (n, q) in enumerate(rows, 1)),
+    }[style]
+
+
+@pytest.mark.parametrize("style", ["intro_bullets", "intro_bold_numbered", "inline_numbered", "rank_prefix",
+                                   "ranked_hash"])
+def test_correct_list_formats_are_accepted(client, manager_h, demo, unified, model, style):  # noqa: F811
+    rows = _top5(client, manager_h)
+    model([_list_answer(rows, style)])
+    out = ask(client, manager_h)
+    assert out["mode"] == "llm", rejected(out)
+
+
+# Guards for any fix: the same formats with a wrong figure, a wrong rank number or no list must still be rejected.
+def test_intro_and_list_with_a_wrong_figure_is_rejected(client, manager_h, demo, unified, model):  # noqa: F811
+    rows = _top5(client, manager_h)
+    wrong = [rows[0], (rows[1][0], "999")] + rows[2:]
+    assert "999" in _rejected_with(client, manager_h, model, _list_answer(wrong, "intro_bullets"))
+
+
+def test_wrong_rank_number_is_rejected(client, manager_h, demo, unified, model):  # noqa: F811
+    rows = _top5(client, manager_h)
+    text = _list_answer(rows, "inline_numbered").replace(f"3. {rows[2][0]}", f"7. {rows[2][0]}")
+    _rejected_with(client, manager_h, model, text)
+
+
+def test_intro_line_without_a_list_is_rejected(client, manager_h, demo, unified, model):  # noqa: F811
+    _rejected_with(client, manager_h, model, "Here are the top 5 best-selling products:\nSales were strong.")
+
+
+@pytest.mark.parametrize("style", ["rank_prefix", "ranked_hash", "intro_bold_numbered"])
+def test_wrong_rank_in_each_format_is_rejected(client, manager_h, demo, unified, model, style):  # noqa: F811
+    rows = _top5(client, manager_h)
+    swapped = [rows[0], rows[4], rows[2], rows[3], rows[1]]  # positions 2 and 5 exchanged, figures their own
+    text = _list_answer(swapped, style)
+    _rejected_with(client, manager_h, model, text)
+
+
+# --- the shared validator (the four-agent engine's model_answer uses the same unsupported() and check()) -------
+ROWS = [(p["name"], p["quantity"]) for p in TP["top_products"]["products"]]
+
+
+def _valid(text: str) -> list[str]:
+    """What model_answer() checks: unsupported figures, then the evidence check."""
+    return unsupported([text], TP, "top 5 30") + Evidence.from_data(TP).check(text)
+
+
+@pytest.mark.parametrize("style", ["intro_bullets", "intro_bold_numbered", "inline_numbered", "rank_prefix",
+                                   "ranked_hash"])
+def test_shared_validator_accepts_correct_list_formats(style):
+    assert _valid(_list_answer(ROWS, style)) == [], style
+
+
+def test_shared_validator_ties_and_rank_positions():
+    tie = [ROWS[0], ROWS[1], ROWS[3], ROWS[2], ROWS[4]]  # Dress and Jeans both sold 55: either order
+    assert _valid(_list_answer(tie, "inline_numbered")) == []
+    assert "is given rank 2, but it is ranked 3 or 4" in " ".join(_valid("1. Kurti: 66\n2. Dress: 55"))
+    assert "is given rank 1, but it is ranked 2" in " ".join(_valid("Shirt ranked #1 with 56 units."))
+    assert "is given rank 2, but it is ranked 5" in " ".join(_valid("Rank 1: Kurti with 66 units. Rank 2: Tee "
+                                                                  "with 53 units."))
+    assert "7" in _valid("1. Kurti (66), 2. Shirt (56), 7. Dress (55).")  # beyond the ranking: still a figure
+
+
+def test_shared_validator_keeps_figure_checks_with_ranks():
+    assert "67" in " ".join(_valid("1. Kurti (67 units), 2. Shirt (56 units)."))  # correct rank, wrong figure
+    assert _valid("1. Kurti (66 units), 2. Shirt (56 units), 3. Dress (55 units).") == []
+    assert "999" in " ".join(_valid("Rank 1: Kurti with 999 units sold."))
+    # a number after a full stop is no rank unless written "Rank N" or "#N": it stays a figure to check
+    assert _valid("Tee: 53 units. 9. Kurti") == ["9"]
+    assert _valid("Kurti: 66. Shirt: 56. Dress: 55.") == []  # quantities next to names are not ranks
+
+
+def test_shared_validator_intro_lines():
+    ev = Evidence.from_data(TP)
+    assert ev.check("Here are the top 5 best-selling products:")  # names no product, introduces nothing
+    assert ev.check("Here are the top 5 best-selling products:\nSales were strong.")
+    assert ev.check(_list_answer(ROWS, "intro_bullets")) == []
+    # the intro is accepted, but each listed line is still checked on its own
+    wrong = _list_answer([ROWS[0], ("Shirt", "999")] + ROWS[2:], "intro_bullets")
+    assert any("999" in p for p in ev.check(wrong))
+    # a ranking sentence that is not an introduction (no colon) must still name a product
+    assert ev.check("These are the top 5 best-selling products.\n- Kurti: 66 units sold")
