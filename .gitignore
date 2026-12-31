@@ -17,3 +17,5 @@ frontend/dist/
 playwright-report/
 test-results/
 backend/.env.before-ollama
+PROJECT_PROGRESS.md
+PROJECT_ROADMAP.pdf
