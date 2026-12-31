@@ -328,3 +328,95 @@ def test_shared_validator_intro_lines():
     assert any("999" in p for p in ev.check(wrong))
     # a ranking sentence that is not an introduction (no colon) must still name a product
     assert ev.check("These are the top 5 best-selling products.\n- Kurti: 66 units sold")
+
+
+# --- an answer and its reasoning summary are one reply (P2-B real-model run, llama3.2:3b) ------------------------
+# The model answered correctly but restated the question in its reasoning summary; that sentence, checked on its
+# own, was read as a ranking naming no product. Exact text and evidence from the run:
+REAL_TP = {"top_products": {"days": 30, "ranked_by": "quantity", "products": [
+    {"name": "Cotton Kurti", "quantity": "72", "revenue": "93528.00"},
+    {"name": "Classic Crew T-Shirt", "quantity": "49", "revenue": "34251.00"},
+    {"name": "Bomber Jacket", "quantity": "46", "revenue": "183954.00"},
+    {"name": "Oxford Formal Shirt", "quantity": "39", "revenue": "62361.00"},
+    {"name": "Canvas Sneakers", "quantity": "32", "revenue": "63968.00"}]}}
+REAL_ANSWER = ("Top 5 products by units sold: Cotton Kurti (72 units sold), Classic Crew T-Shirt (49 units sold), "
+               "Bomber Jacket (46 units sold), Oxford Formal Shirt (39 units sold), Canvas Sneakers (32 units sold)")
+REAL_REASONING = ("Based on the product ranking by units sold, the top 5 best-selling products in the selected store "
+                  "over the last 30 days are listed.")
+
+
+def test_real_ollama_answer_and_reasoning_are_accepted():
+    ev = Evidence.from_data(REAL_TP)
+    assert ev.check(REAL_ANSWER, REAL_REASONING) == []  # as model_answer() checks them
+    assert ev.check_ranking("quantity", REAL_ANSWER) == [] and ev.check_ranking_list(REAL_ANSWER, 5) == []
+    assert unsupported([REAL_ANSWER, REAL_REASONING], REAL_TP, Q) == []
+
+
+def test_generic_reasoning_alone_is_still_rejected():
+    ev = Evidence.from_data(REAL_TP)
+    assert any("without naming a product" in p for p in ev.check(REAL_REASONING))
+    # neither text names a ranked product
+    assert any("without naming a product" in p for p in ev.check("The top sellers are shown.", REAL_REASONING))
+    # a product that is not in the ranking does not count
+    assert ev.check("Top products: Silk Saree (72 units sold).", REAL_REASONING)
+
+
+def test_reasoning_cannot_carry_wrong_claims():
+    ev = Evidence.from_data(REAL_TP)
+    assert any("described as the top product" in p for p in ev.check(
+        REAL_ANSWER, "Bomber Jacket is the best-selling product."))  # wrong top product in the reasoning
+    assert any("given rank" in p for p in ev.check(REAL_ANSWER, "Canvas Sneakers ranked #1 by units sold."))
+    assert unsupported([REAL_ANSWER, "The top 5 products sold 412 units in total."], REAL_TP, Q) == ["412"]
+    wrong = REAL_ANSWER.replace("(49 units sold)", "(94 units sold)")  # a wrong quantity in the answer
+    assert any("94" in p for p in ev.check(wrong, REAL_REASONING))
+
+
+def test_answer_with_restating_reasoning_is_accepted_end_to_end(client, manager_h, demo, unified,  # noqa: F811
+                                                                use_llm):  # noqa: F811
+    rows = _top5(client, manager_h)
+    answer = "Top 5 products by units sold: " + ", ".join(f"{n} ({q} units sold)" for n, q in rows)
+    use_llm([{"answer": answer, "reasoning_summary": REAL_REASONING}])
+    out = ask(client, manager_h)
+    assert out["mode"] == "llm", rejected(out)
+    assert answer in out["answer"]["answer"] and out["answer"]["reasoning_summary"] == REAL_REASONING
+
+
+@pytest.mark.parametrize("reasoning", ["Bomber Jacket is the best-selling product.",
+                                       "Based on the ranking, the top 5 products sold 999 units."])
+def test_wrong_reasoning_falls_back_end_to_end(client, manager_h, demo, unified, use_llm,  # noqa: F811
+                                               reasoning):
+    rows = _top5(client, manager_h)
+    answer = "Top 5 products by units sold: " + ", ".join(f"{n} ({q} units sold)" for n, q in rows)
+    use_llm([{"answer": answer, "reasoning_summary": reasoning}])
+    assert ask(client, manager_h)["mode"] == "fallback"
+
+
+# --- the four-agent engine (AI_ENGINE=legacy, the default) uses the same check ---------------------------------
+LEGACY_Q = "What were the top 2 best-selling products in the last 30 days?"
+
+
+def _legacy(use_llm, finding: str, reasoning: str):  # noqa: F811
+    return use_llm([
+        {"agents": ["sales"], "reason": "Asks for the best sellers"},
+        {"calls": [{"name": "top_products", "args": {"days": 30, "limit": 5}}]},
+        {"summary": "Classic Tee (5 units sold) and Bomber Jacket (1 unit sold) are the best sellers.",
+         "findings": [finding], "recommendations": []},
+        {"answer": "Classic Tee (5 units sold) and Bomber Jacket (1 unit sold) are the top 2 best-selling products.",
+         "reasoning_summary": reasoning},
+    ])
+
+
+def test_legacy_generic_finding_and_reasoning_are_accepted(client, manager_h, store, use_llm):  # noqa: F811
+    _legacy(use_llm, "The top 2 best-selling products are listed by units sold.",
+            "The top 2 best-selling products by units sold are listed.")
+    out = ask(client, manager_h, LEGACY_Q)
+    assert out["agents"] != ["assistant"] and out["mode"] == "llm", out["answer"]["limitations"]
+    assert not [x for x in out["answer"]["limitations"] if "contradicted" in x]
+
+
+def test_legacy_wrong_top_product_in_a_finding_is_rejected(client, manager_h, store, use_llm):  # noqa: F811
+    _legacy(use_llm, "Bomber Jacket is the best-selling product.", "From the product ranking.")
+    out = ask(client, manager_h, LEGACY_Q)
+    assert out["agents"] != ["assistant"]
+    assert any("sales agent summary contradicted the calculated evidence" in x
+               for x in out["answer"]["limitations"]), out["answer"]["limitations"]
