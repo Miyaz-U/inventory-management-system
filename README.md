@@ -6,7 +6,7 @@ This repository contains a **basic fashion retail inventory and POS system** (on
 its own stock locations) with a
 zero-cost AI assistant: products with size/colour variants, barcode billing with GST, stock control,
 purchases and purchase orders, customers, returns/exchanges, reports, stock replenishment planning
-(demand forecast, festival calendar, supplier price comparison), and four read-only AI agents.
+(demand forecast, festival calendar, supplier price comparison), and a read-only AI assistant. The legacy four-agent workflow is retained alongside a unified assistant engine.
 
 * **Backend:** Python 3.13.5, FastAPI, SQLAlchemy 2, Pydantic 2, Alembic, SQLite, LangGraph
 * **Frontend:** React 19, Vite, Tailwind CSS 4, Recharts, lucide-react
@@ -27,7 +27,7 @@ purchases and purchase orders, customers, returns/exchanges, reports, stock repl
 | Sales | Sales history, printable GST invoice, returns and exchanges (manager/admin) with refunds that reconcile to the bill |
 | Customers | Profiles, phone lookup and quick-add at the till, purchase history |
 | Reports | Daily sales (refunds, payment mix, top products), inventory valuation, low stock — all with CSV download |
-| AI assistant | Four agents (see below); answers show the agents used, key figures, findings, advice-only recommendations and the supporting data; usage limits and a run history |
+| AI assistant | Legacy four-agent and unified Plan → Execute → Answer engines; answers show the tools used, key figures, findings, advice-only recommendations and supporting data; usage limits and run history |
 | Themes | Light, Dark and System (default) themes, saved per browser; see [Themes and accessibility](#themes-and-accessibility) |
 | Stores | Several stores, each with stock locations (e.g. retail floor, backroom, warehouse); stock is kept per variant and location; a store switcher for users with more than one store; POS sells from the store's sales location and purchases arrive at its receiving location |
 | Stock transfers | Move stock between locations of one store at once; send stock to another store with approval, dispatch, partial receipt and close short; goods on the way are shown as "in transit"; the replenishment plan suggests stock another store can spare and creates a draft transfer for it, without changing the purchase quantity (managers and admins) |
@@ -39,7 +39,16 @@ replenishment or AI). Purchase-order approval and replenishment are for managers
 Admins can use every store and create stores; managers work in the stores assigned to them and manage their
 locations; a cashier is assigned exactly one store.
 
-## AI agents
+## AI assistant architecture
+
+The application supports two AI engines, selected with `AI_ENGINE`:
+
+- `legacy` — the original four-agent workflow described below. This remains the default unless the setting is changed.
+- `unified` — one Trendz AI Assistant using a Plan → Execute → Answer workflow. It reuses the existing authorized read-only tools rather than replacing the underlying inventory, sales or replenishment calculations.
+
+The unified assistant groups tool execution by capability and uses backend-calculated evidence as its source of truth. The legacy workflow remains available for compatibility and comparison. The active engine is reported by the `/api/ai/status` endpoint.
+
+### Legacy four-agent workflow
 
 | Agent | Responsibility |
 |---|---|
@@ -48,9 +57,16 @@ locations; a cashier is assigned exactly one store.
 | **Sales Intelligence** | Sales and revenue, top products, sales by category and by size/colour, payment mix, daily trend; for replenishment questions it also supplies each variant's demand signals |
 | **Stock Replenishment** | What and how much to reorder, before which date and from which supplier; festivals, forecasts, supplier prices and lead times. It runs after the other two and explains the backend's replenishment calculation, cross-checked against their figures |
 
-All four agents are **read-only**: they cannot change stock, prices, sales, payments or purchase orders,
-and cannot approve anything. Every quantity comes from deterministic backend calculations; the agents
-only explain them.
+The legacy agents and the unified assistant are **read-only**: they cannot change stock, prices, sales, payments or purchase orders, and cannot approve anything. Quantities and business recommendations must come from deterministic backend calculations; AI only explains the returned evidence. If the model is unavailable or its answer fails evidence validation, the application uses built-in deterministic analysis rather than accepting an unsupported answer.
+
+### Current AI validation status (31 December 2026)
+
+- **Sales ranking with local Ollama:** passed a manual real-model test. The top-five product names and unit quantities matched the `top_products` supporting data.
+- **Replenishment explanation:** not fully passed. The model confused replenishment priority with low-stock status; evidence validation rejected the answer and built-in fallback was used.
+- **Transfer-question routing:** not passed. A transfer question was routed to replenishment tools instead of the transfer-evaluation tool; the unsupported answer was rejected and fallback was used.
+- **Automated CI:** GitHub Actions workflow #73 passed the backend, frontend and Playwright end-to-end jobs on 31 December 2026.
+
+These checks used simulated demo data. They do not establish forecast accuracy or business performance on real retail data. The two AI limitations above remain outstanding; do not interpret a fallback answer as a successful real-model answer.
 
 ## Themes and accessibility
 
@@ -239,6 +255,7 @@ Settings are read from environment variables or `backend\.env` (see `backend\.en
 | `SECRET_KEY` | dev value | Token signing key — **must** be changed in production |
 | `ENVIRONMENT` | `development` | `production` refuses to start with the default secret |
 | `ACCESS_TOKEN_MINUTES` | `480` | Sign-in session length |
+| `AI_ENGINE` | `legacy` | `legacy` (four-agent workflow) or `unified` (single assistant) |
 | `LLM_PROVIDER` | `none` | `none` (built-in analysis) or `ollama` (local, optional) |
 | `LLM_MODEL` / `LLM_BASE_URL` | — / `http://localhost:11434` | Ollama model you pulled / local Ollama address |
 | `AI_DAILY_REQUEST_LIMIT` / `AI_DAILY_TOKEN_LIMIT` | `30` / `20000` | Per-user daily AI limits |
