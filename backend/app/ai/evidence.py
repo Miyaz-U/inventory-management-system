@@ -90,6 +90,18 @@ def _spans(found: list[tuple]) -> list[tuple]:
                                               f[1] - f[0] for o in found))
 
 
+# A singular "the best-selling product" / "top seller" claim; "product ranking", "product-level data" are not.
+SINGULAR_PRODUCT_RE = re.compile(
+    r"\b(?:product|item|style|seller)\b(?![- ]?(?:ranking|level|sales|data|lists?|names?)\b)", re.I)
+
+
+def _generic_ranking(sent: str) -> bool:
+    """A ranking sentence that names nothing: no capitalised word after the first (no product name) and no claim
+    about a single product. Such a sentence may restate what another text of the same reply lists."""
+    words = sent.split()
+    return not any(w[:1].isupper() for w in words[1:]) and not SINGULAR_PRODUCT_RE.search(sent)
+
+
 def _sentences(text: str) -> list[str]:
     return [p for p in re.split(r"(?<=[.!?;])\s+|\n+", text) if p.strip()]
 
@@ -198,7 +210,13 @@ class Evidence:
     def check(self, *texts: str) -> list[str]:
         """Problems with claims in the texts (empty list = consistent with the calculations)."""
         problems: list[str] = []
-        for text in texts:
+        # The texts of one call are one reply (an answer and its reasoning summary, or a summary and its findings):
+        # a generic ranking sentence in one ("the top 5 best-selling products are listed": no name, no single
+        # product) rests on the ranked products another text names. Only the "names no product" rule reads this;
+        # every other check is per sentence.
+        naming = [bool(self._named_products(t or "")) for t in texts]
+        for k, text in enumerate(texts):
+            named_elsewhere = any(n for j, n in enumerate(naming) if j != k)
             last: frozenset | None = None  # the SKU named last in this text, for a later sentence that names none
             # a correct rank ("2. Shirt") is a position, not a figure; a wrong one stays and fails (_check_ranks)
             sents = _sentences(without_valid_ranks(text or "", rank_positions(self.products, self.ranked_by)))
@@ -206,7 +224,8 @@ class Evidence:
                 # "Here are the top 5 best-selling products:" introduces the list on the lines after it: the
                 # ranking names its products there (each line is still checked on its own)
                 intro = sent.rstrip().endswith(":") and any(self._named_products(x) for x in sents[i + 1:i + 3])
-                problems += self._check_sentence(sent, last, intro=intro)
+                generic = named_elsewhere and _generic_ranking(sent)
+                problems += self._check_sentence(sent, last, intro=intro or generic)
                 if named := self._mentioned(sent):
                     last = frozenset(named[-1][1])
             problems += self._check_ranks(text or "")
